@@ -371,6 +371,7 @@ fn start_hardware_services(rt: Arc<AppRuntime>) {
             crate::hw::display_filter::apply_saved();
             // Sharpness and contrast in the display hardware; IGCL can take a moment.
             std::thread::spawn(crate::hw::display_tune::apply_saved);
+            crate::hw::hdr_tone::sync();
             crate::hw::battery_alerts::on_power_status();
             crate::hw::battery_alerts::record_capacity();
             crate::hw::break_reminder::start();
@@ -1036,6 +1037,9 @@ unsafe extern "system" fn wnd_proc(
         windows::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE => {
             crate::hw::display::topology_changed();
             crate::hw::display_hdr::topology_changed();
+            if crate::hw::hdr_tone::enabled() {
+                std::thread::spawn(crate::hw::hdr_tone::sync);
+            }
             crate::hw::display_filter::apply_saved();
             // The driver resets the gamma table just after this message: re-apply contrast later.
             crate::hw::display_tune::apply_saved_after_mode_change();

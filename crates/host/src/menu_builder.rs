@@ -101,7 +101,7 @@ impl MenuBuilder {
             notice: None,
             notice_is_error: false,
             job_running: crate::updater::checking() || crate::updater::installing() || crate::drivers::diagnostics::busy()
-                || crate::hw::device_check::busy(),
+                || crate::hw::device_check::busy() || crate::hw::app_energy::busy(),
         };
         let mut state = state;
         if let Some((text, error)) = PANEL_NOTICE.lock().ok().and_then(|mut s| s.take()) {
@@ -281,6 +281,7 @@ pub fn build_panel_snapshot(ctx: &HostContext) -> (PanelState, HashMap<u32, Acti
     build_presets_section(&mut power);
     build_night_section(&mut power);
     build_app_profiles_section(&mut power);
+    build_app_energy_section(&mut power);
 
     // 2. Display: refresh rate and HONOR's Display & Eye Comfort modes.
     let mut screen = root.add_submenu(
@@ -700,6 +701,65 @@ fn build_app_profiles_section(menu: &mut SubMenu<'_>) {
         })),
         None, None, Some("card"), true, false,
     );
+}
+
+/// Power → Battery use for the day (hw/app_energy.rs): the top apps by energy in the last
+/// 24 hours. Collected only when the user presses the button, then kept for five minutes.
+fn build_app_energy_section(menu: &mut SubMenu<'_>) {
+    use crate::hw::app_energy;
+    let busy = app_energy::busy();
+    let cached = app_energy::cached();
+    let summary = if busy {
+        t("Считаю…", "Counting…", "统计中…")
+    } else {
+        match &cached {
+            Some(Ok(apps)) if !apps.is_empty() => t("За последние 24 часа", "Last 24 hours", "最近 24 小时"),
+            Some(Ok(_)) => t("Данных пока нет", "No data yet", "暂无数据"),
+            Some(Err(_)) => t("Не удалось посчитать", "Could not count", "无法统计"),
+            None => t("Какие программы тратят заряд", "Which apps use the battery", "哪些应用耗电"),
+        }
+    };
+    let mut page = menu.add_submenu_ex(t("Расход за день", "Battery use today", "今日耗电"), Some(summary), None, Some("collection"));
+    match &cached {
+        Some(Ok(apps)) if !apps.is_empty() => {
+            page.add_item(
+                t("Программы", "Apps", "应用"),
+                None, false, false,
+                Some(t(
+                    "Доля заряда, которую потратила программа за последние 24 часа",
+                    "Share of the energy each app used in the last 24 hours",
+                    "最近 24 小时内各应用消耗电量的占比",
+                )),
+            );
+            // Windows' own accounting entries, not programs the user can act on.
+            const NOT_APPS: [&str; 6] = ["EMI", "System Interrupts", "System", "Idle", "Unknown", "Registry"];
+            let shown: Vec<_> = apps.iter().filter(|a| !NOT_APPS.iter().any(|n| a.name.eq_ignore_ascii_case(n))).collect();
+            // Shares among the programs shown, so they add up to 100 % without Windows' own entries.
+            let total: f64 = shown.iter().map(|a| a.percent).sum::<f64>().max(f64::EPSILON);
+            for app in shown {
+                let percent = app.percent * 100.0 / total;
+                let share = if percent < 1.0 { "<1%".to_string() } else { format!("{percent:.0}%") };
+                page.add_command_ex(&app.name, None, None, Some(&share), Some("stat"), true, false);
+            }
+        }
+        Some(Ok(_)) => page.add_item(
+            t("Windows ещё не собрала данные", "Windows has not collected data yet", "Windows 尚未收集数据"),
+            None, false, false,
+            Some(t("Данные появляются примерно через час работы", "Data appears after about an hour of use", "使用约一小时后会出现数据")),
+        ),
+        Some(Err(err)) => page.add_item(err, None, false, false, None),
+        None => {}
+    }
+    if cached.is_none() || busy {
+        page.add_command_ex(
+            if busy { t("Считаю…", "Counting…", "统计中…") } else { t("Посчитать", "Count", "统计") },
+            Some(Box::new(|| {
+                app_energy::begin();
+            })),
+            Some(t("Займёт несколько секунд", "Takes a few seconds", "需要几秒钟")),
+            None, Some("card"), !busy, false,
+        );
+    }
 }
 
 /// Power → Quiet nights (hw/night_mode.rs): Efficiency between two hours.
@@ -1345,6 +1405,51 @@ fn build_hdr_section(menu: &mut SubMenu<'_>) {
         );
     }
     page.add_separator();
+    page.add_item(t("Обычное изображение", "SDR content", "SDR 内容"), None, false, false, None);
+    let gamma = crate::hw::hdr_tone::enabled();
+    page.add_command_ex(
+        t("Гамма 2.2 для обычного изображения", "Gamma 2.2 for SDR content", "SDR 内容使用 Gamma 2.2"),
+        Some(Box::new(move || {
+            if let Err(err) = crate::hw::hdr_tone::set_enabled(!gamma) {
+                show_error_box(&err);
+            }
+        })),
+        Some(t(
+            "Обычные программы и видео без выцветших теней. Профиль экрана Windows, только пока включено",
+            "Regular apps and videos without washed-out shadows. A Windows display profile, only while on",
+            "普通应用和视频的暗部不再发灰。仅在开启时使用 Windows 显示配置文件",
+        )),
+        None, Some("switch"), true, gamma,
+    );
+    if state.active {
+        if let Some(white) = crate::hw::hdr_tone::sdr_white_nits() {
+            use crate::hw::hdr_tone::{WHITE_MAX, WHITE_MIN, WHITE_STEP};
+            page.add_item(
+                t("Яркость обычного изображения", "SDR content brightness", "SDR 内容亮度"),
+                None, false, false,
+                Some(&format!("{white} {}", t("нит", "nits", "尼特"))),
+            );
+            let nearest = (white.clamp(WHITE_MIN, WHITE_MAX) - WHITE_MIN + WHITE_STEP / 2) / WHITE_STEP * WHITE_STEP + WHITE_MIN;
+            let mut slider = page.add_container("", "slider");
+            for nits in (WHITE_MIN..=WHITE_MAX).step_by(WHITE_STEP as usize) {
+                let label = match nits {
+                    WHITE_MIN => t("Темнее", "Dimmer", "较暗"),
+                    WHITE_MAX => t("Ярче", "Brighter", "较亮"),
+                    _ => "",
+                };
+                slider.add_command_ex(
+                    label,
+                    Some(Box::new(move || {
+                        if let Err(err) = crate::hw::hdr_tone::set_sdr_white_nits(nits) {
+                            show_error_box(&err);
+                        }
+                    })),
+                    None, None, None, true, nearest == nits,
+                );
+            }
+        }
+    }
+    page.add_separator();
     page.add_item(t("Калибровка HDR", "HDR calibration", "HDR 校准"), None, false, false, None);
     let (profiles, current) = display_hdr::calibration_profiles();
     for profile in profiles {
@@ -1527,17 +1632,6 @@ fn build_clarity_section(menu: &mut SubMenu<'_>) {
             None, None, Some("pill"), !hdr, contrast == value,
         );
     }
-    let full = display_tune::wallpaper_full_quality();
-    menu.add_command_ex(
-        t("Обои без сжатия", "Wallpaper without compression", "壁纸不压缩"),
-        Some(Box::new(move || {
-            if !display_tune::set_wallpaper_full_quality(!full) {
-                show_error_box(t("Не удалось обновить обои.", "Could not update the wallpaper.", "无法更新壁纸。"));
-            }
-        })),
-        Some(t("Без полос и квадратов на тёмных обоях. Windows больше не пережимает их", "No bands or blocks on dark wallpapers: Windows no longer recompresses them", "深色壁纸不再出现色带和色块：Windows 不再重新压缩壁纸")),
-        None, Some("switch"), true, full,
-    );
 }
 fn build_display_filter_section(menu: &mut SubMenu<'_>) {
     use settings::{ColorProfile, DisplayFilter};

@@ -34,6 +34,8 @@ The title shows **battery health** (capacity against the original), charge cycle
 
 **Quiet nights** request Saver during the scheduled hours (23:00–07:00 by default). **App profiles** request Performance and the highest refresh rate while a selected program runs. At night, Quiet takes precedence over the app's power profile. If you choose a profile during a scenario, it takes precedence until that scenario ends or the power source changes. GrandHonor restores the earlier refresh rate if you kept the rate selected by the program. To remove a program, click it twice.
 
+**Battery use today** shows which apps used the most energy in the last 24 hours, as a share of the total. Press **Count**: it takes a few seconds, and the result stays for five minutes. Windows collects this data itself, so a new laptop shows the list after about an hour of use.
+
 <br clear="right">
 
 ---
@@ -43,14 +45,14 @@ The title shows **battery health** (capacity against the original), charge cycle
 <img src="images/display.png" width="380" align="right" alt="Display tab">
 
 - **Refresh rate** — choose a supported rate for the built-in screen. The refresh-rate key switches it too.
-- **HDR** — switch HDR on the built-in display, choose an installed Windows HDR calibration profile, or turn on HDR on AC or while a chosen program runs. **Open HDR settings** opens the Windows page for SDR brightness, Auto HDR and calibration.
+- **HDR** — switch HDR on the built-in display, choose an installed Windows HDR calibration profile, or turn on HDR on AC or while a chosen program runs. **Open HDR settings** opens the Windows page for SDR brightness, Auto HDR and calibration. With HDR on, Windows shows ordinary (SDR) apps and videos with lifted, greyish shadows. **Gamma 2.2 for SDR content** fixes this with a Windows display profile that GrandHonor makes for the built-in screen; your Windows HDR calibration stays in effect. Very dark parts of HDR videos and games also get a little deeper. Switching it off, or uninstalling GrandHonor, removes the profile. **SDR content brightness** sets how bright ordinary apps are while HDR is on, the same as the Windows slider.
 - **Colour profile** — **Vivid** uses the panel's full colour range; **sRGB** gives accurate colours for the web, photos and office work; **P3** is the wide gamut of Apple displays. The profiles are measured for the built-in screen of the MagicBook ZQC-P and appear only on that model.
 - **Eye comfort**
   - **Warm** — less blue light; drag the **warmth slider** from subtle to warmer.
   - **E-book** — a warm monochrome for reading that follows the time of day.
   - **Soft** — slightly calmer saturation and white balance.
 - **Eye breaks** — every 20–60 minutes a reminder to look into the distance for 20 seconds. Five minutes away from the laptop count as a break; a full-screen game, video or presentation postpones the reminder.
-- **Contrast** — a curve (Off, Light, Medium, Strong) that deepens shadows and brightens highlights on the whole screen. It works in the display hardware, like a monitor's own setting, with no load on the processor or graphics, and pauses while HDR is on. If everything looks too small, **Windows scale** opens the setting that makes it larger (200–225 % suits this screen). **Wallpaper without compression** stops Windows recompressing the wallpaper, so dark gradients lose their bands and blocks.
+- **Contrast** — a curve (Off, Light, Medium, Strong) that deepens shadows and brightens highlights on the whole screen. It works in the display hardware, like a monitor's own setting, with no load on the processor or graphics, and pauses while HDR is on. If everything looks too small, **Windows scale** opens the setting that makes it larger (200–225 % suits this screen).
 - **Video** (Intel graphics only) — the driver's own enhancements for video in Windows players such as Media Player (browsers, YouTube included, are not affected): **Sharpness**, **Noise reduction** (Auto picks the level itself), **Contrast** and **Skin tone**. The driver keeps these settings itself; they also work when GrandHonor is closed.
 
 The sRGB and P3 adjustments use values measured for the built-in panel and pause when an external display is active. Colour filters pause while HDR is enabled.

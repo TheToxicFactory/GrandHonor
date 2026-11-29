@@ -1510,7 +1510,7 @@ fn row_role(item: &ControlItem) -> Role {
         _ if item.children.is_none()
             && item.command.is_none()
             && !item.disabled
-            && !matches!(kind, Some("driver" | "driver-update" | "switch")) =>
+            && !matches!(kind, Some("driver" | "driver-update" | "switch" | "stat")) =>
         {
             Role::Header
         }

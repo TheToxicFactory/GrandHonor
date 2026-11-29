@@ -1,3 +1,4 @@
+pub mod app_energy;
 pub mod app_profiles;
 pub mod audio;
 pub mod backlight;
@@ -15,6 +16,7 @@ pub mod device_check;
 pub mod devices;
 pub mod display_filter;
 pub mod display_hdr;
+pub mod hdr_tone;
 pub mod display_tune;
 pub mod saver;
 pub mod thermal;

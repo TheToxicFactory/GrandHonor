@@ -314,13 +314,22 @@ pub fn calibration_profiles() -> Calibration {
 
 fn read_calibration_profiles() -> Calibration {
     let Some(path) = display::built_in_path() else { return (Vec::new(), None) };
-    (associated_profiles(&path).into_iter().filter(|name| has_mhc2_profile(name)).collect(), default_profile(&path))
+    let mut profiles: Vec<String> = associated_profiles(&path).into_iter().filter(|name| has_mhc2_profile(name)).collect();
+    super::hdr_tone::hide_own(&mut profiles);
+    // While SDR gamma 2.2 is on, GrandHonor's profile is the default; show the calibration under it.
+    let current = if super::hdr_tone::enabled() { super::hdr_tone::chosen_base() } else { default_profile(&path) };
+    (profiles, current)
 }
 
 pub fn select_calibration(name: &str) -> Result<(), String> {
     let path = display::built_in_path().ok_or_else(unavailable)?;
     if !associated_profiles(&path).iter().any(|profile| profile == name) || !has_mhc2_profile(name) {
         return Err(t("Профиль HDR больше не доступен.", "The HDR profile is no longer available.", "HDR 配置文件已不可用。").into());
+    }
+    if super::hdr_tone::enabled() {
+        let result = super::hdr_tone::base_changed(name);
+        CALIBRATION.clear();
+        return result;
     }
     let adapter = path.targetInfo.adapterId;
     let source = path.sourceInfo.id;

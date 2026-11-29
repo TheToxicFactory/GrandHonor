@@ -84,61 +84,6 @@ pub fn apply_saved() {
         let _ = set_contrast(contrast);
     }
 }
-/// Windows re-encodes a JPEG wallpaper at about 85 % quality, which shows as blocks and bands
-/// on dark gradients. `JPEGImportQuality` = 100 keeps it as it is; the wallpaper is applied
-/// again so Windows makes a new copy.
-pub fn wallpaper_full_quality() -> bool {
-    read_desktop_dword("JPEGImportQuality") == Some(100)
-}
-
-pub fn set_wallpaper_full_quality(on: bool) -> bool {
-    use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_DWORD, RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW};
-    let mut key = HKEY::default();
-    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, w!(r"Control Panel\Desktop"), Some(0), KEY_SET_VALUE, &mut key) }.is_err() {
-        return false;
-    }
-    let ok = unsafe {
-        if on {
-            let value = 100u32.to_le_bytes();
-            RegSetValueExW(key, w!("JPEGImportQuality"), Some(0), REG_DWORD, Some(&value)).is_ok()
-        } else {
-            let status = RegDeleteValueW(key, w!("JPEGImportQuality"));
-            status.is_ok() || status == windows::Win32::Foundation::ERROR_FILE_NOT_FOUND
-        }
-    };
-    unsafe {
-        let _ = RegCloseKey(key);
-    }
-    ok && reapply_wallpaper()
-}
-
-fn read_desktop_dword(name: &str) -> Option<u32> {
-    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
-    let mut value = 0u32;
-    let mut size = 4u32;
-    let name = windows::core::HSTRING::from(name);
-    unsafe { RegGetValueW(HKEY_CURRENT_USER, w!(r"Control Panel\Desktop"), &name, RRF_RT_REG_DWORD, None, Some((&mut value as *mut u32).cast()), Some(&mut size)) }
-        .is_ok()
-        .then_some(value)
-}
-
-/// Sets the current wallpaper file again, so Windows makes a new copy with the new quality.
-fn reapply_wallpaper() -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{SPI_GETDESKWALLPAPER, SPI_SETDESKWALLPAPER, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW};
-    let mut path = [0u16; 512];
-    // The original file, not Windows' transcoded copy.
-    let original = crate::settings::read_hkcu_string(r"Control Panel\Desktop", "WallPaper");
-    let mut wide: Vec<u16> = match original {
-        Some(file) if !file.is_empty() && std::path::Path::new(&file).is_file() => file.encode_utf16().chain([0]).collect(),
-        _ => {
-            if unsafe { SystemParametersInfoW(SPI_GETDESKWALLPAPER, path.len() as u32, Some(path.as_mut_ptr().cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) }.is_err() {
-                return false;
-            }
-            path.to_vec()
-        }
-    };
-    unsafe { SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, Some(wide.as_mut_ptr().cast()), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) }.is_ok()
-}
 #[cfg(test)]
 mod tests {
     #[test]

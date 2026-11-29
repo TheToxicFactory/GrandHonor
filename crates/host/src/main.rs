@@ -33,6 +33,8 @@ use windows_core::HSTRING;
 #[derive(Debug, PartialEq, Eq)]
 pub enum CliAction {
     RunTray { open_panel: bool },
+    /// Prints the panel snapshot as JSON (for the documentation screenshots): `--dump-panel en`.
+    DumpPanel { language: &'static str },
     SetBatteryMode { interactive: bool, mode: BatteryMode },
     SetPowerUnlock { interactive: bool, enabled: bool },
     SetKeyboardBacklight { interactive: bool, level: BacklightLevel },
@@ -158,6 +160,14 @@ pub fn parse_cli_args(args: &[String]) -> Option<CliAction> {
             count: val?.parse::<u32>().ok().filter(|n| (1..=600).contains(n))?,
         }),
         "--print-state" => Some(CliAction::PrintState),
+        "--dump-panel" => Some(CliAction::DumpPanel {
+            language: match val? {
+                "en" => "en",
+                "ru" => "ru",
+                "zh" => "zh",
+                _ => return None,
+            },
+        }),
         "--apply-preset" => Some(CliAction::ApplyPreset {
             key: match val? {
                 "ac" => "Ac",
@@ -262,6 +272,8 @@ fn main() -> ExitCode {
             if hw::camera::get_camera_off() == Some(true) {
                 let _ = hw::camera::set_camera_off(false);
             }
+            // The SDR gamma profile is GrandHonor's own: never leave it associated with the display.
+            hw::hdr_tone::remove_on_uninstall();
             scheduler::remove_registered()
         }),
         CliAction::ApplyUpdate { setup } => updater::apply_update(&setup),
@@ -269,6 +281,20 @@ fn main() -> ExitCode {
         CliAction::Relaunch => updater::relaunch(),
         CliAction::SampleLive { count } => verify::sample_live(count),
         CliAction::PrintState => verify::print_state(),
+        CliAction::DumpPanel { language } => {
+            grandhonor_core::locale::set_language_override(grandhonor_core::locale::AppLanguage::from_code(language));
+            let ctx = menu_builder::HostContext {
+                tray_hwnd: 0,
+                backlight_schedule: std::sync::Arc::new(hw::backlight::BacklightScheduleService::start()),
+                driver_panel: Default::default(),
+                on_update_tray_icon: std::sync::Arc::new(|| {}),
+                on_notify: std::sync::Arc::new(|_, _| {}),
+                on_quit: std::sync::Arc::new(|| {}),
+            };
+            let (state, _) = menu_builder::build_panel_snapshot(&ctx);
+            println!("{}", serde_json::to_string_pretty(&state).unwrap_or_default());
+            0
+        }
         CliAction::ApplyPreset { key } => {
             presets::apply(key);
             0

@@ -271,6 +271,32 @@ pub fn set_hdr_policy(policy: u32) {
     write_u32("HdrPolicy", Some(policy));
 }
 
+pub fn hdr_gamma() -> bool {
+    read_u32("HdrGamma") == Some(1)
+}
+
+pub fn set_hdr_gamma(on: bool) {
+    write_u32("HdrGamma", on.then_some(1));
+}
+
+/// File name of the display profile GrandHonor installed for SDR gamma 2.2.
+pub fn hdr_gamma_profile() -> Option<String> {
+    read_str("HdrGammaProfile")
+}
+
+pub fn set_hdr_gamma_profile(name: Option<&str>) {
+    write_str("HdrGammaProfile", name);
+}
+
+/// The display's default HDR profile before GrandHonor's, restored when the option is off.
+pub fn hdr_gamma_base() -> Option<String> {
+    read_str("HdrGammaBase")
+}
+
+pub fn set_hdr_gamma_base(name: Option<&str>) {
+    write_str("HdrGammaBase", name);
+}
+
 pub fn hdr_programs() -> Vec<String> {
     read_str("HdrPrograms").and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
 }
