@@ -109,5 +109,5 @@ When reporting a problem, attach **Drivers → Device check → System report**:
 
 ## License
 
-GrandHonor is free and open source under the [MIT License](LICENSE). The embedded Inter font is under the SIL Open Font License.<br>
+GrandHonor is free and open source under the [MIT License](LICENSE).<br>
 GrandHonor is an independent project and is not affiliated with or endorsed by HONOR Device Co., Ltd. HONOR and MagicBook are trademarks of their owner.

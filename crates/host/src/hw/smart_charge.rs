@@ -62,7 +62,9 @@ pub fn on_source(on_ac: bool) {
             if *guard != generation {
                 return;
             }
-            drop(guard);
+            // The lock stays held while the hold is applied: a charger removal in the meantime
+            // (release, which bumps under this lock) waits and then undoes it, instead of
+            // finding nothing to release and leaving the hold on battery.
             if !settings::smart_charge_enabled()
                 || settings::full_charge_once()
                 || !wants_hold(settings::preferred_battery_protection())
@@ -83,6 +85,7 @@ pub fn on_source(on_ac: bool) {
                 }
                 Err(err) => crate::log::error_with("Smart charging could not set the hold", &err),
             }
+            drop(guard);
         });
 }
 

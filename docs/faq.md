@@ -1,6 +1,6 @@
 # FAQ and troubleshooting
 
-[README](../README.md) · [Guide](guide.md) · **FAQ** · [Русский](faq.ru.md)
+[README](../README.md) · [Guide](guide.md) · **FAQ** · [Русский](faq.ru.md) · [中文](faq.zh.md)
 
 ### Which laptops are supported?
 HONOR MagicBook models with HONOR's firmware interface. GrandHonor is tested on the MagicBook ZQC-P (Intel Core Ultra X7 358H, BIOS 1.12) with Windows 11. On another model the panel shows only what the firmware answers; please [report](https://github.com/TheToxicFactory/GrandHonor/issues/new/choose) what works.
@@ -18,7 +18,7 @@ In the background only `GrandHonor.exe` runs, in Windows' efficiency mode, witho
 Performance and Maximum request the firmware's performance mode when Windows accepts Performance, the charger is connected, the battery has at least 20 % and HUNTER is off. Open **Power → Applied settings** to see which changes were applied.
 
 ### Where is the CPU power limit?
-It was removed because it could not hold a watt limit reliably. If an earlier version lowered the processor setting, GrandHonor restores it automatically. Choose **Quiet** or use **Quiet nights** to favor lower power use.
+It was removed because it could not hold a watt limit reliably. If an earlier version lowered the processor setting, GrandHonor restores it automatically. Choose **Saver** or use **Quiet nights** to favor lower power use.
 
 ### A sensor shows a dash.
 GrandHonor has no fresh reading. The load row needs two samples for CPU, GPU and NPU, so give it a second after opening **Power**. If an accelerator still shows a dash, Windows or the driver may not expose its usage.

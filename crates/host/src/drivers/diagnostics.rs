@@ -417,7 +417,7 @@ impl DriverPanel {
             Ok(None) => {}
             Err(err) => {
                 crate::log::error(&format!("Driver download failed: {err}"));
-                self.set_message(err);
+                self.set_message(crate::menu_builder::localize_error(&err));
             }
         }
     }
@@ -532,7 +532,7 @@ impl DriverPanel {
             }
             Err(err) => {
                 crate::log::error(&format!("Driver installation failed: {err}"));
-                self.set_message(err);
+                self.set_message(crate::menu_builder::localize_error(&err));
                 false
             }
         }
@@ -585,7 +585,7 @@ impl DriverPanel {
             };
             self.set_message(msg);
         } else if let Some(err) = res.error {
-            self.set_message(err);
+            self.set_message(crate::menu_builder::localize_error(&err));
         }
     }
 }

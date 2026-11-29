@@ -1,10 +1,11 @@
 //! On-screen display: a rounded HUD slightly above the bottom centre of the screen for Fn keys
 //! and firmware events (microphone, camera, keyboard light, touchpad, Fn lock, Windows key,
-//! refresh rate, HONOR profile): an OLED-black plate with a lit rim and a soft shadow.
+//! refresh rate, HONOR profile): a Windows 11 flyout plate in the system light or dark theme,
+//! with a hairline stroke, a soft shadow and level bars in the Windows accent.
 //!
 //! Icons are the SVG files in `Assets/osd/` (24×24, 1.5 stroke, round caps), compiled in and
 //! drawn as vectors with GDI+ anti-aliasing into a per-pixel-alpha layered window; labels use
-//! the embedded Inter SemiBold. All of this runs in GrandHonor.exe on one thread that sleeps in
+//! Segoe UI Semibold (Microsoft YaHei UI for Chinese). All of this runs in GrandHonor.exe on one thread that sleeps in
 //! `GetMessageW` while nothing is shown: no GPU device, no extra process, timers only while a
 //! notice is visible.
 
@@ -42,7 +43,7 @@ const RISE: f32 = 14.0; // logical px the HUD rises while appearing
 
 /// HUD geometry in logical pixels (scaled by the monitor DPI).
 const BOX: f32 = 172.0;
-const RADIUS: f32 = 36.0;
+const RADIUS: f32 = 8.0; // Windows 11 overlay corners
 const ICON: f32 = 60.0;
 const ICON_TOP: f32 = 30.0;
 const LIFT: f32 = 96.0; // distance of the plate above the work-area bottom
@@ -224,6 +225,8 @@ struct Frame {
     alpha: u8,
     /// Device pixels of the rise animation.
     rise: i32,
+    /// The premultiplied BGRA pixels (owned by `bitmap`).
+    bits: *mut c_void,
 }
 
 impl Drop for Frame {
@@ -367,8 +370,8 @@ unsafe extern "system" {
     fn GetDpiForMonitor(monitor: isize, kind: u32, x: *mut u32, y: *mut u32) -> i32;
 }
 
-/// Inter SemiBold for labels, loaded once from the copy compiled into GrandHonor.exe.
-/// Chinese labels use Microsoft YaHei UI (Inter has no CJK glyphs).
+/// The label face, looked up once per script: Segoe UI Semibold (Windows 11's UI face in GDI+),
+/// Microsoft YaHei UI for Chinese.
 fn label_family(chinese: bool) -> *mut c_void {
     thread_local! {
         static FAMILIES: std::cell::Cell<[usize; 2]> = const { std::cell::Cell::new([0, 0]) };
@@ -379,51 +382,107 @@ fn label_family(chinese: bool) -> *mut c_void {
         if cached[ix] != 0 {
             return cached[ix] as *mut c_void;
         }
-        static INTER: &[u8] = include_bytes!("../../../Assets/fonts/Inter-SemiBold.ttf");
+        let names: &[&str] = if chinese {
+            &["Microsoft YaHei UI", "Segoe UI Semibold", "Segoe UI"]
+        } else {
+            &["Segoe UI Semibold", "Segoe UI"]
+        };
         let mut family: *mut c_void = std::ptr::null_mut();
         unsafe {
-            if !chinese {
-                let mut collection: *mut c_void = std::ptr::null_mut();
-                if GdipNewPrivateFontCollection(&mut collection) == 0
-                    && GdipPrivateAddMemoryFont(collection, INTER.as_ptr() as *const c_void, INTER.len() as i32) == 0
-                {
-                    // GDI+ names a static weight by its legacy family name.
-                    for name in ["Inter SemiBold", "Inter"] {
-                        let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
-                        if GdipCreateFontFamilyFromName(wide.as_ptr(), collection, &mut family) == 0 {
-                            break;
-                        }
-                        family = std::ptr::null_mut();
-                    }
+            for name in names {
+                let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+                if GdipCreateFontFamilyFromName(wide.as_ptr(), std::ptr::null_mut(), &mut family) == 0 {
+                    break;
                 }
-            }
-            if family.is_null() {
-                for name in ["Microsoft YaHei UI", "Segoe UI Semibold", "Segoe UI"] {
-                    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
-                    if GdipCreateFontFamilyFromName(wide.as_ptr(), std::ptr::null_mut(), &mut family) == 0 {
-                        break;
-                    }
-                    family = std::ptr::null_mut();
-                }
+                family = std::ptr::null_mut();
             }
         }
-        // Kept for the life of the OSD thread (one collection and family per script).
+        // Kept for the life of the OSD thread.
         cached[ix] = family as usize;
         slot.set(cached);
         family
     })
 }
 
+/// Reads a value under HKEY_CURRENT_USER (the signed-in user; the host runs as that user).
+fn user_value(subkey: &str, name: &str, flags: windows::Win32::System::Registry::REG_ROUTINE_FLAGS, buf: &mut [u8]) -> Option<usize> {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RegGetValueW};
+    let mut len = buf.len() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &HSTRING::from(subkey),
+            &HSTRING::from(name),
+            flags,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut len),
+        )
+    };
+    status.is_ok().then_some(len as usize)
+}
+
+/// Colours of the plate in the current system theme, as 0xAARRGGBB.
+struct Look {
+    plate: u32,
+    stroke: u32,
+    ink: u32,
+    accent: u32,
+}
+
+fn look() -> Look {
+    look_for(None)
+}
+
+/// The plate colours for the system theme, or for a given one (`Some(true)` = light).
+fn look_for(theme: Option<bool>) -> Look {
+    use windows::Win32::System::Registry::{RRF_RT_REG_BINARY, RRF_RT_REG_DWORD};
+    let mut word = [0u8; 4];
+    // Notices are part of the shell: they follow the Windows mode, not the app mode.
+    let light = user_value(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        "SystemUsesLightTheme",
+        RRF_RT_REG_DWORD,
+        &mut word,
+    )
+    .is_some_and(|_| u32::from_le_bytes(word) != 0);
+    let light = theme.unwrap_or(light);
+    // AccentPalette: eight RGBA colours, Light3 … Dark3; Windows uses Light2 on dark, Dark1 on light.
+    let mut palette = [0u8; 64];
+    let accent = user_value(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent",
+        "AccentPalette",
+        RRF_RT_REG_BINARY,
+        &mut palette,
+    )
+    .filter(|len| *len >= 32)
+    .map(|_| {
+        let at = if light { 16 } else { 4 };
+        (u32::from(palette[at]) << 16) | (u32::from(palette[at + 1]) << 8) | u32::from(palette[at + 2])
+    })
+    .unwrap_or(if light { 0x00_5F_B8 } else { 0x60_CD_FF });
+    if light {
+        Look { plate: 0xFA_F9_F9_F9, stroke: 0x1F_00_00_00, ink: 0x1B_1B_1B, accent }
+    } else {
+        Look { plate: 0xFA_2C_2C_2C, stroke: 0x24_FF_FF_FF, ink: 0xFF_FF_FF, accent }
+    }
+}
+
 /// Draws the HUD into a premultiplied 32-bit bitmap positioned on the active monitor.
-/// An OLED-black plate with white ink, a lit rim and a soft drop shadow.
+/// A Windows 11 flyout plate in the system theme with a hairline stroke and a soft shadow.
 unsafe fn render(notice: &Notice) -> Option<Frame> {
+    unsafe { render_with(notice, look(), None) }
+}
+
+/// `dpi` fixes the scale (an image for the documentation); without it the active monitor's.
+unsafe fn render_with(notice: &Notice, look: Look, dpi: Option<u32>) -> Option<Frame> {
     unsafe {
         let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONEAREST);
         let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         let _ = GetMonitorInfoW(monitor, &mut info);
         let (mut dx, mut dy) = (96u32, 96u32);
         let _ = GetDpiForMonitor(monitor.0 as isize, 0, &mut dx, &mut dy);
-        let dpi = dx.max(96);
+        let dpi = dpi.unwrap_or(dx).max(96);
         let s = dpi as f32 / 96.0;
         let side = (BOX * s).round() as i32;
         let margin = (MARGIN * s).round() as i32;
@@ -433,7 +492,7 @@ unsafe fn render(notice: &Notice) -> Option<Frame> {
         let plate_y = work.bottom - side - (LIFT * s).round() as i32;
         let pos = POINT { x: plate_x - margin, y: plate_y - margin };
 
-        let ink: u32 = 0xFF_FF_FF;
+        let ink: u32 = look.ink;
 
         let header = BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -481,7 +540,7 @@ unsafe fn render(notice: &Notice) -> Option<Frame> {
         if !cached {
             let shadow = rounded_rect(m, m + 8.0 * s, f, f, radius);
             let mut shadow_fill: *mut c_void = std::ptr::null_mut();
-            GdipCreateSolidFill(0x73_00_00_00, &mut shadow_fill);
+            GdipCreateSolidFill(0x59_00_00_00, &mut shadow_fill);
             GdipFillPath(g, shadow_fill, shadow);
             GdipDeleteBrush(shadow_fill);
             GdipDeletePath(shadow);
@@ -496,21 +555,15 @@ unsafe fn render(notice: &Notice) -> Option<Frame> {
         // 2. The plate.
         let plate = rounded_rect(m + 0.5, m + 0.5, f - 1.0, f - 1.0, radius);
         let mut fill: *mut c_void = std::ptr::null_mut();
-        GdipCreateSolidFill(0xFF_00_00_00, &mut fill);
+        GdipCreateSolidFill(look.plate, &mut fill);
         GdipFillPath(g, fill, plate);
         GdipDeleteBrush(fill);
 
-        // 3. Lit rim: bright along the top edge, fading towards the bottom.
-        let (rim_top, rim_bottom) = (0x47_FF_FF_FF_u32, 0x14_FF_FF_FF_u32);
-        let mut rim_brush: *mut c_void = std::ptr::null_mut();
-        let top = PointF { x: 0.0, y: m };
-        let bottom = PointF { x: 0.0, y: m + f };
-        GdipCreateLineBrush(&top, &bottom, rim_top, rim_bottom, WRAP_TILE_FLIP_XY, &mut rim_brush);
-        let mut rim: *mut c_void = std::ptr::null_mut();
-        GdipCreatePen2(rim_brush, s.max(1.0), UNIT_PIXEL, &mut rim);
-        GdipDrawPath(g, rim, plate);
-        GdipDeletePen(rim);
-        GdipDeleteBrush(rim_brush);
+        // 3. Hairline stroke, as on Windows 11 flyouts.
+        let mut stroke: *mut c_void = std::ptr::null_mut();
+        GdipCreatePen1(look.stroke, s.max(1.0), UNIT_PIXEL, &mut stroke);
+        GdipDrawPath(g, stroke, plate);
+        GdipDeletePen(stroke);
         GdipDeletePath(plate);
 
         // 4. The icon, scaled from its 24×24 grid.
@@ -529,7 +582,7 @@ unsafe fn render(notice: &Notice) -> Option<Frame> {
         }
         GdipDeletePen(pen);
 
-        // 5. Label: Inter SemiBold, centred, up to two lines.
+        // 5. Label: Segoe UI Semibold, centred, up to two lines.
         let chinese = grandhonor_core::locale::language() == grandhonor_core::locale::AppLanguage::Chinese;
         let family = label_family(chinese);
         let mut font: *mut c_void = std::ptr::null_mut();
@@ -561,7 +614,7 @@ unsafe fn render(notice: &Notice) -> Option<Frame> {
             let y = label_top + label_height + 2.0 * s;
             for i in 0..total {
                 let x = m + (f - width) / 2.0 + i as f32 * (seg_w + gap);
-                let color = if i < filled { 0xF2_00_00_00 | ink } else { 0x3D_00_00_00 | ink };
+                let color = if i < filled { 0xFF_00_00_00 | look.accent } else { 0x3D_00_00_00 | ink };
                 let mut brush: *mut c_void = std::ptr::null_mut();
                 GdipCreateSolidFill(color, &mut brush);
                 let bar = rounded_rect(x, y, seg_w, seg_h, seg_h / 2.0);
@@ -575,12 +628,12 @@ unsafe fn render(notice: &Notice) -> Option<Frame> {
             let y = label_top + label_height + 2.0 * s;
             let h = 5.0 * s;
             let filled = width * fraction;
-            for (w, opacity) in [(width, 0x3D_00_00_00), (filled, 0xF2_00_00_00)] {
+            for (w, color) in [(width, 0x3D_00_00_00 | ink), (filled, 0xFF_00_00_00 | look.accent)] {
                 if w <= 0.0 {
                     continue;
                 }
                 let mut brush: *mut c_void = std::ptr::null_mut();
-                GdipCreateSolidFill(opacity | ink, &mut brush);
+                GdipCreateSolidFill(color, &mut brush);
                 let path = rounded_rect(x, y, w, h, h / 2.0);
                 GdipFillPath(g, brush, path);
                 GdipDeletePath(path);
@@ -590,7 +643,7 @@ unsafe fn render(notice: &Notice) -> Option<Frame> {
 
         GdipDeleteGraphics(g);
         GdipDisposeImage(image);
-        Some(Frame { dc, bitmap, old, pos, size: SIZE { cx: full, cy: full }, alpha: 255, rise: (RISE * s).round() as i32 })
+        Some(Frame { dc, bitmap, old, pos, size: SIZE { cx: full, cy: full }, alpha: 255, rise: (RISE * s).round() as i32, bits })
     }
 }
 
@@ -832,11 +885,6 @@ struct GdiplusStartupInput {
     no_codecs: i32,
 }
 
-#[repr(C)]
-struct PointF {
-    x: f32,
-    y: f32,
-}
 
 #[repr(C)]
 struct RectF {
@@ -851,7 +899,6 @@ const SMOOTHING_ANTIALIAS: i32 = 4;
 const PIXEL_OFFSET_HIGH_QUALITY: i32 = 2;
 const TEXT_ANTIALIAS: i32 = 4;
 const INTERPOLATION_HIGH_QUALITY_BILINEAR: i32 = 6;
-const WRAP_TILE_FLIP_XY: i32 = 3;
 const UNIT_PIXEL: i32 = 2;
 const LINE_CAP_ROUND: i32 = 2;
 const LINE_JOIN_ROUND: i32 = 2;
@@ -894,10 +941,6 @@ unsafe extern "system" {
     fn GdipDeleteGraphics(g: *mut c_void) -> i32;
     fn GdipFlush(g: *mut c_void, intention: i32) -> i32;
     fn GdipSetInterpolationMode(g: *mut c_void, mode: i32) -> i32;
-    fn GdipCreateLineBrush(p1: *const PointF, p2: *const PointF, c1: u32, c2: u32, wrap: i32, brush: *mut *mut c_void) -> i32;
-    fn GdipCreatePen2(brush: *mut c_void, width: f32, unit: i32, pen: *mut *mut c_void) -> i32;
-    fn GdipNewPrivateFontCollection(collection: *mut *mut c_void) -> i32;
-    fn GdipPrivateAddMemoryFont(collection: *mut c_void, memory: *const c_void, length: i32) -> i32;
     fn GdipDisposeImage(image: *mut c_void) -> i32;
 }
 
@@ -926,5 +969,87 @@ mod tests {
         let segs = parse_path("M12 3a3 3 0 0 0-3 3");
         let Some(Seg::Cubic(.., x, y)) = segs.last().copied() else { panic!() };
         assert!((x - 9.0).abs() < 1e-3 && (y - 6.0).abs() < 1e-3);
+    }
+}
+
+/// Draws sample notices in the dark and the light theme onto a backdrop and saves them as a
+/// 24-bit BMP (the documentation image; nothing is shown on screen).
+pub fn sheet(path: &std::path::Path) -> Result<(), String> {
+    use grandhonor_core::locale::t;
+    let samples = [
+        Notice { icon: Icon::MicOff, text: t("Микрофон выключен", "Microphone off", "麦克风已关闭").to_string(), level: None },
+        Notice { icon: Icon::KeyboardLight, text: t("Подсветка: слабая", "Keyboard light: low", "键盘背光：低").to_string(), level: Some(Level::Steps(1, 2)) },
+        Notice { icon: Icon::Display, text: t("120 Гц", "120 Hz", "120 Hz").to_string(), level: None },
+        Notice { icon: Icon::Performance, text: t("Режим: Производительность", "Mode: Performance", "模式：性能").to_string(), level: None },
+    ];
+    unsafe {
+        let mut token = 0usize;
+        let input = GdiplusStartupInput { version: 1, callback: std::ptr::null_mut(), no_thread: 0, no_codecs: 1 };
+        if GdiplusStartup(&mut token, &input, std::ptr::null_mut()) != 0 {
+            return Err("GDI+ did not start".into());
+        }
+        let mut tiles: Vec<(usize, Vec<u8>)> = Vec::new();
+        for light in [false, true] {
+            for notice in &samples {
+                let frame = render_with(notice, look_for(Some(light)), Some(144)).ok_or("render failed")?;
+                let side = frame.size.cx as usize;
+                let pixels = std::slice::from_raw_parts(frame.bits.cast::<u8>(), side * side * 4).to_vec();
+                tiles.push((side, pixels));
+            }
+        }
+        let side = tiles[0].0;
+        let gap = 12usize;
+        let (cols, rows) = (samples.len(), 2usize);
+        let width = cols * side + (cols + 1) * gap;
+        let height = rows * side + (rows + 1) * gap;
+        let mut canvas = vec![0u8; width * height * 3];
+        // Backdrops in the spirit of the Windows 11 wallpapers: deep blue under dark, pale under light.
+        for y in 0..height {
+            let row = (y >= height / 2) as usize;
+            let (top, bottom) = if row == 0 { ([0x3a, 0x2a, 0x1c], [0x6b, 0x45, 0x26]) } else { ([0xf2, 0xe6, 0xd8], [0xe0, 0xc8, 0xa8]) };
+            let t = (y % (height / 2)) as f32 / (height / 2) as f32;
+            for x in 0..width {
+                let at = (y * width + x) * 3;
+                for c in 0..3 {
+                    canvas[at + c] = (top[c] as f32 + (bottom[c] as f32 - top[c] as f32) * t) as u8;
+                }
+            }
+        }
+        for (index, (_, pixels)) in tiles.iter().enumerate() {
+            let (col, row) = (index % cols, index / cols);
+            let ox = gap + col * (side + gap);
+            let oy = gap + row * (side + gap);
+            for y in 0..side {
+                for x in 0..side {
+                    let src = (y * side + x) * 4;
+                    let alpha = pixels[src + 3] as u32;
+                    let at = ((oy + y) * width + ox + x) * 3;
+                    for c in 0..3 {
+                        let dst = canvas[at + c] as u32;
+                        canvas[at + c] = (pixels[src + c] as u32 + dst * (255 - alpha) / 255).min(255) as u8;
+                    }
+                }
+            }
+        }
+        // Bottom-up 24-bit BMP with rows padded to 4 bytes.
+        let stride = (width * 3 + 3) & !3;
+        let mut file = Vec::with_capacity(54 + stride * height);
+        let size = (54 + stride * height) as u32;
+        file.extend_from_slice(b"BM");
+        file.extend_from_slice(&size.to_le_bytes());
+        file.extend_from_slice(&[0; 4]);
+        file.extend_from_slice(&54u32.to_le_bytes());
+        file.extend_from_slice(&40u32.to_le_bytes());
+        file.extend_from_slice(&(width as i32).to_le_bytes());
+        file.extend_from_slice(&(height as i32).to_le_bytes());
+        file.extend_from_slice(&1u16.to_le_bytes());
+        file.extend_from_slice(&24u16.to_le_bytes());
+        file.extend_from_slice(&[0; 24]);
+        for y in (0..height).rev() {
+            let row = &canvas[y * width * 3..(y + 1) * width * 3];
+            file.extend_from_slice(row);
+            file.extend(std::iter::repeat_n(0u8, stride - width * 3));
+        }
+        std::fs::write(path, file).map_err(|e| e.to_string())
     }
 }

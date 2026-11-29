@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod browser_link;
+mod launcher;
 mod shortcut_icon;
 
 use gpui::{
@@ -547,7 +548,57 @@ fn find_page<'a>(items: &'a [ControlItem], name: &str) -> Option<&'a ControlItem
         .or_else(|| found.first().copied())
 }
 
+/// A `--name value` argument from the host's command line.
+fn arg_value(name: &str) -> Option<String> {
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == name {
+            return args.next();
+        }
+    }
+    None
+}
+
+/// The host's process id: `--host-pid` from the host, or the variable older hosts set.
+fn host_pid() -> Option<u32> {
+    arg_value("--host-pid")
+        .or_else(|| std::env::var("GRANDHONOR_HOST_PID").ok())
+        .and_then(|v| v.parse::<u32>().ok())
+}
+
+/// The private pipe to the host (`--pipe`): the panel runs without administrator rights and
+/// the elevated host answers over it. Without one (fixtures, screenshots) stdin/stdout are used.
+fn host_pipe() -> Option<&'static std::sync::Mutex<(io::BufReader<std::fs::File>, std::fs::File)>> {
+    static PIPE: std::sync::OnceLock<Option<std::sync::Mutex<(io::BufReader<std::fs::File>, std::fs::File)>>> =
+        std::sync::OnceLock::new();
+    PIPE.get_or_init(|| {
+        let name = arg_value("--pipe")?;
+        // Only a pipe name, never a file path.
+        if !name.starts_with(r"\\.\pipe\GrandHonor.Panel.") {
+            return None;
+        }
+        let writer = std::fs::OpenOptions::new().read(true).write(true).open(&name).ok()?;
+        let reader = writer.try_clone().ok()?;
+        Some(std::sync::Mutex::new((io::BufReader::new(reader), writer)))
+    })
+    .as_ref()
+}
+
 fn exchange<T: DeserializeOwned>(command: u32) -> io::Result<T> {
+    if arg_value("--pipe").is_some() {
+        let Some(pipe) = host_pipe() else {
+            return Err(io::Error::new(io::ErrorKind::NotConnected, "no pipe to GrandHonor"));
+        };
+        let mut ends = pipe.lock().unwrap_or_else(|e| e.into_inner());
+        let (reader, writer) = &mut *ends;
+        writeln!(writer, "{command}")?;
+        writer.flush()?;
+        let mut response = String::new();
+        if io::BufRead::read_line(reader, &mut response)? == 0 {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "GrandHonor closed the pipe"));
+        }
+        return serde_json::from_str(&response).map_err(io::Error::other);
+    }
     let mut output = io::stdout().lock();
     writeln!(output, "{command}")?;
     output.flush()?;
@@ -2723,7 +2774,7 @@ struct Margins {
 }
 
 fn parse_tray_rect() -> Option<Rect> {
-    let raw = std::env::var("GRANDHONOR_TRAY_RECT").ok()?;
+    let raw = arg_value("--tray").or_else(|| std::env::var("GRANDHONOR_TRAY_RECT").ok())?;
     let mut parts = raw.split(',').filter_map(|s| s.trim().parse::<i32>().ok());
     let rect = Rect {
         left: parts.next()?,
@@ -2878,7 +2929,7 @@ fn compute_taskbar_flyout_bounds(cx: &App) -> Bounds<gpui::Pixels> {
 fn watch_host_process() {
     const SYNCHRONIZE: u32 = 0x0010_0000;
     const INFINITE: u32 = u32::MAX;
-    let Some(pid) = std::env::var("GRANDHONOR_HOST_PID").ok().and_then(|v| v.parse::<u32>().ok())
+    let Some(pid) = host_pid()
     else {
         return;
     };
@@ -2910,13 +2961,17 @@ fn main() {
         browser_link::run(origin);
         return;
     }
+    if first.as_deref().is_some_and(|arg| arg == "--open") {
+        launcher::run();
+        return;
+    }
     if first.is_some_and(|arg| arg == "--shortcut-icon") {
         set_language_override(args.next().as_deref().and_then(std::ffi::OsStr::to_str).and_then(AppLanguage::from_code));
         shortcut_icon::run();
         return;
     }
     watch_host_process();
-    let capture = std::env::var_os("GRANDHONOR_HOST_PID").is_none()
+    let capture = host_pid().is_none()
         && std::env::var_os("GRANDHONOR_KEEP_OPEN").is_some();
     Application::new().run(move |cx: &mut App| {
         let bounds = compute_taskbar_flyout_bounds(cx);

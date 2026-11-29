@@ -36,7 +36,6 @@ function Write-ThirdPartyNotices([string]$Destination) {
     foreach ($package in ($meta.packages | Where-Object { $_.source } | Sort-Object name, version)) {
         $lines += '{0} {1} - {2} - {3}' -f $package.name, $package.version, $package.license, ($(if ($package.repository) { $package.repository } else { "https://crates.io/crates/$($package.name)" }))
     }
-    $lines += '', 'Inter font - SIL Open Font License 1.1 (Inter-OFL.txt)'
     Set-Content -LiteralPath $Destination -Value $lines -Encoding utf8
 }
 
@@ -86,7 +85,6 @@ $panelExe = Join-Path $payload 'GrandHonor.Panel.exe'
 Copy-Item -LiteralPath (Join-Path $target 'release\grandhonor.exe') -Destination $hostExe -Force
 Copy-Item -LiteralPath $panelInput -Destination $panelExe -Force
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $payload 'LICENSE.txt') -Force
-Copy-Item -LiteralPath (Join-Path $root 'Assets\fonts\OFL.txt') -Destination (Join-Path $payload 'Inter-OFL.txt') -Force
 Copy-Item -LiteralPath (Join-Path $root 'Assets\GrandHonor.ico') -Destination (Join-Path $payload 'GrandHonor.ico') -Force
 Write-ThirdPartyNotices (Join-Path $payload 'THIRD-PARTY-NOTICES.txt')
 Copy-BrowserExtension $payload

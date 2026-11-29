@@ -91,10 +91,12 @@ Source: "{#PayloadDir}\GrandHonor.Panel.exe"; DestDir: "{app}"; Flags: ignorever
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Excludes: "GrandHonor.exe,GrandHonor.Panel.exe"; Flags: ignoreversion recursesubdirs skipifsourcedoesntexist
 
 [Icons]
+; The shortcuts run the panel executable with normal rights: it asks the running GrandHonor to
+; open its panel, or starts it through its sign-in task, so no UAC prompt appears.
 ; Shortcut names carry the version; the AppUserModelID matches the one GrandHonor.exe sets,
 ; so Windows ties notifications, Start search and taskbar pins to this app.
-Name: "{commonprograms}\GrandHonor {#AppVersion}"; Filename: "{app}\GrandHonor.exe"; WorkingDir: "{app}"; IconFilename: "{app}\GrandHonor.ico"; AppUserModelID: "GrandHonor.App"; Comment: "{cm:ShortcutComment}"
-Name: "{autodesktop}\GrandHonor {#AppVersion}"; Filename: "{app}\GrandHonor.exe"; WorkingDir: "{app}"; IconFilename: "{app}\GrandHonor.ico"; AppUserModelID: "GrandHonor.App"; Comment: "{cm:ShortcutComment}"; Tasks: desktopicon
+Name: "{commonprograms}\GrandHonor {#AppVersion}"; Filename: "{app}\GrandHonor.Panel.exe"; Parameters: "--open"; WorkingDir: "{app}"; IconFilename: "{app}\GrandHonor.ico"; AppUserModelID: "GrandHonor.App"; Comment: "{cm:ShortcutComment}"
+Name: "{autodesktop}\GrandHonor {#AppVersion}"; Filename: "{app}\GrandHonor.Panel.exe"; Parameters: "--open"; WorkingDir: "{app}"; IconFilename: "{app}\GrandHonor.ico"; AppUserModelID: "GrandHonor.App"; Comment: "{cm:ShortcutComment}"; Tasks: desktopicon
 
 [Registry]
 ; App Paths: Windows Search and Win+R find "GrandHonor" whatever the shortcut is called.
@@ -108,6 +110,8 @@ Type: files; Name: "{app}\GrandHonor*.lnk"
 Type: files; Name: "{autodesktop}\GrandHonor*.lnk"
 ; The Intel video layer of earlier test builds is no longer shipped.
 Type: files; Name: "{app}\GrandHonor.VideoHost.json"
+; Earlier versions embedded the Inter font and shipped its licence.
+Type: files; Name: "{app}\Inter-OFL.txt"
 
 [Run]
 ; The language chosen for setup becomes GrandHonor's own (not on a silent update from the panel).
@@ -208,9 +212,11 @@ begin
   else Result := 'en';
 end;
 
-function Local(const Ru, En: String): String;
+function Local(const Ru, En, Zh: String): String;
 begin
-  if ActiveLanguage = 'russian' then Result := Ru else Result := En;
+  if ActiveLanguage = 'russian' then Result := Ru
+  else if ActiveLanguage = 'chinese' then Result := Zh
+  else Result := En;
 end;
 
 function FixedRoot: String;
@@ -275,13 +281,17 @@ begin
   { Exact folder match, quotes doubled for PowerShell. }
   AppDir := FixedRoot;
   StringChangeEx(AppDir, '''', '''''', True);
-  Result := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), '-NoProfile -NonInteractive -Command "try { Get-Process GrandHonor,GrandHonor.Panel,GrandHonor.Video -ErrorAction SilentlyContinue | Where-Object { $_.Path -and ([IO.Path]::GetDirectoryName($_.Path) -eq ''' + AppDir + ''') } | Stop-Process -Force -ErrorAction Stop } catch { exit 1 }; exit 0"', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+  { 64-bit PowerShell: a 32-bit one cannot read the path of GrandHonor's 64-bit processes
+    and would end none of them. }
+  Result := Exec(ExpandConstant('{sysnative}\WindowsPowerShell\v1.0\powershell.exe'), '-NoProfile -NonInteractive -Command "try { Get-Process GrandHonor,GrandHonor.Panel,GrandHonor.Video -ErrorAction SilentlyContinue | Where-Object { $_.Path -and ([IO.Path]::GetDirectoryName($_.Path) -eq ''' + AppDir + ''') } | Stop-Process -Force -ErrorAction Stop } catch { exit 1 }; exit 0"', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+  Log('Closing GrandHonor processes in ' + AppDir + ': exit code ' + IntToStr(Code));
 end;
 
 function CloseFailure: String;
 begin
   Result := Local('Не удалось закрыть установленный GrandHonor. Завершите его и повторите попытку.',
-    'Could not close the installed GrandHonor. Quit it and try again.');
+    'Could not close the installed GrandHonor. Quit it and try again.',
+      '无法关闭已安装的 GrandHonor。请退出后重试。');
 end;
 
 function InitializeSetup: Boolean;
@@ -308,7 +318,8 @@ begin
   if VersionOrder > 0 then begin
     SuppressibleMsgBox(
       Local('Уже установлена более новая версия GrandHonor ' + InstalledVersion + ' (текущий установщик: {#AppVersion}).',
-            'A newer version of GrandHonor ' + InstalledVersion + ' is already installed (installer: {#AppVersion}).'),
+            'A newer version of GrandHonor ' + InstalledVersion + ' is already installed (installer: {#AppVersion}).',
+      '已安装更新版本的 GrandHonor ' + InstalledVersion + '（当前安装程序：{#AppVersion}）。'),
       mbInformation, MB_OK, IDOK);
     Result := False;
   end;
@@ -331,31 +342,37 @@ begin
   WizardForm.FinishedHeadingLabel.Font.Style := WizardForm.FinishedHeadingLabel.Font.Style - [fsBold];
   WizardForm.FinishedLabel.Font.Name := TEXT_FACE;
   WizardForm.FinishedHeadingLabel.Font.Color := WindowsAccent(WizardForm.FinishedHeadingLabel.Font.Color);
-  WizardForm.Caption := Local('Установка GrandHonor', 'GrandHonor Setup');
+  WizardForm.Caption := Local('Установка GrandHonor', 'GrandHonor Setup', 'GrandHonor 安装');
   WizardForm.PageNameLabel.Font.Color := WindowsAccent(WizardForm.PageNameLabel.Font.Color);
   WizardForm.WelcomeLabel1.Font.Color := WindowsAccent(WizardForm.WelcomeLabel1.Font.Color);
 
   if (InstalledVersion <> '') and (VersionOrder < 0) then begin
-    WizardForm.WelcomeLabel1.Caption := Local('Обновление GrandHonor', 'Update GrandHonor');
+    WizardForm.WelcomeLabel1.Caption := Local('Обновление GrandHonor', 'Update GrandHonor', '更新 GrandHonor');
     WizardForm.WelcomeLabel2.Caption := Local(
       'Обнаружена установленная версия ' + InstalledVersion + '.'#13#10#13#10 +
       'Мастер обновит файлы в Program Files\GrandHonor до версии {#AppVersion} с сохранением всех настроек.',
       'Installed version ' + InstalledVersion + ' detected.'#13#10#13#10 +
-      'Setup will update GrandHonor in Program Files\GrandHonor to {#AppVersion} while keeping your settings.');
+      'Setup will update GrandHonor in Program Files\GrandHonor to {#AppVersion} while keeping your settings.',
+      '检测到已安装的版本 ' + InstalledVersion + '。'#13#10#13#10 +
+      '安装程序会将 Program Files\GrandHonor 中的 GrandHonor 更新到 {#AppVersion}，并保留所有设置。');
   end;
 
   OperationPage := CreateInputOptionPage(wpWelcome,
-    Local('Обслуживание GrandHonor', 'GrandHonor Maintenance'),
-    Local('Установлена версия ' + InstalledVersion, 'Installed version: ' + InstalledVersion),
+    Local('Обслуживание GrandHonor', 'GrandHonor Maintenance', 'GrandHonor 维护'),
+    Local('Установлена версия ' + InstalledVersion, 'Installed version: ' + InstalledVersion, '已安装版本：' + InstalledVersion),
     Local('GrandHonor уже установлен в Program Files\GrandHonor. Выберите нужное действие:',
-          'GrandHonor is already installed in Program Files\GrandHonor. Choose an action:'),
+          'GrandHonor is already installed in Program Files\GrandHonor. Choose an action:',
+      'GrandHonor 已安装在 Program Files\GrandHonor 中。请选择操作：'),
     True, False);
   OperationPage.Add(Local('Восстановить отсутствующие или повреждённые файлы',
-                          'Repair missing or damaged files'));
+                          'Repair missing or damaged files',
+      '修复缺失或损坏的文件'));
   OperationPage.Add(Local('Переустановить приложение целиком',
-                          'Reinstall all application files'));
+                          'Reinstall all application files',
+      '重新安装全部程序文件'));
   OperationPage.Add(Local('Удалить GrandHonor с компьютера',
-                          'Uninstall GrandHonor from this PC'));
+                          'Uninstall GrandHonor from this PC',
+      '从此电脑中删除 GrandHonor'));
   OperationPage.SelectedValueIndex := 0;
   if WizardSilent and (CompareText(ExpandConstant('{param:maintenance|repair}'), 'reinstall') = 0) then
     OperationPage.SelectedValueIndex := 1;
@@ -420,7 +437,8 @@ begin
   if (CompareText(ExpandConstant('{app}'), FixedRoot) <> 0) or not SafeInstallPath(FixedRoot) or
     not SafeInstallPath(FixedRoot + '\GrandHonor.exe') or not SafeInstallPath(FixedRoot + '\GrandHonor.Panel.exe') then begin
     Result := Local('Доступна только защищённая папка Program Files\GrandHonor.',
-      'Only the protected Program Files\GrandHonor directory is supported.');
+      'Only the protected Program Files\GrandHonor directory is supported.',
+      '仅支持受保护的 Program Files\GrandHonor 文件夹。');
     Exit;
   end;
   if not CloseRunningHost then
@@ -488,13 +506,13 @@ end;
 function UpdateReadyMemo(Space, NewLine, UserInfo, DirInfo, TypeInfo, ComponentsInfo, GroupInfo, TasksInfo: String): String;
 begin
   if InstalledVersion = '' then
-    Result := Local('Установка версии ', 'Installing version ') + '{#AppVersion}'
+    Result := Local('Установка версии ', 'Installing version ', '安装版本 ') + '{#AppVersion}'
   else if VersionOrder < 0 then
-    Result := Local('Обновление ', 'Updating ') + InstalledVersion + ' → ' + '{#AppVersion}'
+    Result := Local('Обновление ', 'Updating ', '更新 ') + InstalledVersion + ' → ' + '{#AppVersion}'
   else if IsRepair then
-    Result := Local('Восстановление версии ', 'Repairing version ') + '{#AppVersion}'
+    Result := Local('Восстановление версии ', 'Repairing version ', '修复版本 ') + '{#AppVersion}'
   else
-    Result := Local('Переустановка версии ', 'Reinstalling version ') + '{#AppVersion}';
+    Result := Local('Переустановка версии ', 'Reinstalling version ', '重新安装版本 ') + '{#AppVersion}';
   Result := Result + NewLine + NewLine + FixedRoot;
 end;
 
@@ -518,7 +536,8 @@ begin
     or (StrToIntDef(Copy(Name, 6, 3), -1) < 0) or (Copy(Name, 9, 4) <> '.exe')
     or not FileExists(Uninstaller) then begin
     MsgBox(Local('Деинсталлятор отсутствует. Выполните переустановку.',
-      'The uninstaller is missing. Reinstall GrandHonor first.'), mbError, MB_OK);
+      'The uninstaller is missing. Reinstall GrandHonor first.',
+      '卸载程序缺失。请先重新安装 GrandHonor。'), mbError, MB_OK);
     Exit;
   end;
   if Exec(Uninstaller, '', FixedRoot, SW_SHOWNORMAL, ewWaitUntilTerminated, Code) then begin
@@ -528,7 +547,8 @@ begin
     end;
   end else begin
     MsgBox(Local('Не удалось завершить удаление GrandHonor.',
-      'GrandHonor could not complete removal.'), mbError, MB_OK);
+      'GrandHonor could not complete removal.',
+      'GrandHonor 未能完成删除。'), mbError, MB_OK);
   end;
 end;
 
@@ -548,7 +568,7 @@ var
 begin
   Form := CreateCustomForm(420, 208, False, True);
   try
-    Form.Caption := Local('Деинсталлятор GrandHonor', 'GrandHonor Uninstaller');
+    Form.Caption := Local('Деинсталлятор GrandHonor', 'GrandHonor Uninstaller', 'GrandHonor 卸载程序');
 
     Logo := TBitmapImage.Create(Form);
     Logo.Parent := Form;
@@ -568,7 +588,7 @@ begin
     TitleLbl.Font.Size := 14;
     TitleLbl.Font.Style := [];
     TitleLbl.Font.Color := WindowsAccent(TitleLbl.Font.Color);
-    TitleLbl.Caption := Local('Удаление завершено', 'Removal complete');
+    TitleLbl.Caption := Local('Удаление завершено', 'Removal complete', '删除完成');
 
     BodyLbl := TNewStaticText.Create(Form);
     BodyLbl.Parent := Form;
@@ -580,7 +600,8 @@ begin
     BodyLbl.Font.Name := TEXT_FACE;
     BodyLbl.Caption := Local(
       'Файлы приложения удалены. Вы можете также очистить данные GrandHonor для текущего пользователя.',
-      'Application files were removed. You can also clear GrandHonor data for the current user.');
+      'Application files were removed. You can also clear GrandHonor data for the current user.',
+      '程序文件已删除。你还可以清除当前用户的 GrandHonor 数据。');
 
     WipeBox := TNewCheckBox.Create(Form);
     WipeBox.Parent := Form;
@@ -592,11 +613,12 @@ begin
     WipeBox.Font.Name := TEXT_FACE;
     WipeBox.Caption := Local(
       'Также удалить сохранённые настройки и журнал работы',
-      'Also remove saved user preferences and logs');
+      'Also remove saved user preferences and logs',
+      '同时删除保存的设置和日志');
 
     DoneBtn := TNewButton.Create(Form);
     DoneBtn.Parent := Form;
-    DoneBtn.Caption := Local('Готово', 'Finish');
+    DoneBtn.Caption := Local('Готово', 'Finish', '完成');
     DoneBtn.Font.Name := TEXT_FACE;
     DoneBtn.Width := Form.CalculateButtonWidth([DoneBtn.Caption]) + ScaleX(24);
     DoneBtn.Height := ScaleY(30);
@@ -639,14 +661,15 @@ procedure InitializeUninstallProgressForm;
 begin
   UninstallLogo := TBitmap.Create;
   UninstallLogo.Assign(UninstallProgressForm.WizardSmallBitmapImage.Bitmap);
-  UninstallProgressForm.Caption := Local('Деинсталлятор GrandHonor {#AppVersion}', 'GrandHonor Uninstaller {#AppVersion}');
+  UninstallProgressForm.Caption := Local('Деинсталлятор GrandHonor {#AppVersion}', 'GrandHonor Uninstaller {#AppVersion}', 'GrandHonor 卸载程序 {#AppVersion}');
   UninstallProgressForm.PageNameLabel.Font.Color := WindowsAccent(UninstallProgressForm.PageNameLabel.Font.Color);
   ApplyType(UninstallProgressForm.Font, nil, UninstallProgressForm.PageNameLabel.Font);
   UninstallProgressForm.PageDescriptionLabel.Font.Name := TEXT_FACE;
-  UninstallProgressForm.PageNameLabel.Caption := Local('Удаление GrandHonor', 'Uninstalling GrandHonor');
+  UninstallProgressForm.PageNameLabel.Caption := Local('Удаление GrandHonor', 'Uninstalling GrandHonor', '正在删除 GrandHonor');
   UninstallProgressForm.PageDescriptionLabel.Caption :=
     Local('Очистка файлов в Program Files\GrandHonor и задачи автозапуска...',
-          'Removing files from Program Files\GrandHonor and startup task...');
+          'Removing files from Program Files\GrandHonor and startup task...',
+      '正在删除 Program Files\GrandHonor 中的文件和自动启动任务...');
 end;
 
 { Explorer keeps a tray-icon entry per program in HKCU\Control Panel\NotifyIconSettings (GrandHonor

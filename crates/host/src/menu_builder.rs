@@ -2264,7 +2264,26 @@ pub fn run_panel_action(action: &ActionFn) {
     IN_PANEL_ACTION.with(|f| f.set(false));
 }
 
+/// An error text for the user's language. Messages from Windows, WinHTTP, the task scheduler
+/// or the driver tools come in English: in Russian or Chinese they get a translated lead and
+/// keep the original as the detail, so the cause stays readable for support.
+pub fn localize_error(msg: &str) -> String {
+    use grandhonor_core::locale::{AppLanguage, language};
+    let untranslated = !msg.chars().any(|c| c.is_alphabetic() && !c.is_ascii());
+    if language() == AppLanguage::English || !untranslated || msg.trim().is_empty() {
+        return msg.to_string();
+    }
+    format!("{}: {msg}", t("Не удалось выполнить действие", "The action failed", "操作失败"))
+}
+
 fn report(msg: &str, error: bool) {
+    let localized;
+    let msg = if error {
+        localized = localize_error(msg);
+        localized.as_str()
+    } else {
+        msg
+    };
     if IN_PANEL_ACTION.with(|f| f.get()) {
         if let Ok(mut slot) = PANEL_NOTICE.lock() {
             *slot = Some((msg.to_string(), error));
@@ -2303,7 +2322,7 @@ fn report(msg: &str, error: bool) {
 /// never a message box (it would take the focus from a game or close the panel).
 pub fn post_panel_error(msg: &str) {
     if let Ok(mut slot) = PANEL_NOTICE.lock() {
-        *slot = Some((msg.to_string(), true));
+        *slot = Some((localize_error(msg), true));
     }
 }
 

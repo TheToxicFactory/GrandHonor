@@ -109,5 +109,5 @@ HONOR PC Manager показывает рекламу, тормозит и час
 
 ## Лицензия
 
-GrandHonor — свободная программа с открытым кодом под [лицензией MIT](LICENSE). Встроенный шрифт Inter распространяется по SIL Open Font License.<br>
+GrandHonor — свободная программа с открытым кодом под [лицензией MIT](LICENSE).<br>
 GrandHonor — независимый проект, не связанный с HONOR Device Co., Ltd. и не одобренный ею. HONOR и MagicBook — товарные знаки их владельца.

@@ -78,11 +78,14 @@ pub fn on_power_status() {
         crate::osd::notify(Icon::Warning, &text);
     }
     if on_ac {
-        let mode = settings::battery_protection().unwrap_or(BatteryMode::Disabled);
+        // The limit in force now: a smart-charging hold or a one-off full charge counts too.
+        let chosen = settings::battery_protection().unwrap_or(BatteryMode::Disabled);
+        let mode = crate::hw::smart_charge::effective(chosen);
         // The firmware stops one percent short of the limit on some batteries.
         let end = mode.thresholds().1.saturating_sub(1);
         if mode != BatteryMode::Disabled && crossed_up(before, percent, end) && !LIMIT_SHOWN.swap(true, Ordering::AcqRel) {
-            let text = format!("{} {}%", t("Заряд остановлен на", "Charging stopped at", "充电已停止于"), mode.thresholds().1);
+            // The level it really stopped at (89 % under a 90 % limit), not the limit itself.
+            let text = format!("{} {percent}%", t("Заряд остановлен на", "Charging stopped at", "充电已停止于"));
             crate::osd::notify(Icon::Battery, &text);
         }
     } else if crossed_down(before, percent, LOW_PERCENT) && !LOW_SHOWN.swap(true, Ordering::AcqRel) {

@@ -11,6 +11,7 @@ mod log;
 mod menu_builder;
 mod osd;
 mod panel_host;
+mod panel_launch;
 mod presets;
 mod report;
 mod scheduler;
@@ -35,6 +36,10 @@ pub enum CliAction {
     RunTray { open_panel: bool },
     /// Prints the panel snapshot as JSON (for the documentation screenshots): `--dump-panel en`.
     DumpPanel { language: &'static str },
+    /// Shows a sample on-screen notice for three seconds (checking the OSD look).
+    OsdPreview,
+    /// Saves sample notices in both themes as a BMP (the documentation image).
+    OsdSheet { path: String },
     /// Saves the interface language chosen in setup: `--set-language ru|en|zh`.
     SetLanguage { language: &'static str },
     SetBatteryMode { interactive: bool, mode: BatteryMode },
@@ -170,6 +175,8 @@ pub fn parse_cli_args(args: &[String]) -> Option<CliAction> {
                 _ => return None,
             },
         }),
+        "--osd-preview" => Some(CliAction::OsdPreview),
+        "--osd-sheet" => Some(CliAction::OsdSheet { path: val?.to_string() }),
         "--dump-panel" => Some(CliAction::DumpPanel {
             language: match val? {
                 "en" => "en",
@@ -309,6 +316,18 @@ fn main() -> ExitCode {
             println!("{}", serde_json::to_string_pretty(&state).unwrap_or_default());
             0
         }
+        CliAction::OsdSheet { path } => match osd::sheet(std::path::Path::new(&path)) {
+            Ok(()) => 0,
+            Err(err) => {
+                eprintln!("{err}");
+                1
+            }
+        },
+        CliAction::OsdPreview => {
+            osd::show(osd::Icon::KeyboardLight, grandhonor_core::locale::t("Подсветка клавиатуры", "Keyboard light", "键盘背光"), Some((2, 3)));
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            0
+        }
         CliAction::ApplyPreset { key } => {
             presets::apply(key);
             0
@@ -349,7 +368,15 @@ fn run_single_instance(open_panel: bool) -> i32 {
     let ev_name = HSTRING::from("GrandHonor.OpenPanel");
     let mutex_name = HSTRING::from("GrandHonor.SingleInstance");
 
-    let Ok(event) = (unsafe { CreateEventW(None, false, false, &ev_name) }) else {
+    // The Start menu shortcut runs the panel executable with normal rights (no UAC prompt),
+    // which sets this event: the user may set it, nobody else; the label lets a
+    // normal-integrity process signal the elevated host.
+    let security = scheduler::current_user_sid().ok().and_then(|sid| {
+        panel_launch::SecurityAttributes::from_sddl(&format!(
+            "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x100002;;;{sid})S:(ML;;NW;;;ME)"
+        ))
+    });
+    let Ok(event) = (unsafe { CreateEventW(security.as_ref().map(|s| s.as_ptr()), false, false, &ev_name) }) else {
         return 1;
     };
     let _event_guard = HandleGuard(event);

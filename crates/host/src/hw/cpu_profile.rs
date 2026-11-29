@@ -437,8 +437,16 @@ mod tests {
         assert!(decode("garbage").is_none());
         assert_eq!(parse_guid(&format!("{scheme:?}")), Some(scheme));
         // The 2.5.4 positional form still reads.
+        // Its eight settings come back in place; settings added since then stay unknown.
         let old = format!("{scheme:?}|50,50;50,50;-,-;50,50;50,50;50,50;50,50;50,50");
-        assert_eq!(decode(&old).unwrap().1, back);
+        let expected: Vec<_> = ROWS
+            .iter()
+            .map(|row| match ORDER_254.iter().position(|g| *g == row.setting) {
+                Some(2) | None => (None, None),
+                Some(_) => (Some(50), Some(50)),
+            })
+            .collect();
+        assert_eq!(decode(&old).unwrap().1, expected);
     }
 
     #[test]

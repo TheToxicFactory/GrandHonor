@@ -1,8 +1,11 @@
-# GrandHonor 2.8.0
+# GrandHonor 2.8.1
 
-- **A new panel in the Windows 11 style.** Windows' own acrylic shows through the panel, the sections are in a list on the left, and every setting is a card with the toggles, sliders and buttons Windows uses. Pages inside a section show their path at the top ("Display › HDR"); click any part of it to go back. If transparency effects are off in Windows, the panel is solid.
-- **Your accent colour.** The panel, setup and uninstaller use the accent colour chosen in Windows, in the same shades Windows uses for its own controls. A change in Windows settings shows the next time the panel opens.
-- **Setup in the Windows 11 style, and a language choice.** Setup and the uninstaller follow the Windows light or dark theme and use the Windows 11 font. Setup first asks for its language (Russian, English or Chinese), and GrandHonor uses the same language. A silent update keeps the language you already have.
-- **Battery use by program.** Power shows which programs used the battery most in the last 24 hours. Windows' own system entries are left out, and the shares are counted among the programs shown.
-- **HDR: gamma 2.2 for ordinary programs.** With HDR on, programs that are not HDR no longer look washed out in the dark parts. Turning it off, or uninstalling GrandHonor, removes the colour profile it adds.
-- **Wallpaper without compression has been removed.** It does not belong in a laptop control tool.
+- **The panel runs without administrator rights.** Only the background program keeps them. The panel talks to it over a private channel that only your account can open.
+- **No UAC prompt from the shortcut.** If GrandHonor is running or starts with Windows, the Start menu and desktop shortcuts open it without asking for elevation.
+- **On-screen notices in the Windows 11 style.** They follow the Windows light or dark theme and show level bars in your accent colour.
+- **Chinese setup, guide and FAQ.** Every text in setup and the uninstaller is now in Chinese too, and the guide and FAQ have Chinese versions.
+- **Fixes:**
+  - Setup and the uninstaller can now close a GrandHonor that stopped responding. Before, they could not end it, and an update then failed.
+  - If you unplug the charger just as smart charging starts holding 70–90 %, the hold no longer stays on battery.
+  - "Charging stopped" shows the level the battery really stopped at, including while smart charging holds it.
+  - In Russian and Chinese, error messages from Windows and the drivers start with a translated sentence.

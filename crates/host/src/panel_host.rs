@@ -5,7 +5,7 @@ use grandhonor_core::protocol::{PANEL_TELEMETRY_COMMAND, PanelState};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::fs::OpenOptionsExt;
-use std::process::{Child, Command, Stdio};
+use crate::panel_launch::PanelProcess;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -24,7 +24,7 @@ const REOPEN_GUARD_MS: u64 = 400;
 
 pub struct PanelHost {
     ctx: HostContext,
-    child: Arc<Mutex<Option<Child>>>,
+    child: Arc<Mutex<Option<PanelProcess>>>,
     disposed: Arc<AtomicBool>,
     closed_at_ms: Arc<AtomicU64>,
 }
@@ -128,18 +128,13 @@ impl PanelHost {
             None
         };
 
-        let mut cmd = Command::new(&panel_path);
-        cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
-        cmd.env("GRANDHONOR_HOST_PID", std::process::id().to_string());
+        // The panel runs with the user's normal rights and connects back over a private pipe.
+        let pipe = crate::panel_launch::create_pipe()?;
+        let mut args = format!("--pipe {} --host-pid {}", pipe.name, std::process::id());
         if let Some([l, t, r, b]) = query_tray_icon_rect(self.ctx.tray_hwnd) {
-            cmd.env("GRANDHONOR_TRAY_RECT", format!("{l},{t},{r},{b}"));
+            args.push_str(&format!(" --tray {l},{t},{r},{b}"));
         }
-        let mut proc = cmd
-            .spawn()
-            .map_err(|e| format!("Failed to launch GrandHonor Panel: {e}"))?;
-
-        let stdin = proc.stdin.take().ok_or("Missing panel stdin")?;
-        let stdout = proc.stdout.take().ok_or("Missing panel stdout")?;
+        let proc = crate::panel_launch::launch(&panel_path, &args)?;
         let pid = proc.id();
         // The tray click gave the host the foreground right; pass it on so the panel becomes
         // the active window. That also light-dismisses the tray overflow (^) flyout.
@@ -159,7 +154,11 @@ impl PanelHost {
         thread::Builder::new()
             .name("panel-ipc".into())
             .spawn(move || {
-                serve_ipc(ctx, stdin, stdout, disposed);
+                // Connecting waits for the panel to start: on this thread, not the tray's.
+                match crate::panel_launch::accept(pipe, pid) {
+                    Ok((reader, writer)) => serve_ipc(ctx, writer, reader, disposed),
+                    Err(err) => crate::log::error(&format!("Panel connection refused: {err}")),
+                }
                 closed_at_ms.store(crate::hw::events::monotonic_ms(), Ordering::Release);
                 crate::footprint::trim_working_set();
                 if let Ok(mut guard) = child_ref.lock()
@@ -198,8 +197,8 @@ impl Drop for PanelHost {
 
 fn serve_ipc(
     ctx: HostContext,
-    mut stdin: std::process::ChildStdin,
-    stdout: std::process::ChildStdout,
+    mut stdin: std::fs::File,
+    stdout: std::fs::File,
     disposed: Arc<AtomicBool>,
 ) {
     // One COM apartment and one WMI connection for the whole time the panel is open.

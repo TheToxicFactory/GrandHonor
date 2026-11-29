@@ -103,11 +103,11 @@ Fn 键、电池养护、风扇与传感器、屏幕色彩与驱动 —— 无需
 
 ## 帮助
 
-📖 [使用指南（英文）](docs/guide.md) · ❓ [常见问题（英文）](docs/faq.md) · 🐞 [报告问题](https://github.com/TheToxicFactory/GrandHonor/issues/new/choose) · 🔒 [安全](SECURITY.md)
+📖 [使用指南](docs/guide.zh.md) · ❓ [常见问题](docs/faq.zh.md) · 🐞 [报告问题](https://github.com/TheToxicFactory/GrandHonor/issues/new/choose) · 🔒 [安全](SECURITY.md)
 
 报告问题时，请附上**驱动 → 设备检查 → 系统报告**：它会复制型号、BIOS、Windows 版本和事件日志。
 
 ## 许可证
 
-GrandHonor 是基于 [MIT 许可证](LICENSE)的免费开源软件。内置 Inter 字体采用 SIL Open Font License。<br>
+GrandHonor 是基于 [MIT 许可证](LICENSE)的免费开源软件。<br>
 GrandHonor 是独立项目，与荣耀终端有限公司无关，也未获其认可。HONOR 与 MagicBook 是其所有者的商标。

@@ -1,6 +1,6 @@
 # User guide
 
-[README](../README.md) · **Guide** · [FAQ](faq.md) · [Русский](guide.ru.md)
+[README](../README.md) · **Guide** · [FAQ](faq.md) · [Русский](guide.ru.md) · [中文](guide.zh.md)
 
 GrandHonor lives in the tray, next to the clock. **Click** the **H** icon to open the panel; click anywhere else, press `Esc` or × to close it. **Hover** the icon to see the HONOR mode and sensors, **right-click** it for a quick menu (power mode, Eye comfort, microphone, Open, Quit). Closing the panel does not stop GrandHonor — it has to keep running for the Fn keys, gestures and charge limits.
 
@@ -140,4 +140,4 @@ In **Screen care**, drag the brightness slider to adjust the built-in screen. Op
 
 ## Removing GrandHonor
 
-Settings → Apps → Installed apps → GrandHonor → Uninstall. The uninstaller removes the program, its startup task and the tray entry, and can also clear your settings. If HONOR OSD is still installed, it is turned back on; a camera you switched off with F8 is switched back on. GrandHonor needs an administrator account (it asks for elevation at start).
+Settings → Apps → Installed apps → GrandHonor → Uninstall. The uninstaller removes the program, its startup task and the tray entry, and can also clear your settings. If HONOR OSD is still installed, it is turned back on; a camera you switched off with F8 is switched back on. GrandHonor needs an administrator account. When it starts with Windows, or is already running, the Start menu shortcut opens it without a UAC prompt; otherwise Windows asks for elevation.
