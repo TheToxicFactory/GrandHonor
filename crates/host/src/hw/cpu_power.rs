@@ -1,17 +1,21 @@
-//! Real CPU package power from the Windows "Energy Meter" performance counters (Intel RAPL,
-//! exposed by Windows itself; no driver, no admin rights). One PDH query is opened on first use
-//! and reused; a read costs microseconds.
+//! Chip power from the Windows "Energy Meter" performance counters (Intel RAPL, exposed by
+//! Windows itself; no driver, no admin rights): the whole package, the processor cores (PP0),
+//! the graphics domain (PP1) and memory (DRAM). One PDH query with all four counters is opened
+//! on first use and reused; a read costs microseconds. The NPU has no counter of its own: it is
+//! part of the package figure.
 
 use std::sync::Mutex;
 use windows::Win32::System::Performance::{
-    PDH_FMT_COUNTERVALUE, PDH_FMT_DOUBLE, PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData,
-    PdhGetFormattedCounterValue, PdhOpenQueryW,
+    PDH_FMT_COUNTERVALUE, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PdhAddEnglishCounterW,
+    PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhGetFormattedCounterValue, PdhOpenQueryW,
 };
-use windows_core::w;
+use windows_core::{PCWSTR, w};
 
 struct Query {
     query: isize,
-    counter: isize,
+    /// package, cores, graphics, memory, processor frequency, % processor performance,
+    /// graphics shared memory (all adapters) — 0 = counter missing
+    counters: [isize; 7],
 }
 
 // PDH handles may be used from any thread; access is serialized by the mutex.
@@ -21,35 +25,110 @@ static QUERY: Mutex<Option<Result<Query, ()>>> = Mutex::new(None);
 
 fn open() -> Result<Query, ()> {
     unsafe {
-        let mut query = Default::default();
-        if PdhOpenQueryW(windows_core::PCWSTR::null(), 0, &mut query) != 0 {
+        let mut query = PDH_HQUERY::default();
+        if PdhOpenQueryW(PCWSTR::null(), 0, &mut query) != 0 {
             return Err(());
         }
-        let mut counter = Default::default();
-        if PdhAddEnglishCounterW(query, w!(r"\Energy Meter(rapl_package0_pkg)\Power"), 0, &mut counter) != 0 {
+        let paths = [
+            w!(r"\Energy Meter(rapl_package0_pkg)\Power"),
+            w!(r"\Energy Meter(rapl_package0_pp0)\Power"),
+            w!(r"\Energy Meter(rapl_package0_pp1)\Power"),
+            w!(r"\Energy Meter(rapl_package0_dram)\Power"),
+            w!(r"\Processor Information(_Total)\Processor Frequency"),
+            w!(r"\Processor Information(_Total)\% Processor Performance"),
+            w!(r"\GPU Adapter Memory(*)\Shared Usage"),
+        ];
+        let mut counters = [0isize; 7];
+        for (slot, path) in counters.iter_mut().zip(paths) {
+            let mut counter = PDH_HCOUNTER::default();
+            if PdhAddEnglishCounterW(query, path, 0, &mut counter) == 0 {
+                *slot = counter.0 as isize;
+            }
+        }
+        if counters[0] == 0 {
             let _ = PdhCloseQuery(query);
             return Err(());
         }
         let _ = PdhCollectQueryData(query);
-        Ok(Query { query: query.0 as isize, counter: counter.0 as isize })
+        Ok(Query { query: query.0 as isize, counters })
     }
 }
 
-/// CPU package power in watts, or `None` when the platform has no energy meter.
-pub fn package_watts() -> Option<f64> {
-    let mut slot = QUERY.lock().ok()?;
-    let query = slot.get_or_insert_with(open).as_ref().ok()?;
+/// Watts of the package, cores, graphics and memory (each `None` when unavailable).
+#[derive(Clone, Copy, Default)]
+pub struct ChipPower {
+    pub package: Option<f64>,
+    pub cores: Option<f64>,
+    pub graphics: Option<f64>,
+    pub memory: Option<f64>,
+    /// Effective clock: base frequency × % performance, MHz.
+    pub clock_mhz: Option<u32>,
+    /// Shared memory used by the busiest graphics adapter (the integrated GPU), MB.
+    pub gpu_memory_mb: Option<u32>,
+}
+
+pub fn read() -> ChipPower {
+    let Ok(mut slot) = QUERY.lock() else { return ChipPower::default() };
+    let Some(Ok(query)) = Some(slot.get_or_insert_with(open)).map(|q| q.as_ref()) else { return ChipPower::default() };
     unsafe {
-        let q = windows::Win32::System::Performance::PDH_HQUERY(query.query as *mut _);
-        let c = windows::Win32::System::Performance::PDH_HCOUNTER(query.counter as *mut _);
-        if PdhCollectQueryData(q) != 0 {
-            return None;
+        if PdhCollectQueryData(PDH_HQUERY(query.query as *mut _)) != 0 {
+            return ChipPower::default();
         }
-        let mut value = PDH_FMT_COUNTERVALUE::default();
-        if PdhGetFormattedCounterValue(c, PDH_FMT_DOUBLE, None, &mut value) != 0 {
-            return None;
+        let watts = |counter: isize| -> Option<f64> {
+            if counter == 0 {
+                return None;
+            }
+            let mut value = PDH_FMT_COUNTERVALUE::default();
+            if PdhGetFormattedCounterValue(PDH_HCOUNTER(counter as *mut _), PDH_FMT_DOUBLE, None, &mut value) != 0 {
+                return None;
+            }
+            let milliwatts = value.Anonymous.doubleValue;
+            (milliwatts.is_finite() && milliwatts >= 0.0).then_some(milliwatts / 1000.0)
+        };
+        let raw = |counter: isize| -> Option<f64> {
+            let mut value = PDH_FMT_COUNTERVALUE::default();
+            (counter != 0 && PdhGetFormattedCounterValue(PDH_HCOUNTER(counter as *mut _), PDH_FMT_DOUBLE, None, &mut value) == 0)
+                .then(|| value.Anonymous.doubleValue)
+                .filter(|v| v.is_finite() && *v > 0.0)
+        };
+        let clock_mhz = raw(query.counters[4]).zip(raw(query.counters[5])).map(|(base, percent)| (base * percent / 100.0).round() as u32);
+        ChipPower {
+            package: watts(query.counters[0]),
+            cores: watts(query.counters[1]),
+            graphics: watts(query.counters[2]),
+            memory: watts(query.counters[3]),
+            clock_mhz,
+            gpu_memory_mb: largest_instance(query.counters[6]).map(|bytes| (bytes / 1_048_576.0).round() as u32),
         }
-        let milliwatts = value.Anonymous.doubleValue;
-        (milliwatts.is_finite() && milliwatts >= 0.0).then_some(milliwatts / 1000.0)
     }
+}
+
+/// The largest value among a wildcard counter's instances (one per graphics adapter: the iGPU,
+/// the NPU and the basic display adapter; the iGPU uses by far the most).
+unsafe fn largest_instance(counter: isize) -> Option<f64> {
+    if counter == 0 {
+        return None;
+    }
+    let counter = PDH_HCOUNTER(counter as *mut _);
+    let (mut size, mut count) = (0u32, 0u32);
+    let _ = unsafe { PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut size, &mut count, None) };
+    if size == 0 {
+        return None;
+    }
+    // The buffer holds the items followed by their names: 8-byte aligned words.
+    let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
+    let items = buffer.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>();
+    if unsafe { PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut size, &mut count, Some(items)) } != 0 {
+        return None;
+    }
+    (0..count as usize)
+        .map(|i| unsafe { (*items.add(i)).FmtValue.Anonymous.doubleValue })
+        .filter(|v| v.is_finite())
+        .fold(None, |best: Option<f64>, v| Some(best.map_or(v, |b| b.max(v))))
+}
+
+/// CPU package power in watts, or `None` when the platform has no energy meter.
+#[allow(dead_code)]
+pub fn package_watts() -> Option<f64> {
+    read().package
 }

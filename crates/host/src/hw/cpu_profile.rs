@@ -21,56 +21,139 @@ const SUB_PROCESSOR: GUID = GUID::from_u128(0x54533251_82be_4824_96c1_47b60b740d
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Profile {
+    /// "Экономия": shown as Saver; the code keeps its old name and number.
     Quiet = 1,
     Balanced = 2,
     Performance = 3,
+    Maximum = 4,
 }
 
 impl Profile {
-    pub const ALL: [Profile; 3] = [Profile::Quiet, Profile::Balanced, Profile::Performance];
+    pub const ALL: [Profile; 4] = [Profile::Quiet, Profile::Balanced, Profile::Performance, Profile::Maximum];
 
     pub fn from_code(code: u32) -> Option<Self> {
         Self::ALL.into_iter().find(|p| *p as u32 == code)
     }
 }
 
-/// One processor setting and its value per profile: (plugged in, on battery).
+const SUB_PCIE: GUID = GUID::from_u128(0x501a4d13_42af_4429_9fd1_a8218c268e20);
+const SUB_USB: GUID = GUID::from_u128(0x2a737441_1930_4402_8d77_b2bebba308a3);
+const SUB_WIFI: GUID = GUID::from_u128(0x19cbb8fa_5279_450e_9fac_8a3d5fedd0c1);
+const SUB_INTEL_GRAPHICS: GUID = GUID::from_u128(0x44f3beca_a7c0_460e_9df2_bb8b99e0cba6);
+const SUB_SLEEP: GUID = GUID::from_u128(0x238c9fa8_0aad_41ed_83f4_97be242c8f20);
+const SUB_ENERGY_SAVER: GUID = GUID::from_u128(0xde830923_a562_41af_a086_e3a2c6bad2da);
+
+/// One power-scheme setting and its value per profile: (plugged in, on battery).
 struct Row {
+    group: GUID,
     setting: GUID,
     quiet: (u32, u32),
     balanced: (u32, u32),
     performance: (u32, u32),
+    maximum: (u32, u32),
 }
 
-/// Balanced is Windows' own Balanced scheme as read on a Core Ultra (Panther Lake) laptop;
-/// Performance follows HONOR's "Honor Performance" scheme except the minimum processor state.
-const ROWS: [Row; 8] = [
-    // Energy performance preference, 0 = fastest … 100 = most efficient: P-cores, E-cores, LP E-cores.
-    Row { setting: GUID::from_u128(0x36687f9e_e3a5_4dbf_b1dc_15eb381c6863), quiet: (80, 85), balanced: (50, 50), performance: (20, 30) },
-    Row { setting: GUID::from_u128(0x36687f9e_e3a5_4dbf_b1dc_15eb381c6864), quiet: (80, 85), balanced: (50, 50), performance: (20, 30) },
-    Row { setting: GUID::from_u128(0x36687f9e_e3a5_4dbf_b1dc_15eb381c6865), quiet: (70, 80), balanced: (33, 50), performance: (10, 30) },
+const fn row(group: GUID, setting: u128, quiet: (u32, u32), balanced: (u32, u32), performance: (u32, u32), maximum: (u32, u32)) -> Row {
+    Row { group, setting: GUID::from_u128(setting), quiet, balanced, performance, maximum }
+}
+
+/// The four presets as documented settings of the active Windows scheme. A setting this
+/// laptop's scheme lacks is skipped. Saver caps every core class's clock and parks most cores;
+/// Balanced caps the clock on battery only; Performance follows HONOR's "Honor Performance"
+/// scheme except the 100 % minimum state; Maximum also drops device power saving.
+/// No firmware power limit is set here: HONOR's tables (DTT) stay in charge of watts.
+const ROWS: [Row; 19] = [
+    // Energy performance preference, 0 = fastest … 100 = most efficient, per core class.
+    row(SUB_PROCESSOR, 0x36687f9e_e3a5_4dbf_b1dc_15eb381c6863, (85, 90), (50, 60), (20, 30), (0, 10)),
+    row(SUB_PROCESSOR, 0x36687f9e_e3a5_4dbf_b1dc_15eb381c6864, (85, 90), (50, 60), (20, 30), (0, 10)),
+    row(SUB_PROCESSOR, 0x36687f9e_e3a5_4dbf_b1dc_15eb381c6865, (80, 90), (33, 50), (10, 30), (0, 10)),
     // Boost mode: 0 off, 2 aggressive.
-    Row { setting: GUID::from_u128(0xbe337238_0d82_4146_a960_4f3749d470c7), quiet: (0, 0), balanced: (2, 2), performance: (2, 2) },
+    row(SUB_PROCESSOR, 0xbe337238_0d82_4146_a960_4f3749d470c7, (0, 0), (2, 0), (2, 2), (2, 2)),
     // Boost policy, % of the boost headroom used.
-    Row { setting: GUID::from_u128(0x45bcc044_d885_43e2_8605_ee0ec6e96b59), quiet: (40, 20), balanced: (85, 40), performance: (100, 85) },
+    row(SUB_PROCESSOR, 0x45bcc044_d885_43e2_8605_ee0ec6e96b59, (20, 10), (85, 40), (100, 85), (100, 100)),
     // Core parking: minimum unparked cores, %.
-    Row { setting: GUID::from_u128(0x0cc5b647_c1df_4637_891a_dec35c318583), quiet: (25, 10), balanced: (75, 25), performance: (100, 75) },
+    row(SUB_PROCESSOR, 0x0cc5b647_c1df_4637_891a_dec35c318583, (10, 5), (75, 25), (100, 75), (100, 100)),
     // Load thresholds to raise and to lower performance, %.
-    Row { setting: GUID::from_u128(0x06cadf0e_64ed_448a_8927_ce7bf90eb35d), quiet: (90, 90), balanced: (60, 90), performance: (30, 45) },
-    Row { setting: GUID::from_u128(0x12a0ab44_fe28_4fa9_b3bd_4b64f44960a6), quiet: (40, 40), balanced: (20, 30), performance: (10, 15) },
+    row(SUB_PROCESSOR, 0x06cadf0e_64ed_448a_8927_ce7bf90eb35d, (90, 90), (60, 90), (30, 45), (10, 20)),
+    row(SUB_PROCESSOR, 0x12a0ab44_fe28_4fa9_b3bd_4b64f44960a6, (40, 40), (20, 30), (10, 15), (5, 10)),
+    // Maximum processor frequency in MHz (0 = no limit) for each core class.
+    row(SUB_PROCESSOR, 0x75b0ae3f_bce0_45a7_8c89_c9611c25e100, (1400, 1200), (0, 2200), (0, 0), (0, 0)),
+    row(SUB_PROCESSOR, 0x75b0ae3f_bce0_45a7_8c89_c9611c25e101, (1400, 1200), (0, 2200), (0, 0), (0, 0)),
+    row(SUB_PROCESSOR, 0x75b0ae3f_bce0_45a7_8c89_c9611c25e102, (1400, 1200), (0, 2200), (0, 0), (0, 0)),
+    // Maximum processor state, %: the lever the temperature cap uses (the MHz caps above are
+    // not honoured on Panther Lake with HWP; measured 2026-11-29: 800 MHz cap, still 3.1 GHz).
+    // Saver also caps it (measured on battery, turbo off, full load: 100 % 11.6 W, 50 % 8.6 W,
+    // 35 % 6.5 W), so Saver is clearly below Balanced, which turbo-off alone holds at 11.6 W.
+    row(SUB_PROCESSOR, 0xbc5038f7_23e0_4960_96da_33abaf5935ec, (70, 50), (100, 100), (100, 100), (100, 100)),
+    // Cooling policy: 0 passive (slow the processor first), 1 active (fans first).
+    row(SUB_PROCESSOR, 0x94d3a615_a899_4ac5_ae2b_e4d8f634367f, (0, 0), (1, 0), (1, 1), (1, 1)),
+    // PCI Express link power management: 0 off, 1 moderate, 2 maximum saving.
+    row(SUB_PCIE, 0xee12f906_d277_404b_b6da_e5fa1a576df5, (2, 2), (1, 2), (1, 1), (0, 0)),
+    // USB selective suspend: 1 on, 0 off.
+    row(SUB_USB, 0x48e6b7a6_50f5_4782_a5d4_53bb8f07e226, (1, 1), (1, 1), (1, 1), (0, 0)),
+    // Wi-Fi power saving: 0 maximum performance … 3 maximum saving.
+    row(SUB_WIFI, 0x12bbebe6_58d6_4636_95bb_3217ef867c1a, (3, 3), (0, 2), (0, 1), (0, 0)),
+    // Intel graphics power plan: 0 maximum battery life, 1 balanced, 2 maximum performance.
+    row(SUB_INTEL_GRAPHICS, 0x3619c3f2_afb2_4afc_b0e9_e7fef372de36, (0, 0), (1, 1), (2, 1), (2, 2)),
+    // Energy saver turns on at this battery percentage (100 = always on battery).
+    row(SUB_ENERGY_SAVER, 0xe69653ca_cf7f_4f05_aa73_cb833fa90ad4, (100, 100), (20, 20), (20, 20), (20, 20)),
+    // Hibernate after this long asleep, seconds (0 = never): on battery only, so a laptop left
+    // closed over the weekend does not run flat in Modern Standby.
+    row(SUB_SLEEP, 0x9d7815a6_7ee4_497e_8888_515a05f02364, (0, 7_200), (0, 10_800), (0, 14_400), (0, 0)),
 ];
+
+/// Clock limit from the temperature regulator (	hermal.rs), MHz; 0 = none. It is folded into
+/// the clock-cap rows, so every write of a profile (charger change, reconcile) keeps it.
+static THERMAL_LIMIT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Sets the regulator's clock limit and writes it for the current source at once.
+pub fn set_thermal_limit(percent: u32, ac: bool, profile: Profile) -> bool {
+    // Maximum processor state in % (0 = none).
+    THERMAL_LIMIT.store(percent, std::sync::atomic::Ordering::Release);
+    apply_for_source(ac, profile)
+}
+
+const MAX_STATE: GUID = GUID::from_u128(0xbc5038f7_23e0_4960_96da_33abaf5935ec);
+const BOOST_MODE: GUID = GUID::from_u128(0xbe337238_0d82_4146_a960_4f3749d470c7);
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn is_clock_cap(setting: &GUID) -> bool {
+    (setting.to_u128() >> 8) == 0x75b0ae3f_bce0_45a7_8c89_c9611c25e1
+}
 
 impl Row {
     fn value(&self, profile: Profile, ac: bool) -> u32 {
+        let preset = self.preset(profile, ac);
+        let limit = THERMAL_LIMIT.load(std::sync::atomic::Ordering::Acquire);
+        if limit == 0 {
+            return preset;
+        }
+        // While the temperature cap holds the processor back, turbo is off too: measured on
+        // ZQC-P, the maximum state alone (30 %) still left 27 W and 74 °C; turbo off gives 11 W.
+        if self.setting == BOOST_MODE {
+            return 0;
+        }
+        if self.setting != MAX_STATE {
+            return preset;
+        }
+        if preset == 0 { limit } else { preset.min(limit) }
+    }
+
+    fn preset(&self, profile: Profile, ac: bool) -> u32 {
         let pair = match profile {
             Profile::Quiet => self.quiet,
             Profile::Balanced => self.balanced,
             Profile::Performance => self.performance,
+            Profile::Maximum => self.maximum,
         };
         if ac { pair.0 } else { pair.1 }
     }
 }
 
+/// The subgroup a setting lives in (the saved values are keyed by setting alone).
+fn group_of(setting: &GUID) -> GUID {
+    ROWS.iter().find(|row| row.setting == *setting).map_or(SUB_PROCESSOR, |row| row.group)
+}
 fn source_key(ac: bool) -> &'static str {
     if ac { "Ac" } else { "Dc" }
 }
@@ -112,9 +195,9 @@ impl ActiveScheme {
         let mut value = 0u32;
         let status = unsafe {
             if ac {
-                PowerReadACValueIndex(None, Some(&self.0), Some(&SUB_PROCESSOR), Some(setting), &mut value).0
+                PowerReadACValueIndex(None, Some(&self.0), Some(&group_of(setting)), Some(setting), &mut value).0
             } else {
-                PowerReadDCValueIndex(None, Some(&self.0), Some(&SUB_PROCESSOR), Some(setting), &mut value)
+                PowerReadDCValueIndex(None, Some(&self.0), Some(&group_of(setting)), Some(setting), &mut value)
             }
         };
         (status == 0).then_some(value)
@@ -123,9 +206,9 @@ impl ActiveScheme {
     fn write(&self, setting: &GUID, ac: bool, value: u32) -> bool {
         unsafe {
             if ac {
-                PowerWriteACValueIndex(None, &self.0, Some(&SUB_PROCESSOR), Some(setting), value).is_ok()
+                PowerWriteACValueIndex(None, &self.0, Some(&group_of(setting)), Some(setting), value).is_ok()
             } else {
-                PowerWriteDCValueIndex(None, &self.0, Some(&SUB_PROCESSOR), Some(setting), value) == 0
+                PowerWriteDCValueIndex(None, &self.0, Some(&group_of(setting)), Some(setting), value) == 0
             }
         }
     }
@@ -268,8 +351,16 @@ fn apply_to_scheme(profiles: [Option<Option<Profile>>; 2]) -> bool {
     let Some(scheme) = ActiveScheme::get() else { return false };
     let mut saved = load_saved();
     let key = format!("{:?}", scheme.guid());
-    let originals = match saved.iter().find(|(g, _)| *g == key) {
-        Some((_, values)) => values.clone(),
+    let originals = match saved.iter_mut().find(|(g, _)| *g == key) {
+        // Settings added by a newer version have no saved original yet: read them now.
+        Some((_, values)) => {
+            for (row, slot) in ROWS.iter().zip(values.iter_mut()) {
+                if slot.0.is_none() && slot.1.is_none() {
+                    *slot = (scheme.read(&row.setting, true), scheme.read(&row.setting, false));
+                }
+            }
+            values.clone()
+        }
         None => {
             let values: Vec<_> = ROWS.iter().map(|r| (scheme.read(&r.setting, true), scheme.read(&r.setting, false))).collect();
             if values.iter().all(|(a, d)| a.is_none() && d.is_none()) {
@@ -352,9 +443,10 @@ mod tests {
 
     #[test]
     fn balanced_matches_windows_and_performance_is_faster() {
-        for row in &ROWS {
+        // Percent settings stay within 0–100 (the clock caps are MHz).
+        for row in ROWS.iter().filter(|r| !is_clock_cap(&r.setting) && r.group != SUB_SLEEP) {
             for ac in [true, false] {
-                assert!(row.value(Profile::Quiet, ac) <= 100 && row.value(Profile::Performance, ac) <= 100);
+                assert!(Profile::ALL.iter().all(|p| row.value(*p, ac) <= 100));
             }
         }
         // Energy preference: lower is faster.

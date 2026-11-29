@@ -369,6 +369,8 @@ fn start_hardware_services(rt: Arc<AppRuntime>) {
             reapply_gestures();
             rt.mic_mute.sync();
             crate::hw::display_filter::apply_saved();
+            // Sharpness and contrast in the display hardware; IGCL can take a moment.
+            std::thread::spawn(crate::hw::display_tune::apply_saved);
             crate::hw::battery_alerts::on_power_status();
             crate::hw::battery_alerts::record_capacity();
             crate::hw::break_reminder::start();
@@ -613,6 +615,8 @@ fn show_quick_menu(rt: &Arc<AppRuntime>, hwnd: HWND) {
         10 => {
             settings::set_display_filter(if eye { DisplayFilter::Off } else { DisplayFilter::EyeComfort });
             crate::hw::display_filter::apply_saved();
+            // Sharpness and contrast in the display hardware; IGCL can take a moment.
+            std::thread::spawn(crate::hw::display_tune::apply_saved);
             let text = if eye { t("Защита зрения выключена", "Eye comfort off", "护眼已关闭") } else { t("Защита зрения включена", "Eye comfort on", "护眼已开启") };
             notice(rt, Icon::Display, text, None);
         }
@@ -673,6 +677,8 @@ fn run_key_action(rt: &Arc<AppRuntime>, key: &'static str) {
             let on = settings::display_filter() == DisplayFilter::Off;
             settings::set_display_filter(if on { DisplayFilter::EyeComfort } else { DisplayFilter::Off });
             crate::hw::display_filter::apply_saved();
+            // Sharpness and contrast in the display hardware; IGCL can take a moment.
+            std::thread::spawn(crate::hw::display_tune::apply_saved);
             let text = if on { t("Защита зрения включена", "Eye comfort on", "护眼已开启") } else { t("Защита зрения выключена", "Eye comfort off", "护眼已关闭") };
             notice(rt, Icon::Display, text, None);
         }
@@ -811,6 +817,8 @@ fn trigger_wake_recovery(rt: &Arc<AppRuntime>) {
             reapply_gestures();
             rt_wake.mic_mute.sync();
             crate::hw::display_filter::apply_saved();
+            // Sharpness and contrast in the display hardware; IGCL can take a moment.
+            std::thread::spawn(crate::hw::display_tune::apply_saved);
             crate::hw::battery_alerts::on_resume();
             crate::hw::battery_alerts::record_capacity();
             crate::hw::break_reminder::settings_changed();
@@ -909,6 +917,8 @@ fn shutdown_runtime(rt: &Arc<AppRuntime>) {
     rt.panel.shutdown();
     cancel_wake_recovery(rt);
     crate::hw::display_hdr::restore_on_exit();
+    crate::hw::saver::restore_on_exit();
+    crate::hw::thermal::stop();
     if let Ok(mut guard) = rt.oem_watcher.lock() {
         *guard = None;
     }
@@ -1027,6 +1037,8 @@ unsafe extern "system" fn wnd_proc(
             crate::hw::display::topology_changed();
             crate::hw::display_hdr::topology_changed();
             crate::hw::display_filter::apply_saved();
+            // The driver resets the gamma table just after this message: re-apply contrast later.
+            crate::hw::display_tune::apply_saved_after_mode_change();
             LRESULT(0)
         }
         WM_APP_NOTIFY => {

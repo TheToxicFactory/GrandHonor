@@ -394,7 +394,8 @@ pub fn build_telemetry(include_power_watts: bool) -> (String, TelemetrySummary) 
     let fan2_target = sample.values.fan2_target_rpm.filter(|&rpm| fan2_fresh && rpm > 0);
 
     let mut lines = vec![
-        format!("{}{}", t("Режим: ", "Mode: ", "模式："), mode_label),
+        // The chosen power profile first (what the user picked), the firmware mode after it.
+        format!("{}{} · {}", t("Режим: ", "Mode: ", "模式："), super::power::current_profile().label(), mode_label),
         format!("{}{}", t("Подсветка: ", "Backlight: ", "背光："), backlight_label),
         format!("{}{}", t("Заряд: ", "Charge limit: ", "充电限制："), charge_label),
     ];
@@ -427,6 +428,9 @@ pub fn build_telemetry(include_power_watts: bool) -> (String, TelemetrySummary) 
         }
     }
 
+    let chip = if include_power_watts { super::cpu_power::read() } else { Default::default() };
+    let charger_watts = if include_power_watts && ac_online == Some(true) { fresh_charger_watts() } else { None };
+    let time_left_min = if include_power_watts && ac_online == Some(false) { battery_time_left_min() } else { None };
     let summary = TelemetrySummary {
         sampled_ticks: sample.fast.map(|_| sample.values.sampled_ticks),
         mode_label,
@@ -444,15 +448,29 @@ pub fn build_telemetry(include_power_watts: bool) -> (String, TelemetrySummary) 
         power_watts,
         battery_percent,
         ac_online,
-        cpu_watts: if include_power_watts { super::cpu_power::package_watts() } else { None },
-        charger_watts: if include_power_watts && ac_online == Some(true) { fresh_charger_watts() } else { None },
+        cpu_watts: chip.package,
+        charger_watts,
         cpu_load: None,
         gpu_load: None,
         npu_load: None,
         ram_load: None,
+        cores_watts: chip.cores,
+        gpu_watts: chip.graphics,
+        dram_watts: chip.memory,
+        cpu_mhz: chip.clock_mhz,
+        gpu_memory_mb: chip.gpu_memory_mb,
+        time_left_min,
     };
 
     (lines.join("\n"), summary)
+}
+
+/// Windows' own estimate of the battery time left (the one in the taskbar's battery flyout),
+/// in minutes; `None` while it is still estimating or on the charger.
+fn battery_time_left_min() -> Option<u32> {
+    let mut status = windows::Win32::System::Power::SYSTEM_POWER_STATUS::default();
+    unsafe { windows::Win32::System::Power::GetSystemPowerStatus(&mut status) }.ok()?;
+    (status.BatteryLifeTime != u32::MAX && status.BatteryLifeTime > 0).then(|| status.BatteryLifeTime / 60)
 }
 
 /// Battery level and charger state from the kernel: no WMI, no I/O, microseconds.

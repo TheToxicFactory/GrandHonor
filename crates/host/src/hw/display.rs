@@ -98,6 +98,14 @@ fn source_name() -> Option<DISPLAYCONFIG_SOURCE_DEVICE_NAME> {
     (unsafe { DisplayConfigGetDeviceInfo(&mut name.header) } == 0 && name.viewGdiDeviceName[0] != 0).then_some(name)
 }
 
+/// GDI device name of the built-in display (`\\.\DISPLAYn`, null-terminated), when it has its
+/// own source (not cloned to an external screen).
+pub(super) fn built_in_gdi_name() -> Option<Vec<u16>> {
+    let name = source_name()?;
+    let end = name.viewGdiDeviceName.iter().position(|&ch| ch == 0).unwrap_or(name.viewGdiDeviceName.len());
+    Some(name.viewGdiDeviceName[..end].iter().copied().chain([0]).collect())
+}
+
 fn is_internal(path: &DISPLAYCONFIG_PATH_INFO) -> bool {
     path.targetInfo.targetAvailable.as_bool() && matches!(
         path.targetInfo.outputTechnology,
@@ -169,7 +177,10 @@ pub fn set_refresh_rate(hz: u32) -> bool {
     current.dmDisplayFrequency = hz;
     current.dmFields = DM_DISPLAYFREQUENCY;
     let result = unsafe { ChangeDisplaySettingsExW(name, Some(&current), None, CDS_UPDATEREGISTRY, None) };
-    result == DISP_CHANGE_SUCCESSFUL && mode(name, ENUM_CURRENT_SETTINGS).is_some_and(|mode| mode.dmDisplayFrequency == hz)
+    let ok = result == DISP_CHANGE_SUCCESSFUL && mode(name, ENUM_CURRENT_SETTINGS).is_some_and(|mode| mode.dmDisplayFrequency == hz);
+    // A mode change drops the gamma table (contrast curve).
+    super::display_tune::apply_saved_after_mode_change();
+    ok
 }
 
 /// Switches to the other rate and returns it, or `None` if there is nothing to switch.

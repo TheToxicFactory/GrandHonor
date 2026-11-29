@@ -141,10 +141,51 @@ pub fn on_resume() {
     } else {
         format!("{} {}", slept / 60, t("мин", "min", "分钟"))
     };
-    crate::log::info(&format!("Sleep on battery: {slept} s, {before}% -> {percent}%"));
+    let woke_by = last_wake_source();
+    crate::log::info(&format!("Sleep on battery: {slept} s, {before}% -> {percent}%, woken by {}", woke_by.as_deref().unwrap_or("?")));
     if settings::charge_notices_enabled() {
-        let text = format!("{} {span}: −{lost}%", t("Сон", "Sleep", "睡眠"));
+        let mut text = format!("{} {span}: −{lost}%", t("Сон", "Sleep", "睡眠"));
+        // What woke it, when the drain is worth a look (a few percent or more).
+        if lost >= 3 && let Some(source) = woke_by {
+            text.push_str(&format!(" · {} {source}", t("разбудил", "woken by", "唤醒源")));
+        }
         crate::osd::notify(Icon::Battery, &text);
+    }
+}
+
+/// The source of the last wake as Windows logs it (Power-Troubleshooter event 1, the one
+/// `powercfg /lastwake` reads): a device or timer name, shortened for a notice.
+fn last_wake_source() -> Option<String> {
+    use windows::Win32::System::EventLog::{EVT_HANDLE, EvtClose, EvtNext, EvtQuery, EvtQueryChannelPath, EvtQueryReverseDirection, EvtRender, EvtRenderEventXml};
+    unsafe {
+        let query = EvtQuery(
+            None,
+            windows::core::w!("System"),
+            windows::core::w!("*[System[Provider[@Name='Microsoft-Windows-Power-Troubleshooter'] and EventID=1]]"),
+            (EvtQueryChannelPath.0 | EvtQueryReverseDirection.0) as u32,
+        )
+        .ok()?;
+        let mut events = [0isize; 1];
+        let mut returned = 0u32;
+        let found = EvtNext(query, &mut events, 1000, 0, &mut returned).is_ok() && returned == 1;
+        let mut xml = None;
+        if found {
+            let event = EVT_HANDLE(events[0]);
+            let mut buffer = vec![0u16; 8192];
+            let (mut used, mut props) = (0u32, 0u32);
+            if EvtRender(None, event, EvtRenderEventXml.0 as u32, (buffer.len() * 2) as u32, Some(buffer.as_mut_ptr().cast()), &mut used, &mut props).is_ok() {
+                let len = (used as usize / 2).min(buffer.len());
+                xml = Some(String::from_utf16_lossy(&buffer[..len]));
+            }
+            let _ = EvtClose(event);
+        }
+        let _ = EvtClose(query);
+        let xml = xml?;
+        let start = xml.find("Name='WakeSourceText'>").map(|i| i + "Name='WakeSourceText'>".len())
+            .or_else(|| xml.find("Name=\"WakeSourceText\">").map(|i| i + 22))?;
+        let end = xml[start..].find('<')? + start;
+        let text = xml[start..end].trim();
+        (!text.is_empty()).then(|| text.chars().take(40).collect())
     }
 }
 

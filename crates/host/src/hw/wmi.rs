@@ -273,10 +273,48 @@ impl HonorWmiSession {
     }
 }
 
-pub fn honor_wmi_call(command: u64) -> Result<Vec<u8>, WmiError> {
+/// One HONOR WMI session for the whole host. Opening a new WMI connection for every firmware
+/// call left handles behind each time (measured: about +30 per Saver exit); the MTA proxies are
+/// apartment-agile, so one session serves every thread. A failed call drops it and retries once.
+static SHARED: Mutex<Option<HonorWmiSession>> = Mutex::new(None);
+
+pub fn with_shared_session<T>(run: impl Fn(&mut HonorWmiSession) -> Result<T, WmiError>) -> Result<T, WmiError> {
     let _com = ComGuard::mta();
-    let mut session = HonorWmiSession::new();
-    match session.call(command) {
+    let mut slot = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+    let session = slot.get_or_insert_with(HonorWmiSession::new);
+    match run(session) {
+        // The firmware refused the command: the connection is fine, no retry.
+        Err(err) if err.is_rejected().is_some() => Err(err),
+        Err(_) => {
+            session.reset();
+            run(session)
+        }
+        ok => ok,
+    }
+}
+
+/// The root\wmi connection for monitor brightness, kept like the session above.
+struct RootWmi(IWbemServices);
+// MTA WMI proxies are apartment-agile, as for HonorWmiSession.
+unsafe impl Send for RootWmi {}
+static ROOT: Mutex<Option<RootWmi>> = Mutex::new(None);
+
+fn root_wmi() -> Option<IWbemServices> {
+    let mut slot = ROOT.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() {
+        *slot = connect_wmi(ROOT_WMI).ok().map(RootWmi);
+    }
+    slot.as_ref().map(|root| root.0.clone())
+}
+
+fn drop_root_wmi() {
+    if let Ok(mut slot) = ROOT.lock() {
+        *slot = None;
+    }
+}
+
+pub fn honor_wmi_call(command: u64) -> Result<Vec<u8>, WmiError> {
+    match with_shared_session(|session| session.call(command)) {
         Ok(out) => Ok(out),
         Err(err) => {
             crate::log::error_with(&format!("HONOR WMI command 0x{command:X} failed"), &err);
@@ -433,10 +471,18 @@ pub fn display_brightness() -> Option<u32> {
     DISPLAY_BRIGHTNESS.get(read_brightness)
 }
 
+/// The brightness right now, not the cached value (for decisions that act on it).
+pub fn display_brightness_now() -> Option<u32> {
+    read_brightness()
+}
+
 fn read_brightness() -> Option<u32> {
     let _com = ComGuard::mta();
-    let services = connect_wmi(ROOT_WMI).ok()?;
-    let displays = wmi_query(&services, "SELECT CurrentBrightness FROM WmiMonitorBrightness WHERE Active=True").ok()?;
+    let services = root_wmi()?;
+    let Ok(displays) = wmi_query(&services, "SELECT CurrentBrightness FROM WmiMonitorBrightness WHERE Active=True") else {
+        drop_root_wmi();
+        return None;
+    };
     let value = get_prop_u64(displays.first()?, "CurrentBrightness")?;
     (value <= 100).then_some(value as u32)
 }
@@ -447,7 +493,7 @@ enum BrightnessTarget {
 }
 
 fn change_wmi_brightness_core(target: BrightnessTarget) -> Result<i32, String> {
-    let services = connect_wmi(ROOT_WMI).map_err(|e| e.to_string())?;
+    let services = root_wmi().ok_or("root\\wmi is unavailable")?;
     let target = match target {
         BrightnessTarget::Absolute(percent) => percent,
         BrightnessTarget::Relative(delta) => {

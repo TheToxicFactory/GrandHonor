@@ -162,15 +162,16 @@ impl Profile {
         match self {
             Self::Quiet => WINDOWS_EFFICIENCY,
             Self::Balanced => WINDOWS_BALANCED,
-            Self::Performance => WINDOWS_PERFORMANCE,
+            Self::Performance | Self::Maximum => WINDOWS_PERFORMANCE,
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Quiet => t("Тихий", "Quiet", "安静"),
+            Self::Quiet => t("Экономия", "Saver", "节能"),
             Self::Balanced => t("Баланс", "Balanced", "平衡"),
-            Self::Performance => t("Быстрый", "Fast", "快速"),
+            Self::Performance => t("Производительность", "Performance", "性能"),
+            Self::Maximum => t("Максимум", "Maximum", "极致"),
         }
     }
 
@@ -178,7 +179,8 @@ impl Profile {
         match self {
             Self::Quiet => Self::Balanced,
             Self::Balanced => Self::Performance,
-            Self::Performance => Self::Quiet,
+            Self::Performance => Self::Maximum,
+            Self::Maximum => Self::Quiet,
         }
     }
 
@@ -186,7 +188,7 @@ impl Profile {
         match self {
             Self::Quiet => crate::osd::Icon::Normal,
             Self::Balanced => crate::osd::Icon::Balanced,
-            Self::Performance => crate::osd::Icon::Performance,
+            Self::Performance | Self::Maximum => crate::osd::Icon::Performance,
         }
     }
 }
@@ -368,7 +370,7 @@ impl Applied {
         } else if !self.cpu {
             Some(t("Не удалось применить параметры процессора", "Could not apply the processor settings", "无法应用处理器设置"))
         } else if matches!(self.honor, HonorResult::Actual(HonorState::Performance))
-            || self.profile != Profile::Performance && matches!(self.honor, HonorResult::Actual(_))
+            || !matches!(self.profile, Profile::Performance | Profile::Maximum) && matches!(self.honor, HonorResult::Actual(_))
         {
             None
         } else {
@@ -483,7 +485,9 @@ fn read_honor() -> Option<HonorState> {
 }
 
 fn apply_honor(ac: bool, profile: Profile, windows_ok: bool) -> HonorResult {
-    let blocked = if profile != Profile::Performance {
+    // HONOR's Performance firmware table for both Performance and Maximum.
+    let fast = matches!(profile, Profile::Performance | Profile::Maximum);
+    let blocked = if !fast {
         None
     } else if !windows_ok {
         Some(HonorResult::Windows)
@@ -501,7 +505,7 @@ fn apply_honor(ac: bool, profile: Profile, windows_ok: bool) -> HonorResult {
     if current == HonorState::Hunter {
         return HonorResult::Actual(current);
     }
-    let enable = profile == Profile::Performance && blocked.is_none();
+    let enable = fast && blocked.is_none();
     let expected = if enable { HonorState::Performance } else { HonorState::Standard };
     if current != expected {
         if current_source() != Some(ac) || SUSPENDED.load(Ordering::Acquire) {
@@ -526,6 +530,10 @@ fn run_profile(controller: &mut Controller, bases: Bases, ac: bool) -> Applied {
     if let Ok(mut last) = APPLIED.lock() {
         *last = Some(result);
     }
+    // Saver's screen and keyboard extras (on their own thread: display calls take a moment).
+    let saver = profile == Profile::Quiet;
+    super::saver::follow(saver, ac);
+    super::thermal::follow(profile, ac);
     if let Some(on_changed) = ON_CHANGED.get() {
         on_changed();
     }
@@ -645,7 +653,7 @@ pub fn restore_performance_preference() -> bool {
     // across restarts and for every way the Windows mode was changed.
     let _controller = CONTROL.lock().unwrap_or_else(|e| e.into_inner());
     if linked()
-        || current_profile() != Profile::Performance
+        || !matches!(current_profile(), Profile::Performance | Profile::Maximum)
         || !settings::power_unlock_preference()
         || settings::performance_mode_active()
         || settings::hunter_mode_active()

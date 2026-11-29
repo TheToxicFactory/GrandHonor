@@ -308,6 +308,17 @@ fn ram() -> Option<u8> {
 }
 
 pub fn sample() -> [Option<u8>; 4] {
+    let readings = sample_once();
+    // A fresh sampler (first read, or after a pause) has no baseline yet: take a second point
+    // shortly after instead of showing dashes for the next second.
+    if readings[0].is_none() {
+        std::thread::sleep(Duration::from_millis(120));
+        return sample_once();
+    }
+    readings
+}
+
+fn sample_once() -> [Option<u8>; 4] {
     SAMPLER.with(|slot| {
         let mut sampler = slot.borrow_mut();
         let now = Instant::now();
@@ -351,7 +362,10 @@ pub fn sample() -> [Option<u8>; 4] {
                 .max(),
             ram(),
         ];
-        sampler.sampled = Some((now, readings));
+        // Only a complete reading is reused for the next 850 ms; an empty one is retried.
+        if readings[0].is_some() {
+            sampler.sampled = Some((now, readings));
+        }
         readings
     })
 }

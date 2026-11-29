@@ -81,7 +81,7 @@ fn open_request(
     url: &Url,
     disable_redirects: bool,
 ) -> Result<(WinHttpHandle, WinHttpHandle), String> {
-    let host = url.host_str().ok_or("Missing URL host")?;
+    let host = url.host_str().ok_or(grandhonor_core::locale::t("В адресе нет сервера", "Missing URL host", "地址中缺少服务器"))?;
     let port = url.port_or_known_default().unwrap_or(443);
     let host_h = HSTRING::from(host);
     let conn_raw = unsafe { WinHttpConnect(session.0, &host_h, port, 0) };
@@ -264,17 +264,17 @@ pub(crate) fn get_text_once(url_str: &str, timeout_ms: i32) -> Result<HttpRespon
         }
         let status = query_status_code(&req)?;
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
-            let location = query_location_header(&req).ok_or("The server redirected without a Location header.")?;
+            let location = query_location_header(&req).ok_or(grandhonor_core::locale::t("Сервер перенаправил запрос без нового адреса.", "The server redirected without a Location header.", "服务器重定向时未提供新地址。"))?;
             current = validate_redirect_url(&current, &location)
                 .or_else(|| grandhonor_core::url_guard::validate_update_redirect(&current, &location))
-                .ok_or("The server redirected outside the trusted HTTPS sources.")?;
+                .ok_or(grandhonor_core::locale::t("Сервер перенаправил запрос на недоверенный адрес.", "The server redirected outside the trusted HTTPS sources.", "服务器重定向到了不受信任的地址。"))?;
             continue;
         }
         let rate_limit_reset = query_custom_header(&req, "X-RateLimit-Reset").and_then(|v| v.parse().ok());
         let body = read_all_bytes(&req, 32 * 1024 * 1024)?;
         return Ok(HttpResponseData { status, body, rate_limit_reset });
     }
-    Err("Too many redirects.".to_string())
+    Err(grandhonor_core::locale::t("Слишком много перенаправлений.", "Too many redirects.", "重定向次数过多。").to_string())
 }
 
 pub fn post_json(url_str: &str, json_body: &[u8], timeout_ms: i32) -> Result<HttpResponseData, String> {
@@ -321,14 +321,14 @@ pub fn head_package(url: &Url, timeout_ms: i32) -> Result<u16, String> {
         let status = query_status_code(&req)?;
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
             let location = query_location_header(&req)
-                .ok_or("The driver package redirected without a Location header.")?;
+                .ok_or(grandhonor_core::locale::t("Загрузка драйвера перенаправлена без нового адреса.", "The driver package redirected without a Location header.", "驱动程序下载重定向时未提供新地址。"))?;
             current = validate_redirect_url(&current, &location)
-                .ok_or("The driver package redirected outside the trusted HTTPS sources.")?;
+                .ok_or(grandhonor_core::locale::t("Загрузка драйвера перенаправлена на недоверенный адрес.", "The driver package redirected outside the trusted HTTPS sources.", "驱动程序下载被重定向到不受信任的地址。"))?;
             continue;
         }
         return Ok(status);
     }
-    Err("Too many driver package redirects.".to_string())
+    Err(grandhonor_core::locale::t("Слишком много перенаправлений при загрузке драйвера.", "Too many driver package redirects.", "驱动程序下载重定向次数过多。").to_string())
 }
 
 pub fn download_package_to_file(
@@ -360,7 +360,7 @@ fn download_once(
     allow_redirect: fn(&Url, &str) -> Option<Url>,
 ) -> Result<u16, String> {
     if expected_size > MAX_PACKAGE_SIZE {
-        return Err("The driver package is too large.".to_string());
+        return Err(grandhonor_core::locale::t("Пакет драйвера слишком большой.", "The driver package is too large.", "驱动程序包过大。").to_string());
     }
     let session = open_session(timeout_ms)?;
     let mut current = url.clone();
@@ -375,9 +375,9 @@ fn download_once(
         let status = query_status_code(&req)?;
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
             let location = query_location_header(&req)
-                .ok_or("The driver package redirected without a Location header.")?;
+                .ok_or(grandhonor_core::locale::t("Загрузка драйвера перенаправлена без нового адреса.", "The driver package redirected without a Location header.", "驱动程序下载重定向时未提供新地址。"))?;
             current = allow_redirect(&current, &location)
-                .ok_or("The download redirected outside the trusted HTTPS sources.")?;
+                .ok_or(grandhonor_core::locale::t("Загрузка перенаправлена на недоверенный адрес.", "The download redirected outside the trusted HTTPS sources.", "下载被重定向到不受信任的地址。"))?;
             continue;
         }
         if status >= 400 {
@@ -386,7 +386,7 @@ fn download_once(
         if let Some(total) = query_content_length(&req)
             && total > MAX_PACKAGE_SIZE
         {
-            return Err("The driver package is too large.".to_string());
+            return Err(grandhonor_core::locale::t("Пакет драйвера слишком большой.", "The driver package is too large.", "驱动程序包过大。").to_string());
         }
         let mut file = File::create(dest).map_err(|e| e.to_string())?;
         let mut written = 0u64;
@@ -414,7 +414,7 @@ fn download_once(
             }
             written += read as u64;
             if written > MAX_PACKAGE_SIZE {
-                return Err("The driver package exceeded the download limit.".to_string());
+                return Err(grandhonor_core::locale::t("Пакет драйвера превысил допустимый размер.", "The driver package exceeded the download limit.", "驱动程序包超过了下载上限。").to_string());
             }
             file.write_all(&buf[..read as usize])
                 .map_err(|e| e.to_string())?;
@@ -422,7 +422,7 @@ fn download_once(
         file.flush().map_err(|e| e.to_string())?;
         return Ok(status);
     }
-    Err("Too many driver package redirects.".to_string())
+    Err(grandhonor_core::locale::t("Слишком много перенаправлений при загрузке драйвера.", "Too many driver package redirects.", "驱动程序下载重定向次数过多。").to_string())
 }
 
 fn read_all_bytes(req: &WinHttpHandle, max_bytes: usize) -> Result<Vec<u8>, String> {
@@ -450,7 +450,7 @@ fn read_all_bytes(req: &WinHttpHandle, max_bytes: usize) -> Result<Vec<u8>, Stri
             break;
         }
         if out.len() + read as usize > max_bytes {
-            return Err("Response body exceeded memory limit.".to_string());
+            return Err(grandhonor_core::locale::t("Ответ сервера слишком большой.", "Response body exceeded memory limit.", "服务器响应过大。").to_string());
         }
         out.extend_from_slice(&buf[..read as usize]);
     }

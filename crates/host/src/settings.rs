@@ -86,6 +86,20 @@ pub fn read_hklm_string(subkey: &str, name: &str) -> Option<String> {
     read_reg_string(key.0, name)
 }
 
+/// Writes a string value under an existing HKLM key (the elevated host only).
+pub fn write_hklm_string(subkey: &str, name: &str, value: &str) -> bool {
+    let sub = HSTRING::from(subkey);
+    let mut handle = HKEY::default();
+    if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, &sub, Some(0), windows::Win32::System::Registry::KEY_SET_VALUE, &mut handle) } != ERROR_SUCCESS {
+        return false;
+    }
+    let key = OwnedRegKey(handle);
+    let wide: Vec<u16> = value.encode_utf16().chain([0]).collect();
+    let bytes = unsafe { std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2) };
+    let status = unsafe { RegSetValueExW(key.0, &HSTRING::from(name), Some(0), REG_SZ, Some(bytes)) };
+    status == ERROR_SUCCESS
+}
+
 pub fn read_hklm_dword(subkey: &str, name: &str) -> Option<u32> {
     let sub = HSTRING::from(subkey);
     let mut handle = HKEY::default();
@@ -379,6 +393,15 @@ pub fn eye_warmth() -> u32 {
 
 pub fn set_eye_warmth(value: u32) {
     write_u32("EyeComfortWarmth", Some(value.clamp(1, WARMTH_MAX)));
+}
+
+/// Display → Contrast curve: 0 off (default), 1 light, 2 medium, 3 strong.
+pub fn display_contrast() -> u32 {
+    read_u32("DisplayContrast").unwrap_or(0).min(crate::hw::display_tune::CONTRAST_LEVELS)
+}
+
+pub fn set_display_contrast(level: u32) {
+    write_u32("DisplayContrast", Some(level));
 }
 
 /// Display → Eye break reminder interval in minutes; 0 = off (default).

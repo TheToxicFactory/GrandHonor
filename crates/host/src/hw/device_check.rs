@@ -77,10 +77,11 @@ pub enum Group {
     Camera,
     Microphone,
     Touchpad,
+    Sleep,
 }
 
 impl Group {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Audio,
         Self::Fingerprint,
         Self::WiFi,
@@ -94,6 +95,7 @@ impl Group {
         Self::Camera,
         Self::Microphone,
         Self::Touchpad,
+        Self::Sleep,
     ];
 
     pub fn label(self) -> &'static str {
@@ -111,6 +113,7 @@ impl Group {
             Self::Camera => t("Камера", "Camera", "摄像头"),
             Self::Microphone => t("Микрофон", "Microphone", "麦克风"),
             Self::Touchpad => t("Тачпад", "Touchpad", "触控板"),
+            Self::Sleep => t("Сон", "Sleep", "睡眠"),
         }
     }
 }
@@ -187,7 +190,7 @@ pub struct Report {
     pub internet: Option<Outcome>,
 }
 
-pub const TOTAL_CHECKS: usize = 39;
+pub const TOTAL_CHECKS: usize = 40;
 const INTERNET_KEY: &str = "wifi.internet";
 static REPORT: Mutex<Report> = Mutex::new(Report {
     active: None,
@@ -437,6 +440,44 @@ fn scan() {
         Outcome::new(Status::Interactive),
         Some(Manual::Touchpad),
     );
+    push(Group::Sleep, "sleep.requests", t("Что мешает уснуть", "What keeps it awake", "阻止睡眠的项目"), sleep_requests(), None);
+}
+
+/// Programs, drivers and services holding the laptop awake or the screen on right now, as
+/// `powercfg /requests` lists them (it needs administrator rights, which the host has).
+fn sleep_requests() -> Outcome {
+    use std::os::windows::process::CommandExt;
+    let Ok(output) = std::process::Command::new(crate::known_dirs::system32().join("powercfg.exe"))
+        .arg("/requests")
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .output()
+    else {
+        return Outcome::new(Status::Unavailable);
+    };
+    if !output.status.success() {
+        return Outcome::new(Status::Unavailable);
+    }
+    let holders = parse_requests(&String::from_utf8_lossy(&output.stdout));
+    if holders.is_empty() {
+        Outcome::detail(Status::Passed, t("Ничто не держит ноутбук включённым", "Nothing is keeping it awake", "没有项目阻止睡眠"))
+    } else {
+        Outcome::detail(Status::Problem, holders.join(", "))
+    }
+}
+
+/// The holders in `powercfg /requests` output: lines starting with [PROCESS], [DRIVER] or
+/// [SERVICE] (language-independent), shortened to the program or driver name, without repeats.
+fn parse_requests(text: &str) -> Vec<String> {
+    let mut holders: Vec<String> = Vec::new();
+    for line in text.lines().map(str::trim) {
+        let Some(rest) = line.strip_prefix('[').and_then(|l| l.split_once(']')).map(|(_, rest)| rest.trim()) else { continue };
+        let name = rest.rsplit(['\\', '/']).next().unwrap_or(rest).trim();
+        if !name.is_empty() && !holders.iter().any(|h| h.eq_ignore_ascii_case(name)) {
+            holders.push(name.to_string());
+        }
+    }
+    holders.truncate(5);
+    holders
 }
 
 const MEDIA_CLASS: GUID = GUID::from_u128(0x4d36e96c_e325_11ce_bfc1_08002be10318);

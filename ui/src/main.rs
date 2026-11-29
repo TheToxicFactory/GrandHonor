@@ -98,9 +98,10 @@ impl Smooth {
             return None;
         };
         let avg = match self.average {
-            // A jump bigger than 3 W (load starts or stops) is taken at once.
-            Some(a) if (v - a).abs() < 3.0 => a + (v - a) * 0.35,
-            _ => v,
+            // Every change eases in over about two seconds (0.5 s samples), so a step such as
+            // 4 -> 20 W (the battery controller updates in steps) is seen rising, not jumping.
+            Some(a) => a + (v - a) * 0.35,
+            None => v,
         };
         self.average = Some(avg);
         self.hold.update(Some((avg * 10.0).round() / 10.0), step)
@@ -116,6 +117,10 @@ struct Stabilizer {
     fan2: Hold,
     cpu_watts: Smooth,
     power_watts: Smooth,
+    cores_watts: Smooth,
+    gpu_watts: Smooth,
+    dram_watts: Smooth,
+    cpu_mhz: Smooth,
 }
 
 impl Stabilizer {
@@ -135,6 +140,11 @@ impl Stabilizer {
         t.fan2_rpm = fan(&mut self.fan2, t.fan2_rpm);
         t.cpu_watts = self.cpu_watts.update(t.cpu_watts, 0.5);
         t.power_watts = self.power_watts.update(t.power_watts, 0.5);
+        t.cores_watts = self.cores_watts.update(t.cores_watts, 0.2);
+        t.gpu_watts = self.gpu_watts.update(t.gpu_watts, 0.2);
+        t.dram_watts = self.dram_watts.update(t.dram_watts, 0.2);
+        // Clock: eased like watts, held within 50 MHz, shown in steps of 10 MHz.
+        t.cpu_mhz = self.cpu_mhz.update(t.cpu_mhz.map(f64::from), 50.0).map(|v| ((v / 10.0).round() * 10.0) as u32);
         t
     }
 }
@@ -165,6 +175,12 @@ struct Panel {
     tab_from: Option<usize>,
     tab_generation: u64,
     stable: Stabilizer,
+    /// The Power tab shows every sensor row, not only the main ones.
+    sensors_expanded: bool,
+    /// Hidden after losing focus (kept warm so the next tray click shows it at once); bumped
+    /// on every hide so only the latest hide's timer ends the process.
+    hidden: bool,
+    hide_generation: u64,
     /// Whether the window frame colour was applied for the dark (true) or light theme.
     framed_dark: Option<bool>,
     /// Position (0–1) of the slider knob while it is dragged, and the stop last sent.
@@ -194,7 +210,36 @@ enum Reply {
     Telemetry(TelemetrySummary),
 }
 
+/// How long a hidden panel stays warm before its process exits.
+const WARM_FOR: Duration = Duration::from_secs(60);
+
 impl Panel {
+    fn hide_warm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(hwnd) = window_hwnd(window) else {
+            window.remove_window();
+            return;
+        };
+        self.hidden = true;
+        self.hide_generation += 1;
+        let generation = self.hide_generation;
+        let name: Vec<u16> = "GrandHonor.HiddenAt".encode_utf16().chain([0]).collect();
+        unsafe {
+            // When it hid: the host ignores a tray click right after (that click closed it).
+            SetPropW(hwnd, name.as_ptr(), GetTickCount() as isize);
+            ShowWindow(hwnd, 0); // SW_HIDE
+        }
+        let timer = cx.background_executor().clone();
+        cx.spawn(async move |panel, cx| {
+            timer.timer(WARM_FOR).await;
+            let _ = panel.update(cx, |panel, cx| {
+                if panel.hidden && panel.hide_generation == generation && unsafe { IsWindowVisible(hwnd) } == 0 {
+                    cx.quit();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn start_telemetry(&mut self, cx: &mut Context<Self>) {
         let timer = cx.background_executor().clone();
         cx.spawn(async move |panel, cx| {
@@ -203,7 +248,8 @@ impl Panel {
                     .timer(Duration::from_millis(PANEL_TELEMETRY_INTERVAL_MS))
                     .await;
                 let keep_polling = panel.update(cx, |panel, cx| {
-                    if panel.path.len() == 1
+                    if !panel.hidden
+                        && panel.path.len() == 1
                         && panel.selected().and_then(|item| item.kind.as_deref()) == Some("battery")
                     {
                         panel.request(PANEL_TELEMETRY_COMMAND, cx);
@@ -584,9 +630,10 @@ impl Palette {
                 hover: 0xffffff0d,
                 separator: 0xffffff14,
                 text: 0xf5f5f7ff,
-                muted: 0x8e8e93ff,
-                tertiary: 0x636368ff,
-                track: 0x39393dff,
+                // Readable on black: 6.4:1 and 5.1:1 (were 5.4 and 3.1).
+                muted: 0x98989dff,
+                tertiary: 0x86868bff,
+                track: 0x48484dff,
                 danger: 0xff6961ff,
                 seg_track: 0x141416ff,
                 seg_selected: 0x303034ff,
@@ -602,8 +649,9 @@ impl Palette {
                 separator: 0x3c3c432e,
                 text: 0x1d1d1fff,
                 muted: 0x6e6e73ff,
-                tertiary: 0xa1a1a6ff,
-                track: 0xe3e3e8ff,
+                // At least 4.5:1 on white; the off switch track visible (was 1.3:1).
+                tertiary: 0x7c7c80ff,
+                track: 0xbcbcc2ff,
                 danger: 0xd70015ff,
                 seg_track: 0x7676801f,
                 seg_selected: 0xffffffff,
@@ -1041,7 +1089,7 @@ impl Render for Panel {
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(px(12.))
                                     .text_color(rgba(palette.muted))
                                     .truncate()
                                     .child(snapshot.subtitle.clone()),
@@ -1176,11 +1224,11 @@ impl Render for Panel {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .px(px(14.))
+                    .px(px(16.))
                     .py(px(10.))
                     .rounded(px(palette.radius))
                     .bg(rgba((palette.danger & 0xFFFF_FF00) | 0x1F))
-                    .text_size(px(12.5))
+                    .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgba(palette.danger))
                     .child(glyph("\u{e7ba}", 13.))
@@ -1209,7 +1257,12 @@ impl Render for Panel {
         }
         if let Some(section) = self.selected() {
             if self.path.len() == 1 && section.kind.as_deref() == Some("battery") {
-                content = content.child(telemetry_overview(tel, self.disconnected, palette));
+                let pins: Vec<(String, u32, bool)> = section.children.iter().flatten()
+                    .filter(|item| item.kind.as_deref() == Some("metric-pins"))
+                    .flat_map(|item| item.children.iter().flatten())
+                    .filter_map(|pin| pin.command.map(|command| (pin.text.clone(), command, pin.selected)))
+                    .collect();
+                content = content.child(telemetry_overview(tel, self.disconnected, &pins, self.sensors_expanded, panel_entity.clone(), palette));
             }
             if self.path.len() > 1 {
                 let entity = panel_entity.clone();
@@ -1247,7 +1300,7 @@ impl Render for Panel {
                         .child(
                             div()
                                 .font_family(DISPLAY_FONT)
-                                .text_size(px(22.))
+                                .text_size(px(20.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(section.text.clone()),
                         )
@@ -1332,6 +1385,10 @@ fn render_children(
         content.child(render_group(&rows, prefix, ctx, cx))
     };
     for (index, item) in children.iter().enumerate() {
+        // Data for the Power tab's readings (right-click to show in the tray), not a row.
+        if item.kind.as_deref() == Some("metric-pins") {
+            continue;
+        }
         match row_role(item) {
             Role::Row => group.push((index, item)),
             Role::Spacer => {
@@ -1342,26 +1399,21 @@ fn render_children(
                 content = flush(content, &mut group);
                 content = content.child(
                     div()
-                        .px(px(14.))
+                        .px(px(16.))
                         .pt(px(10.))
                         .flex()
                         .flex_col()
                         .gap(px(2.))
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(px(13.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgba(ctx.palette.muted))
+                                // Section titles in the text colour: a heading must outrank the rows under it.
+                                .text_color(rgba(ctx.palette.text))
                                 .child(item.text.clone()),
                         )
                         .when_some(item.help.clone(), |el, help| {
-                            el.child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .line_height(px(15.))
-                                    .text_color(rgba(ctx.palette.tertiary))
-                                    .child(help),
-                            )
+                            el.child(help_line(help, &item.text, ctx.palette.tertiary, ctx.palette))
                         }),
                 );
             }
@@ -1381,6 +1433,73 @@ enum Role {
     Block,
 }
 
+/// Longest help shown in full under a control; anything longer shows its first phrase there
+/// and the whole text in a tooltip on an (i) mark, so rows stay short for a newcomer.
+const HELP_INLINE: usize = 64;
+
+/// The part of a help text shown under the control: all of it when short, else its first
+/// phrase when that is short enough, else nothing (the (i) mark carries it).
+fn short_help(help: &str) -> Option<String> {
+    if help.chars().count() <= HELP_INLINE {
+        return Some(help.to_string());
+    }
+    [". ", ": ", "; ", " — ", ", "]
+        .iter()
+        .filter_map(|cut| help.find(cut).map(|at| help[..at].trim_end_matches(['.', ':', ';']).to_string()))
+        .filter(|first| !first.is_empty() && first.chars().count() <= HELP_INLINE)
+        .min_by_key(|first| first.len())
+}
+
+/// Tooltip content: the whole help text on a raised surface, at most 260 px wide.
+struct HelpTip {
+    text: SharedString,
+    palette: Palette,
+}
+
+impl Render for HelpTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(260.))
+            .px(px(10.))
+            .py(px(7.))
+            .rounded(px(8.))
+            .bg(rgba(self.palette.elevated))
+            .border_1()
+            .border_color(rgba(self.palette.separator))
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .text_color(rgba(self.palette.text))
+            .child(self.text.clone())
+    }
+}
+
+/// A help line under a control, with an (i) mark and tooltip when the text is long.
+fn help_line(help: String, owner: &str, color: u32, palette: Palette) -> Div {
+    let short = short_help(&help);
+    let full = short.as_deref() != Some(help.as_str());
+    let mut line = div()
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .text_size(px(12.))
+        .line_height(px(15.))
+        .text_color(rgba(color));
+    if let Some(short) = short {
+        line = line.child(div().min_w_0().child(short));
+    }
+    if full {
+        let text = SharedString::from(help);
+        line = line.child(
+            div()
+                .id(SharedString::from(format!("help:{owner}")))
+                .flex_none()
+                .text_color(rgba(palette.accent))
+                .child(glyph("\u{e946}", 12.))
+                .tooltip(move |_, cx| cx.new(|_| HelpTip { text: text.clone(), palette }).into()),
+        );
+    }
+    line
+}
 fn row_role(item: &ControlItem) -> Role {
     let kind = item.kind.as_deref();
     if item.text.is_empty() && item.children.is_none() {
@@ -1549,7 +1668,7 @@ fn render_row(item: &ControlItem, index: usize, prefix: &str, ctx: &Ctx, cx: &Co
                 .min_w_0()
                 .child(
                     div()
-                        .text_size(px(13.5))
+                        .text_size(px(14.))
                         .font_weight(if (item.selected && !is_switch) || is_driver_update {
                             FontWeight::SEMIBOLD
                         } else {
@@ -1560,13 +1679,7 @@ fn render_row(item: &ControlItem, index: usize, prefix: &str, ctx: &Ctx, cx: &Co
                         .child(item.text.clone()),
                 )
                 .when_some(item.help.clone(), |el, help| {
-                    el.child(
-                        div()
-                            .text_size(px(11.5))
-                            .line_height(px(15.))
-                            .text_color(rgba(palette.muted))
-                            .child(help),
-                    )
+                    el.child(help_line(help, &item.text, palette.muted, palette))
                 }),
         )
         .when_some(item.badge.clone(), |c, b| c.child(badge_pill(b, is_driver_update, palette)))
@@ -1630,12 +1743,12 @@ fn render_cta(item: &ControlItem, index: usize, ctx: &Ctx, cx: &Context<Panel>) 
                 .min_w_0()
                 .child(
                     div()
-                        .text_size(px(13.5))
+                        .text_size(px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(item.text.clone()),
                 )
                 .when_some(item.help.clone(), |el, help| {
-                    el.child(div().text_size(px(11.5)).opacity(0.85).child(help))
+                    el.child(div().text_size(px(12.)).opacity(0.85).child(help))
                 }),
         )
         .child(glyph(if running { "\u{e916}" } else { "\u{e72a}" }, 13.))
@@ -1648,11 +1761,11 @@ fn status_banner(icon: &'static str, text: &str, error: bool, palette: Palette) 
         .flex()
         .items_center()
         .gap_2()
-        .px(px(14.))
+        .px(px(16.))
         .py(px(10.))
         .rounded(px(palette.radius))
         .bg(rgba((colour & 0xFFFF_FF00) | 0x1F))
-        .text_size(px(12.5))
+        .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(rgba(if error { palette.danger } else { palette.text }))
         .child(div().flex_none().text_color(rgba(colour)).child(glyph(icon, 13.)))
@@ -1664,7 +1777,7 @@ fn render_banner(item: &ControlItem, palette: Palette) -> Div {
         .flex()
         .items_center()
         .gap_3()
-        .px(px(14.))
+        .px(px(16.))
         .py(px(11.))
         .rounded(px(palette.radius))
         .bg(rgba(palette.accent_soft))
@@ -1689,12 +1802,12 @@ fn render_banner(item: &ControlItem, palette: Palette) -> Div {
                 .min_w_0()
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(px(13.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(item.text.clone()),
                 )
                 .when_some(item.help.clone(), |el, help| {
-                    el.child(div().text_size(px(11.5)).text_color(rgba(palette.muted)).child(help))
+                    el.child(div().text_size(px(12.)).text_color(rgba(palette.muted)).child(help))
                 }),
         )
         .when_some(item.badge.clone(), |el, b| el.child(badge_pill(b, true, palette)))
@@ -1733,7 +1846,7 @@ fn render_two_col_grid(
                 .flex()
                 .flex_col()
                 .gap(px(3.))
-                .px(px(14.))
+                .px(px(16.))
                 .py(px(12.))
                 .rounded(px(palette.radius))
                 .when(child.selected, |el| el.border_color(rgba(palette.accent)))
@@ -1745,7 +1858,7 @@ fn render_two_col_grid(
                         .gap_1()
                         .child(
                             div()
-                                .text_size(px(13.5))
+                                .text_size(px(14.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .truncate()
                                 .child(child.text.clone()),
@@ -1765,7 +1878,7 @@ fn render_two_col_grid(
                 .when_some(child.help.clone(), |el, h| {
                     el.child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(px(12.))
                             .text_color(rgba(palette.muted))
                             .truncate()
                             .child(h),
@@ -1878,7 +1991,7 @@ fn render_segment_bar(container: &ControlItem, base_idx: usize, ctx: &Ctx, cx: &
                 .rounded(px(radius - 2.0))
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(px(13.))
                         .font_weight(if child.selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                         .text_color(rgba(if child.selected { palette.text } else { palette.muted }))
                         .truncate()
@@ -1981,7 +2094,7 @@ fn render_slider(container: &ControlItem, base_idx: usize, ctx: &Ctx, cx: &Conte
                 cx.stop_propagation();
             }))
         });
-    let caption = |text: &str| div().text_size(px(11.5)).text_color(rgba(palette.muted)).child(text.to_string());
+    let caption = |text: &str| div().text_size(px(12.)).text_color(rgba(palette.muted)).child(text.to_string());
     let first = children.first().map(|c| c.text.as_str()).unwrap_or("");
     let last = children.last().map(|c| c.text.as_str()).unwrap_or("");
     div()
@@ -2028,7 +2141,7 @@ fn render_hour_grid(container: &ControlItem, base_idx: usize, ctx: &Ctx, cx: &Co
                         weight: if child.selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM },
                         style: FontStyle::Normal,
                     })
-                    .text_size(px(12.5))
+                    .text_size(px(13.))
                     .text_color(rgba(if child.selected { palette.accent_text } else { palette.text }))
                     .child(child.text.clone()),
             );
@@ -2057,7 +2170,7 @@ fn about_block(palette: Palette) -> Div {
                     weight: FontWeight::SEMIBOLD,
                     style: FontStyle::Normal,
                 })
-                .text_size(px(12.5))
+                .text_size(px(13.))
                 .text_color(rgba(palette.muted))
                 .child(format!("GrandHonor {}", env!("CARGO_PKG_VERSION"))),
         )
@@ -2069,7 +2182,17 @@ fn about_block(palette: Palette) -> Div {
         )
 }
 
-fn telemetry_overview(telemetry: &TelemetrySummary, disconnected: bool, palette: Palette) -> Div {
+/// A reading's tray state: (key from the host, command that toggles it, shown in the tray).
+type Pin = (String, u32, bool);
+
+fn telemetry_overview(
+    telemetry: &TelemetrySummary,
+    disconnected: bool,
+    pins: &[Pin],
+    expanded: bool,
+    panel: gpui::WeakEntity<Panel>,
+    palette: Palette,
+) -> Div {
     let fresh = telemetry.sampled_ticks.is_some_and(recent_sample);
     let live = !disconnected && fresh;
     let status = if disconnected {
@@ -2083,34 +2206,41 @@ fn telemetry_overview(telemetry: &TelemetrySummary, disconnected: bool, palette:
     };
 
     let reading = |value: Option<i32>| value.filter(|_| live).map(|v| v.to_string());
+    let watts = |value: Option<f64>| value.filter(|_| live).map(|w| format!("{w:.1}"));
     let fan_note = |target: Option<i32>| {
         target.map(|rpm| format!("{} {rpm}", t("цель", "target", "目标")))
     };
-    // This tile is the battery's own power flow (BatteryStatus), not total system power:
-    // charging = power going into the battery; on battery = what the whole laptop draws.
-    // On the charger the system's own draw is not reported without a driver, so it is not shown.
-    // Fresh only, like every other reading: an old value shows a dash.
+    // The battery's own power flow (BatteryStatus): charging = into the battery; on battery =
+    // what the whole laptop draws. Fresh only, like every other reading.
     let power = telemetry.power_watts.filter(|_| live);
     let (power_title, power_state) = match power {
-        Some(w) if w > 0.05 => (t("Мощность заряда", "Charging power", "充电功率"), t("в батарею", "into battery", "充入电池")),
+        Some(w) if w > 0.05 => (t("Заряд батареи", "Charging", "充电"), t("в батарею", "into battery", "充入电池")),
         Some(w) if w < -0.05 => (t("Расход", "Draw", "耗电"), t("от батареи", "on battery", "电池供电")),
         Some(_) if telemetry.ac_online == Some(true) => (t("Не заряжается", "Not charging", "未充电"), t("от сети", "on AC", "接通电源")),
         _ => (t("Батарея", "Battery", "电池"), t("без нагрузки", "idle", "空闲")),
     };
-    // The tile is narrow: on the charger its wattage replaces the percent (the percent is in
-    // the tray and in Windows anyway).
     let charger = telemetry.charger_watts.filter(|_| live);
     let power_note = power.map(|_| match (charger, telemetry.battery_percent) {
-        (Some(w), _) => format!("{w} {}", t("Вт зарядка", "W charger", "瓦充电器")),
+        (Some(w), _) => format!("{} {w} {}", t("от зарядки", "charger", "充电器"), t("Вт", "W", "瓦")),
         (None, Some(percent)) => format!("{power_state} · {percent}%"),
         (None, None) => power_state.to_string(),
     });
-    let charge = (!disconnected && telemetry.charge_label != "?")
-        .then(|| telemetry.charge_label.clone());
     let rpm = t("об/мин", "rpm", "转/分");
+    let w_unit = t("Вт", "W", "瓦");
 
-    let cell = |label: &str, value: Option<String>, unit: &str, note: Option<String>| {
-        telemetry_reading(label, value, unit, note, palette)
+    let pin = |key: &str| pins.iter().find(|(name, _, _)| name == key).map(|(_, command, shown)| (*command, *shown));
+    let cell = |label: &str, value: Option<String>, unit: &str, note: Option<String>, key: Option<&str>| {
+        let tile = telemetry_reading(label, value, unit, note, key.and_then(pin).is_some_and(|(_, shown)| shown), palette);
+        match key.and_then(pin) {
+            // Right-click: show this reading in the tray, or take it away.
+            Some((command, _)) => {
+                let panel = panel.clone();
+                tile.on_mouse_down(gpui::MouseButton::Right, move |_, _, cx| {
+                    let _ = panel.update(cx, |p, cx| p.request(command, cx));
+                })
+            }
+            None => tile,
+        }
     };
     let divider = || div().w(px(1.)).my(px(12.)).bg(rgba(palette.separator));
     let top = div()
@@ -2119,34 +2249,52 @@ fn telemetry_overview(telemetry: &TelemetrySummary, disconnected: bool, palette:
             t("Процессор", "CPU", "处理器"),
             reading(telemetry.cpu_temp),
             "°C",
-            telemetry.cpu_watts.filter(|_| live).map(|w| format!("{w:.1} {}", t("Вт", "W", "瓦"))),
+            watts(telemetry.cpu_watts).map(|w| format!("{w} {w_unit} {}", t("чип", "chip", "芯片"))),
+            Some("cpu_temp"),
         ))
         .child(divider())
-        .child(cell(t("Батарея, темп.", "Battery temp", "电池温度"), reading(telemetry.battery_temp), "°C", None))
+        .child({
+            // Battery: temperature, with the time left (Windows' estimate) under it on battery.
+            let left = telemetry.time_left_min.filter(|_| live).map(|m| format!("{} {}:{:02}", t("осталось", "left", "剩余"), m / 60, m % 60));
+            cell(t("Батарея", "Battery", "电池"), reading(telemetry.battery_temp), "°C", left, Some("battery_temp"))
+        })
         .child(divider())
         .child(cell(
             power_title,
             power.map(|w| format!("{:.1}", w.abs())),
-            t("Вт", "W", "瓦"),
+            w_unit,
             power_note,
+            None,
         ));
+    // Fans: one tile, the faster fan; "stopped" instead of 0 so it does not read as a fault.
+    let fan = match (telemetry.fan1_rpm, telemetry.fan2_rpm) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
+    .filter(|_| live);
+    let fan_target = telemetry.fan1_target.max(telemetry.fan2_target).filter(|_| live);
     let bottom = div()
         .flex()
-        .child(cell(
-            t("Вентилятор 1", "Fan 1", "风扇 1"),
-            reading(telemetry.fan1_rpm),
-            rpm,
-            fan_note(telemetry.fan1_target).filter(|_| live),
-        ))
+        .child(match fan {
+            Some(0) => cell(t("Вентиляторы", "Fans", "风扇"), Some(t("стоят", "off", "停止").to_string()), "", None, Some("fans")),
+            other => cell(t("Вентиляторы", "Fans", "风扇"), other.map(|v| v.to_string()), rpm, fan_note(fan_target), Some("fans")),
+        })
         .child(divider())
-        .child(cell(
-            t("Вентилятор 2", "Fan 2", "风扇 2"),
-            reading(telemetry.fan2_rpm),
-            rpm,
-            fan_note(telemetry.fan2_target).filter(|_| live),
-        ))
+        .child(cell(t("Частота ЦП", "CPU clock", "CPU 频率"), telemetry.cpu_mhz.filter(|_| live).map(|m| format!("{:.2}", f64::from(m) / 1000.0)), t("ГГц", "GHz", "GHz"), None, None))
         .child(divider())
-        .child(cell(t("Лимит заряда", "Charge limit", "充电上限"), charge, "", None));
+        .child(cell(t("Память графики", "Graphics memory", "显存"), telemetry.gpu_memory_mb.filter(|_| live).map(|mb| format!("{:.1}", f64::from(mb) / 1024.0)), t("ГБ", "GB", "GB"), None, None));
+
+    let mut power_row = div().flex();
+    for (index, (label, value)) in [
+        (t("Ядра", "Cores", "核心"), telemetry.cores_watts),
+        (t("Графика", "Graphics", "图形"), telemetry.gpu_watts),
+        (t("Память", "Memory", "内存"), telemetry.dram_watts),
+    ].into_iter().enumerate() {
+        if index != 0 {
+            power_row = power_row.child(divider());
+        }
+        power_row = power_row.child(cell(label, watts(value), w_unit, None, None));
+    }
 
     let mut load_row = div().flex();
     for (index, (label, value)) in [
@@ -2158,9 +2306,10 @@ fn telemetry_overview(telemetry: &TelemetrySummary, disconnected: bool, palette:
         if index != 0 {
             load_row = load_row.child(divider());
         }
-        load_row = load_row.child(cell(label, value.filter(|_| live).map(|v| v.to_string()), "%", None));
+        load_row = load_row.child(cell(label, value.filter(|_| live).map(|v| v.to_string()), "%", None, None));
     }
 
+    let line = || div().h(px(1.)).mx(px(14.)).bg(rgba(palette.separator));
     div()
         .flex()
         .flex_col()
@@ -2171,33 +2320,74 @@ fn telemetry_overview(telemetry: &TelemetrySummary, disconnected: bool, palette:
                 .flex()
                 .items_center()
                 .justify_between()
-                .px(px(14.))
+                .px(px(16.))
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(px(13.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgba(palette.muted))
                         .child(t("Датчики", "Sensors", "传感器")),
                 )
-                .when(!live, |el| {
-                    el.child(
-                        div()
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgba(if disconnected { palette.danger } else { palette.muted }))
-                            .child(status),
-                    )
+                .child({
+                    let panel = panel.clone();
+                    div()
+                        .id("sensors-more")
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .cursor_pointer()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgba(if disconnected { palette.danger } else if live { palette.accent } else { palette.tertiary }))
+                        .child(if live { if expanded { t("Меньше", "Less", "收起") } else { t("Все датчики", "All sensors", "全部传感器") }.to_string() } else { status })
+                        .when(live, |el| el.child(glyph(if expanded { "\u{e70e}" } else { "\u{e70d}" }, 10.)))
+                        .on_click(move |_, _, cx| {
+                            let _ = panel.update(cx, |p, cx| {
+                                p.sensors_expanded = !p.sensors_expanded;
+                                cx.notify();
+                            });
+                        })
                 }),
         )
         .child(
             palette
                 .surface(div().flex().flex_col().rounded(px(palette.radius)))
                 .child(top)
-                .child(div().h(px(1.)).mx(px(14.)).bg(rgba(palette.separator)))
-                .child(bottom)
-                .child(div().h(px(1.)).mx(px(14.)).bg(rgba(palette.separator)))
-                .child(load_row),
+                .child(line())
+                .child(load_row)
+                // The rest on request: fans, clock, graphics memory and power per part.
+                .when(expanded, |el| el.child(line()).child(bottom).child(line()).child(power_row)),
         )
+        // How tray icons are chosen: right-click a reading (shown with the full list only).
+        .when(expanded && live, |el| {
+            el.child(
+                div()
+                    .px(px(16.))
+                    .text_size(px(12.))
+                    .text_color(rgba(palette.tertiary))
+                    .child(t("Правый клик по температуре или вентиляторам — показать значком в трее", "Right-click a temperature or the fans to show it as a tray icon", "右键单击温度或风扇，可在托盘中显示")),
+            )
+        })
+}
+
+/// A number whose changed digits roll in from above, like a flip clock: each character is its
+/// own element keyed by position and value, so only the digits that changed animate (once).
+fn rolling_number(key: &str, text: &str, palette: Palette, color: u32) -> Div {
+    let mut row = div().flex().overflow_hidden().h(px(28.)).text_color(rgba(color));
+    let len = text.chars().count();
+    for (pos, ch) in text.chars().enumerate() {
+        // Counted from the right, so a number gaining a digit keeps its units in place.
+        let id = SharedString::from(format!("{key}:{}:{ch}", len - pos));
+        row = row.child(
+            div()
+                .child(ch.to_string())
+                .with_animation(id, Animation::new(Duration::from_millis(220)).with_easing(ease_out), |el, d| {
+                    el.relative().top(px((1.0 - d) * -14.0)).opacity(0.25 + 0.75 * d)
+                }),
+        );
+    }
+    let _ = palette;
+    row
 }
 
 fn telemetry_reading(
@@ -2205,24 +2395,35 @@ fn telemetry_reading(
     value: Option<String>,
     unit: &str,
     note: Option<String>,
+    in_tray: bool,
     palette: Palette,
 ) -> Div {
     let has_value = value.is_some();
+    let color = if has_value { palette.text } else { palette.tertiary };
+    let number = rolling_number(label, &value.unwrap_or_else(|| "—".into()), palette, color);
     div()
         .flex_1()
         .min_w_0()
         .flex()
         .flex_col()
         .gap(px(3.))
-        .px(px(14.))
+        .px(px(16.))
         .py(px(12.))
         .child(
             div()
-                .text_size(px(11.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgba(palette.muted))
-                .truncate()
-                .child(label.to_string()),
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgba(palette.muted))
+                        .truncate()
+                        .child(label.to_string()),
+                )
+                // Pinned to the tray: a small pin after the label.
+                .when(in_tray, |el| el.child(div().text_color(rgba(palette.accent)).child(glyph("\u{e718}", 10.)))),
         )
         .child(
             div()
@@ -2234,13 +2435,12 @@ fn telemetry_reading(
                         .font(numeric_font(FontWeight::SEMIBOLD))
                         .text_size(px(24.))
                         .line_height(px(28.))
-                        .text_color(rgba(if has_value { palette.text } else { palette.tertiary }))
-                        .child(value.unwrap_or_else(|| "—".into())),
+                        .child(number),
                 )
                 .when(has_value && !unit.is_empty(), |el| {
                     el.child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(px(12.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgba(palette.muted))
                             .child(unit.to_string()),
@@ -2250,7 +2450,7 @@ fn telemetry_reading(
         .child(
             div()
                 .h(px(14.))
-                .text_size(px(10.5))
+                .text_size(px(12.))
                 .font(Font {
                     family: TEXT_FONT.into(),
                     features: tabular(),
@@ -2263,7 +2463,6 @@ fn telemetry_reading(
                 .when_some(note.filter(|_| has_value), |el, note| el.child(note)),
         )
 }
-
 fn recent_sample(dotnet_ticks: i64) -> bool {
     let ticks_per_second = 10_000_000;
     // Six missed samples (3 s) and a reading counts as out of date.
@@ -2366,6 +2565,9 @@ unsafe extern "system" {
     fn MonitorFromPoint(pt: Point, dw_flags: u32) -> isize;
     fn GetMonitorInfoW(hmonitor: isize, lpmi: *mut MonitorInfo) -> i32;
     fn GetDpiForSystem() -> u32;
+    fn ShowWindow(window: isize, cmd: i32) -> i32;
+    fn SetPropW(window: isize, name: *const u16, data: isize) -> i32;
+    fn IsWindowVisible(window: isize) -> i32;
 }
 
 /// DWM draws a 1 px frame around the window; a faint hairline keeps black on black an edge.
@@ -2590,6 +2792,7 @@ fn watch_host_process() {
 unsafe extern "system" {
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
     fn WaitForSingleObject(handle: isize, milliseconds: u32) -> u32;
+    fn GetTickCount() -> u32;
 }
 
 fn main() {
@@ -2650,13 +2853,20 @@ fn main() {
                     // Like Windows flyouts, close as soon as the user clicks elsewhere:
                     // the panel process then exits and frees its memory and GPU resources.
                     // GRANDHONOR_KEEP_OPEN=1 keeps it open (screenshots only).
-                    cx.observe_window_activation(window, move |panel: &mut Panel, window, _| {
+                    cx.observe_window_activation(window, move |panel: &mut Panel, window, cx| {
                         if window.is_window_active() {
                             panel.was_active = true;
+                            // Shown again by the host from the warm, hidden state: fresh data.
+                            if panel.hidden {
+                                panel.hidden = false;
+                                panel.request(0, cx);
+                            }
                         } else if panel.was_active && !capture && !panel.busy {
                             // While an action runs the host may show a file dialog or a
                             // question: the panel stays and takes the focus back afterwards.
-                            window.remove_window();
+                            // Otherwise it hides and stays warm for 60 s, so the next tray
+                            // click opens it at once; then the process exits and frees memory.
+                            panel.hide_warm(window, cx);
                         } else if panel.busy {
                             panel.refocus_after_busy = true;
                         }
@@ -2688,6 +2898,9 @@ fn main() {
                         slider_bounds: Default::default(),
                         scroll: HashMap::new(),
                         stable: Stabilizer::default(),
+            sensors_expanded: false,
+                        hidden: false,
+                        hide_generation: 0,
                     };
                     panel.request(0, cx);
                     panel.start_telemetry(cx);
@@ -2725,6 +2938,15 @@ mod tests {
 
     fn item(text: &str, children: Option<Vec<ControlItem>>) -> ControlItem {
         ControlItem { text: text.into(), help: None, badge: None, command: None, selected: false, children, kind: None, disabled: false }
+    }
+
+    #[test]
+    fn long_help_keeps_its_first_phrase() {
+        assert_eq!(super::short_help("Short help").as_deref(), Some("Short help"));
+        let long = "Video up to 480p: removes blocks, jaggies and banding. Starts in 15–30 s and needs the charger to stay plugged in";
+        assert_eq!(super::short_help(long).as_deref(), Some("Video up to 480p"));
+        let unbroken = "x".repeat(90);
+        assert_eq!(super::short_help(&unbroken), None);
     }
 
     #[test]

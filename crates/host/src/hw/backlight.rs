@@ -17,9 +17,7 @@ const MODE_HIGH: u64 = 0x04;
 const MODE_AUTO: u64 = 0x10;
 
 pub fn set_backlight_level(level: BacklightLevel) -> Result<(), WmiError> {
-    let _com = ComGuard::mta();
-    let mut session = HonorWmiSession::new();
-    set_level_with_session(&mut session, level)
+    super::wmi::with_shared_session(|session| set_level_with_session(session, level))
 }
 
 pub fn set_backlight_timeout(seconds: u16) -> Result<(), WmiError> {

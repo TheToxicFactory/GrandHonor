@@ -830,10 +830,10 @@ fn get_support_json(
         return Err(format!("HTTP {}", resp.status));
     }
     let text = String::from_utf8_lossy(&resp.body);
-    let start = text.find('(').ok_or("HONOR support returned invalid JSONP.")?;
-    let end = text.rfind(')').ok_or("HONOR support returned invalid JSONP.")?;
+    let start = text.find('(').ok_or(grandhonor_core::locale::t("Сайт поддержки HONOR вернул неверный ответ.", "HONOR support returned invalid JSONP.", "HONOR 支持网站返回了无效的响应。"))?;
+    let end = text.rfind(')').ok_or(grandhonor_core::locale::t("Сайт поддержки HONOR вернул неверный ответ.", "HONOR support returned invalid JSONP.", "HONOR 支持网站返回了无效的响应。"))?;
     if end <= start {
-        return Err("HONOR support returned invalid JSONP.".to_string());
+        return Err(grandhonor_core::locale::t("Сайт поддержки HONOR вернул неверный ответ.", "HONOR support returned invalid JSONP.", "HONOR 支持网站返回了无效的响应。").to_string());
     }
     serde_json::from_str(&text[start + 1..end]).map_err(|e| e.to_string())
 }
@@ -862,7 +862,7 @@ fn extract_product_list(root: &Value) -> Option<&Vec<Value>> {
 
 pub fn verify_download_to_temp(update: &DriverUpdate) -> Result<(String, u64), String> {
     let url = parse_package_url(&update.download_base_url)
-        .ok_or("The driver package address is not supported.")?;
+        .ok_or(grandhonor_core::locale::t("Адрес пакета драйвера не поддерживается.", "The driver package address is not supported.", "不支持该驱动程序包地址。"))?;
     with_package_staging(|staging| {
         let prepared = prepare_package(update, &url, staging)?;
         let size = fs::metadata(&prepared).map_err(|e| e.to_string())?.len();
@@ -877,7 +877,7 @@ pub fn verify_download_to_temp(update: &DriverUpdate) -> Result<(String, u64), S
 
 pub fn download_and_save_dialog(update: &DriverUpdate) -> Result<Option<PathBuf>, String> {
     let url = parse_package_url(&update.download_base_url)
-        .ok_or("The driver package address is not supported.")?;
+        .ok_or(grandhonor_core::locale::t("Адрес пакета драйвера не поддерживается.", "The driver package address is not supported.", "不支持该驱动程序包地址。"))?;
     let orig_name = get_original_package_name(&url).unwrap_or_else(|| {
         safe_file_name(
             update
@@ -1038,7 +1038,7 @@ where
     F: FnOnce(&str) -> bool,
 {
     let url = parse_package_url(&update.download_base_url)
-        .ok_or("The driver package address is not supported.")?;
+        .ok_or(grandhonor_core::locale::t("Адрес пакета драйвера не поддерживается.", "The driver package address is not supported.", "不支持该驱动程序包地址。"))?;
     with_package_staging(|staging| {
         let package = prepare_package(update, &url, staging)?;
         let installer = if is_zip_magic(&package) {
@@ -1100,7 +1100,7 @@ fn with_package_staging<T>(run: impl FnOnce(&Path) -> Result<T, String>) -> Resu
     let mut buffer = [0u16; 260];
     let len = unsafe { GetSystemWindowsDirectoryW(Some(&mut buffer)) } as usize;
     if len == 0 || len >= buffer.len() {
-        return Err("Could not locate the Windows directory.".into());
+        return Err(grandhonor_core::locale::t("Не удалось найти папку Windows.", "Could not locate the Windows directory.", "找不到 Windows 文件夹。").into());
     }
     let staging = PathBuf::from(String::from_utf16_lossy(&buffer[..len]))
         .join("Temp")

@@ -96,6 +96,8 @@ fn set_state(path: &DISPLAYCONFIG_PATH_INFO, enabled: bool) -> Result<(), String
         return Err(t("Windows не подтвердила новый режим HDR.", "Windows did not confirm the new HDR setting.", "Windows 未确认新的 HDR 状态。").into());
     }
     super::display_filter::apply_saved();
+    // Sharpness and contrast in the display hardware; IGCL can take a moment.
+    std::thread::spawn(super::display_tune::apply_saved);
     Ok(())
 }
 

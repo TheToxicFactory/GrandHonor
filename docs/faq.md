@@ -14,8 +14,8 @@ The charge limits, keyboard backlight and fan readings are firmware settings tha
 ### How much does it use?
 In the background only `GrandHonor.exe` runs, in Windows' efficiency mode, without the GPU, waiting for events. The open panel uses about 80–150 MB of memory and about 0.2 % of the CPU; once closed, it uses nothing.
 
-### Why is HONOR Performance unavailable in Fast?
-Fast requests the firmware's performance mode when Windows accepts Performance, the charger is connected, the battery has at least 20 % and HUNTER is off. Open **Power → Applied settings** to see which changes were applied.
+### Why is HONOR Performance unavailable in Performance?
+Performance and Maximum request the firmware's performance mode when Windows accepts Performance, the charger is connected, the battery has at least 20 % and HUNTER is off. Open **Power → Applied settings** to see which changes were applied.
 
 ### Where is the CPU power limit?
 It was removed because it could not hold a watt limit reliably. If an earlier version lowered the processor setting, GrandHonor restores it automatically. Choose **Quiet** or use **Quiet nights** to favor lower power use.

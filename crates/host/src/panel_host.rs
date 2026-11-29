@@ -50,6 +50,18 @@ impl PanelHost {
             match existing.try_wait() {
                 Ok(None) => {
                     let pid = existing.id();
+                    // The panel hides instead of exiting and stays warm for a minute: show it
+                    // again at once, unless it hid a moment ago (that tray click closed it).
+                    if let Some((hwnd, hidden_at)) = find_hidden_panel(pid) {
+                        let since = unsafe { windows::Win32::System::SystemInformation::GetTickCount() }.wrapping_sub(hidden_at);
+                        if focus_if_open || u64::from(since) >= REOPEN_GUARD_MS {
+                            unsafe {
+                                let _ = ShowWindow(hwnd, windows::Win32::UI::WindowsAndMessaging::SW_SHOW);
+                                let _ = SetForegroundWindow(hwnd);
+                            }
+                        }
+                        return;
+                    }
                     if focus_if_open {
                         focus_process_window(pid);
                     } else {
@@ -84,6 +96,11 @@ impl PanelHost {
     }
 
     fn spawn_panel(&self) -> Result<(), String> {
+        // Handle count at each open: a slow leak shows as a steady rise in the log.
+        let mut handles = 0u32;
+        if unsafe { windows::Win32::System::Threading::GetProcessHandleCount(windows::Win32::System::Threading::GetCurrentProcess(), &mut handles) }.is_ok() {
+            crate::log::info(&format!("Panel open; host handles: {handles}"));
+        }
         let exe_dir = std::env::current_exe()
             .map_err(|e| e.to_string())?
             .parent()
@@ -281,6 +298,35 @@ fn find_process_hwnd(target_pid: u32) -> Option<HWND> {
         pid: target_pid,
         found: None,
     };
+    unsafe {
+        let _ = EnumWindows(Some(callback), LPARAM(&mut search as *mut Search as isize));
+    }
+    search.found
+}
+
+/// The panel's main window while it is hidden and warm: the one carrying the
+/// "GrandHonor.HiddenAt" property (tick count when it hid), with that tick.
+fn find_hidden_panel(target_pid: u32) -> Option<(HWND, u32)> {
+    struct Search {
+        pid: u32,
+        found: Option<(HWND, u32)>,
+    }
+    unsafe extern "system" fn callback(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let state = unsafe { &mut *(lparam.0 as *mut Search) };
+        let mut pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        }
+        if pid == state.pid && !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            let tick = unsafe { windows::Win32::UI::WindowsAndMessaging::GetPropW(hwnd, windows::core::w!("GrandHonor.HiddenAt")) };
+            if !tick.is_invalid() {
+                state.found = Some((hwnd, tick.0 as usize as u32));
+                return BOOL(0);
+            }
+        }
+        BOOL(1)
+    }
+    let mut search = Search { pid: target_pid, found: None };
     unsafe {
         let _ = EnumWindows(Some(callback), LPARAM(&mut search as *mut Search as isize));
     }

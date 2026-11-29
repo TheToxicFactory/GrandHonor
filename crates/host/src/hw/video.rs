@@ -139,10 +139,19 @@ fn api() -> Option<&'static Api> {
     .as_ref()
 }
 
-/// One IGCL session for one call: opened, used on the first adapter with video features,
-/// closed. Calls are rare (opening the Display tab, a click), so nothing is kept open.
-fn with_adapter<T>(run: impl FnOnce(&Api, *mut c_void) -> Option<T>) -> Option<T> {
-    let api = api()?;
+/// One IGCL session for the life of the host, on the first adapter with video features.
+/// Opening and closing a session for every read left about 4 event handles behind each time
+/// (measured: +16 events whenever the Display tab's video values were read again).
+struct Session {
+    adapter: *mut c_void,
+}
+
+// The IGCL handles are plain driver handles, usable from any thread; access is serialized.
+unsafe impl Send for Session {}
+
+static SESSION: std::sync::Mutex<Option<Option<Session>>> = std::sync::Mutex::new(None);
+
+fn open_session(api: &Api) -> Option<Session> {
     unsafe {
         let mut args = InitArgs { size: size_of::<InitArgs>() as u32, version: 0, app_version: IMPL_VERSION, flags: 0, supported_version: 0, application_uid: [0; 16] };
         let mut handle: *mut c_void = std::ptr::null_mut();
@@ -151,24 +160,30 @@ fn with_adapter<T>(run: impl FnOnce(&Api, *mut c_void) -> Option<T>) -> Option<T
         }
         let mut count = 0u32;
         let mut adapters = [std::ptr::null_mut::<c_void>(); 4];
-        let mut result = None;
         if (api.enumerate)(handle, &mut count, std::ptr::null_mut()) == SUCCESS && count > 0 {
             count = count.min(adapters.len() as u32);
             if (api.enumerate)(handle, &mut count, adapters.as_mut_ptr()) == SUCCESS {
                 for adapter in adapters.iter().take(count as usize).copied() {
                     let mut caps = FeatureCaps { size: size_of::<FeatureCaps>() as u32, version: 0, count: 0, details: std::ptr::null_mut(), reserved: [0; 16] };
                     if (api.caps)(adapter, &mut caps) == SUCCESS && caps.count > 0 {
-                        result = run(api, adapter);
-                        break;
+                        // Kept open: the session lives as long as the host.
+                        return Some(Session { adapter });
                     }
                 }
             }
         }
         (api.close)(handle);
-        result
+        None
     }
 }
 
+fn with_adapter<T>(run: impl FnOnce(&Api, *mut c_void) -> Option<T>) -> Option<T> {
+    let api = api()?;
+    let mut slot = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    let session = slot.get_or_insert_with(|| open_session(api));
+    let adapter = session.as_ref()?.adapter;
+    run(api, adapter)
+}
 /// The video enhancements this laptop's driver offers (empty without an Intel driver).
 pub fn supported() -> Vec<Feature> {
     static CACHE: OnceLock<Vec<Feature>> = OnceLock::new();
@@ -249,11 +264,29 @@ fn call(feature: Feature, set: Option<Level>) -> Option<Level> {
 
 /// What the driver applies now; `None` when it could not be read.
 pub fn get(feature: Feature) -> Option<Level> {
-    call(feature, None)
+    if let Ok(recent) = RECENT.lock()
+        && let Some((_, _, level)) = recent.iter().find(|(f, at, _)| *f == feature && at.elapsed() < std::time::Duration::from_secs(5))
+    {
+        return Some(*level);
+    }
+    let level = call(feature, None)?;
+    remember(feature, level);
+    Some(level)
+}
+
+/// Values read in the last 5 s: each read opens its own driver session (10–40 ms), and the
+/// Display tab is rebuilt on every click.
+static RECENT: std::sync::Mutex<Vec<(Feature, std::time::Instant, Level)>> = std::sync::Mutex::new(Vec::new());
+
+fn remember(feature: Feature, level: Level) {
+    if let Ok(mut recent) = RECENT.lock() {
+        recent.retain(|(f, _, _)| *f != feature);
+        recent.push((feature, std::time::Instant::now(), level));
+    }
 }
 
 pub fn set(feature: Feature, level: Level) -> Result<(), String> {
-    call(feature, Some(level)).map(|_| ()).ok_or_else(|| {
+    call(feature, Some(level)).map(|level| remember(feature, level)).ok_or_else(|| {
         grandhonor_core::locale::t(
             "Драйвер Intel не принял настройку видео",
             "The Intel driver did not accept the video setting",

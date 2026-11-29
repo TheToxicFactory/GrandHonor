@@ -263,6 +263,24 @@ pub struct TelemetrySummary {
     pub npu_load: Option<u8>,
     #[serde(default)]
     pub ram_load: Option<u8>,
+    /// Processor cores alone (RAPL PP0), watts.
+    #[serde(default)]
+    pub cores_watts: Option<f64>,
+    /// Graphics domain of the chip (RAPL PP1), watts.
+    #[serde(default)]
+    pub gpu_watts: Option<f64>,
+    /// Memory (RAPL DRAM), watts.
+    #[serde(default)]
+    pub dram_watts: Option<f64>,
+    /// Effective processor clock (base frequency × % performance), MHz.
+    #[serde(default)]
+    pub cpu_mhz: Option<u32>,
+    /// Shared memory the integrated graphics uses now, MB.
+    #[serde(default)]
+    pub gpu_memory_mb: Option<u32>,
+    /// Battery time left as Windows estimates it, minutes (on battery only).
+    #[serde(default)]
+    pub time_left_min: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

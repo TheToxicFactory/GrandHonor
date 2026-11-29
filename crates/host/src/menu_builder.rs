@@ -253,6 +253,27 @@ pub fn build_panel_snapshot(ctx: &HostContext) -> (PanelState, HashMap<u32, Acti
         Some(t("Заряд и производительность", "Charging and performance", "充电与性能")),
         Some("battery"),
     );
+    // Hidden list the panel reads for right-click on a reading: show it in the tray or not.
+    {
+        let selected = settings::tray_metrics();
+        let mut pins = power.add_container("", "metric-pins");
+        for (index, key) in ["cpu_temp", "battery_temp", "fans"].into_iter().enumerate() {
+            let bit = 1 << index;
+            let update = ctx.on_update_tray_icon.clone();
+            pins.add_command_ex(
+                key,
+                Some(Box::new(move || {
+                    settings::toggle_tray_metric(bit);
+                    update();
+                    let (ru, en, zh) = crate::tray_metrics::LABELS[index];
+                    let shown = settings::tray_metrics() & bit != 0;
+                    let state = if shown { t("в трее", "in the tray", "已显示在托盘") } else { t("убрано из трея", "removed from the tray", "已从托盘移除") };
+                    crate::osd::show(Icon::Display, &format!("{}: {state}", t(ru, en, zh)), None);
+                })),
+                None, None, Some("pin"), true, selected & bit != 0,
+            );
+        }
+    }
     build_power_profile_section(&mut power);
     power.add_separator();
     build_battery_section(&mut power);
@@ -286,9 +307,19 @@ pub fn build_panel_snapshot(ctx: &HostContext) -> (PanelState, HashMap<u32, Acti
     }
     build_hdr_section(&mut screen);
     build_display_filter_section(&mut screen);
+    build_clarity_section(&mut screen);
     build_oled_section(&mut screen, ctx.on_update_tray_icon.clone());
-    build_video_section(&mut screen);
-    build_browser_video_section(&mut screen);
+    // Video options in one place: the Intel driver's for Windows players, and the browser's.
+    if !crate::hw::video::supported().is_empty() || crate::browser_vsr::available() {
+        let mut video = screen.add_submenu_ex(
+            t("Видео", "Video", "视频"),
+            Some(t("Улучшение видео в плеерах и браузере", "Better video in players and the browser", "增强播放器和浏览器中的视频")),
+            None,
+            Some("collection"),
+        );
+        build_video_section(&mut video);
+        build_browser_video_section(&mut video);
+    }
 
     // 3. Keyboard
     let mut kb = root.add_submenu(
@@ -435,7 +466,7 @@ pub fn build_panel_snapshot(ctx: &HostContext) -> (PanelState, HashMap<u32, Acti
         false,
     );
     cfg.add_separator();
-    build_tray_metrics_section(&mut cfg, ctx.on_update_tray_icon.clone());
+    // Tray readings are chosen on the Power tab: right-click a reading (Все датчики).
     cfg.add_separator();
     cfg.add_item(t("Язык", "Language", "语言"), None, false, false, None);
     let chosen = settings::language_preference();
@@ -716,7 +747,7 @@ fn build_night_section(menu: &mut SubMenu<'_>) {
 fn build_power_profile_section(menu: &mut SubMenu<'_>) {
     let source = power::current_source();
     let source_label = match source {
-        Some(true) => t("От сети", "Plugged in", "接通电源"),
+        Some(true) => t("От зарядки", "On the charger", "接通电源"),
         Some(false) => t("От батареи", "On battery", "使用电池"),
         None => t("Источник питания неизвестен", "Unknown power source", "电源未知"),
     };
@@ -727,7 +758,7 @@ fn build_power_profile_section(menu: &mut SubMenu<'_>) {
             "Selecting a profile links Windows, the processor and HONOR mode",
             "选择配置会联动 Windows、处理器与 HONOR 模式",
         )));
-    menu.add_item(t("Профиль питания", "Power profile", "电源配置"), None, false, false, Some(&help));
+    menu.add_item(t("Режим", "Mode", "模式"), None, false, false, Some(&help));
     let current = applied.map(|s| s.profile).or_else(|| source.and_then(power::saved_or_current));
     let mut segment = menu.add_container("", "segment");
     for profile in power::Profile::ALL {
@@ -740,12 +771,16 @@ fn build_power_profile_section(menu: &mut SubMenu<'_>) {
             None, None, Some("pill"), source.is_some(), current == Some(profile),
         );
     }
-    if let Some(status) = applied {
-        menu.add_item(
-            t("Применённые параметры", "Applied settings", "已应用的设置"),
-            None, false, false, Some(&status.detail()),
-        );
-    }
+}
+
+/// "цикл / цикла / циклов" by Russian plural rules (1 цикл, 2 цикла, 5 циклов, 11 циклов).
+fn cycles_word(count: u32) -> &'static str {
+    let ru = match (count % 10, count % 100) {
+        (1, n) if n != 11 => "цикл",
+        (2..=4, n) if !(12..=14).contains(&n) => "цикла",
+        _ => "циклов",
+    };
+    t(ru, if count == 1 { "cycle" } else { "cycles" }, "次循环")
 }
 
 fn show_power_result(status: power::Applied) {
@@ -787,7 +822,7 @@ fn build_presets_section(menu: &mut SubMenu<'_>) {
         .map(|(list, _)| list.into_iter().map(|hz| (hz, format!("{hz} {hz_label}"))).collect())
         .unwrap_or_default();
     for (on_ac, title) in [
-        (true, t("От сети", "Plugged in", "接通电源")),
+        (true, t("От зарядки", "On the charger", "接通电源")),
         (false, t("От батареи", "On battery", "使用电池")),
     ] {
         let key = crate::presets::source_key(on_ac);
@@ -855,31 +890,11 @@ fn build_presets_section(menu: &mut SubMenu<'_>) {
 
 fn build_battery_section(menu: &mut SubMenu<'_>) {
     let current = settings::battery_protection().or_else(settings::preferred_battery_protection);
+    // Two choices only (owner's decision): keep the battery at most 70 % for long hours on the
+    // charger, or charge it full. HONOR's Office (70–90 %) and Travel (95–100 %) are not offered.
     let modes = [
-        (
-            BatteryMode::Disabled,
-            t("Без лимита", "Unrestricted", "无限制"),
-            t("до 100%", "up to 100%", "上限 100%"),
-            t("Полный заряд батареи", "Full battery charge", "充满电池"),
-        ),
-        (
-            BatteryMode::Home,
-            t("Дом", "Home", "居家"),
-            "40–70%",
-            t("Долгая работа от сети", "Long hours on the charger", "长时间插电使用"),
-        ),
-        (
-            BatteryMode::Office,
-            t("Офис", "Office", "办公"),
-            "70–90%",
-            t("Баланс автономности", "Balanced battery life", "均衡续航"),
-        ),
-        (
-            BatteryMode::Travel,
-            t("Поездки", "Travel", "出行"),
-            "95–100%",
-            t("Быстрая подзарядка", "Quick top-up", "快速补电"),
-        ),
+        (BatteryMode::Home, t("До 70 %", "Up to 70%", "至 70%")),
+        (BatteryMode::Disabled, t("До 100 %", "Up to 100%", "至 100%")),
     ];
 
     // Health from the battery driver: full-charge vs design capacity and cycles.
@@ -887,7 +902,7 @@ fn build_battery_section(menu: &mut SubMenu<'_>) {
         let wh = |mwh: u32| format!("{:.1}", f64::from(mwh) / 1000.0);
         let cycles = h
             .cycles
-            .map(|c| format!(" · {c} {}", t("циклов", "cycles", "次循环")))
+            .map(|c| format!(" · {c} {}", cycles_word(c)))
             .unwrap_or_default();
         let trend = crate::hw::battery_alerts::wear_trend(h.design_mwh)
             .map(|(months, delta)| format!(" · {} {months} {}: {delta:+}%", t("за", "in", "近"), t("мес.", "mo", "个月")))
@@ -902,26 +917,26 @@ fn build_battery_section(menu: &mut SubMenu<'_>) {
         )
     });
     menu.add_item(
-        t("Защита батареи", "Battery protection", "电池保护"),
+        t("Лимит заряда", "Charge limit", "充电上限"),
         None,
         false,
         false,
         health.as_deref().map(|h| format!("{} {h}", t("Здоровье:", "Health:", "健康度："))).as_deref(),
     );
-    let mut grid = menu.add_container("", "group-grid");
-    for (mode, label, badge, tip) in modes {
+    let mut grid = menu.add_container("", "segment");
+    for (mode, label) in modes {
         grid.add_command_ex(
             label,
             Some(Box::new(move || match apply_battery_mode_and_save(mode) {
-                Ok(()) => crate::osd::show(Icon::Battery, &format!("{label} · {badge}"), None),
+                Ok(()) => crate::osd::show(Icon::Battery, &format!("{} {label}", t("Заряд", "Charge", "充电")), None),
                 Err(err) => {
                     crate::log::error_with("Could not start battery configuration", &err);
                     show_error_box(&err.to_string());
                 }
             })),
-            Some(tip),
-            Some(badge),
-            Some("tile"),
+            None,
+            None,
+            Some("pill"),
             true,
             current == Some(mode),
         );
@@ -1281,7 +1296,7 @@ fn build_hdr_section(menu: &mut SubMenu<'_>) {
     let mut bar = page.add_container("", "segment");
     for (policy, label) in [
         (Policy::Manual, t("Вручную", "Manually", "手动")),
-        (Policy::Ac, t("От сети", "On AC", "接通电源")),
+        (Policy::Ac, t("От зарядки", "On the charger", "接通电源")),
         (Policy::Programs, t("В программах", "In apps", "在应用中")),
     ] {
         bar.add_command_ex(label, Some(Box::new(move || display_hdr::set_policy(policy))), None, None, Some("pill"), true, selected == policy);
@@ -1384,7 +1399,7 @@ fn build_oled_section(menu: &mut SubMenu<'_>, update_tray: Arc<dyn Fn() + Send +
             let Some(current) = current else { continue };
             let current_label = timeout_label(current);
             let mut options = page.add_submenu_ex(
-                if on_ac { t("От сети", "On AC", "接通电源") } else { t("От батареи", "On battery", "使用电池") },
+                if on_ac { t("От зарядки", "On the charger", "接通电源") } else { t("От батареи", "On battery", "使用电池") },
                 None, Some(&current_label), Some("collection"),
             );
             let mut times = vec![60, 120, 180, 300, 600, 900];
@@ -1447,6 +1462,7 @@ fn build_oled_section(menu: &mut SubMenu<'_>, update_tray: Arc<dyn Fn() + Send +
     );
 }
 
+#[allow(dead_code)]
 fn build_tray_metrics_section(menu: &mut SubMenu<'_>, update: Arc<dyn Fn() + Send + Sync>) {
     let selected = settings::tray_metrics();
     let mut page = menu.add_submenu_ex(
@@ -1480,12 +1496,55 @@ fn timeout_label(seconds: u32) -> String {
     }
 }
 
+/// Display → Contrast of the whole picture in the display hardware.
+fn build_clarity_section(menu: &mut SubMenu<'_>) {
+    use crate::hw::display_tune;
+    let hdr = crate::hw::display_hdr::any_hdr_active();
+    menu.add_separator();
+    let contrast = settings::display_contrast();
+    menu.add_item(
+        t("Контраст", "Contrast", "对比度"), None, false, false,
+        Some(if hdr {
+            t("Приостановлен, пока включён HDR", "Paused while HDR is on", "HDR 开启时暂停")
+        } else {
+            t("Плотнее тени и ярче светлые места на всём экране. Как в меню монитора: без нагрузки на процессор и видеокарту",
+              "Deeper shadows and brighter highlights on the whole screen. Like a monitor's own menu: no load on the processor or graphics",
+              "全屏阴影更深、亮部更亮。如同显示器菜单：不占用处理器和显卡")
+        }),
+    );
+    let mut seg = menu.add_container("", "segment");
+    for (value, label) in [(0u32, t("Выкл.", "Off", "关")), (1, t("Слабый", "Light", "轻")), (2, t("Средний", "Medium", "中")), (3, t("Сильный", "Strong", "强"))] {
+        seg.add_command_ex(
+            label,
+            Some(Box::new(move || {
+                if display_tune::set_contrast(value) {
+                    settings::set_display_contrast(value);
+                    crate::osd::show(Icon::Display, &format!("{}: {label}", t("Контраст", "Contrast", "对比度")), None);
+                } else {
+                    show_error_box(t("Windows не принял кривую контраста.", "Windows did not accept the contrast curve.", "Windows 未接受对比度曲线。"));
+                }
+            })),
+            None, None, Some("pill"), !hdr, contrast == value,
+        );
+    }
+    let full = display_tune::wallpaper_full_quality();
+    menu.add_command_ex(
+        t("Обои без сжатия", "Wallpaper without compression", "壁纸不压缩"),
+        Some(Box::new(move || {
+            if !display_tune::set_wallpaper_full_quality(!full) {
+                show_error_box(t("Не удалось обновить обои.", "Could not update the wallpaper.", "无法更新壁纸。"));
+            }
+        })),
+        Some(t("Без полос и квадратов на тёмных обоях. Windows больше не пережимает их", "No bands or blocks on dark wallpapers: Windows no longer recompresses them", "深色壁纸不再出现色带和色块：Windows 不再重新压缩壁纸")),
+        None, Some("switch"), true, full,
+    );
+}
 fn build_display_filter_section(menu: &mut SubMenu<'_>) {
     use settings::{ColorProfile, DisplayFilter};
     menu.add_separator();
     if crate::hw::display_hdr::any_hdr_active() {
         menu.add_item(
-            t("Защита зрения", "Eye comfort", "护眼"),
+            t("Комфорт для глаз", "Eye comfort", "护眼"),
             None, false, false,
             Some(t("Цветовые фильтры приостановлены, пока включён HDR", "Colour filters are paused while HDR is on", "HDR 开启时暂停色彩滤镜")),
         );
@@ -1554,7 +1613,7 @@ fn build_display_filter_section(menu: &mut SubMenu<'_>) {
             "略微降低饱和度，柔和白平衡",
         ),
     };
-    menu.add_item(t("Защита зрения", "Eye comfort", "护眼"), None, false, false, Some(help));
+    menu.add_item(t("Комфорт для глаз", "Eye comfort", "护眼"), None, false, false, Some(help));
     let mut seg = menu.add_container("", "segment");
     for (choice, label) in [
         (DisplayFilter::Off, t("Выкл.", "Off", "关闭")),
@@ -1954,7 +2013,7 @@ fn build_touchpad_section(menu: &mut SubMenu<'_>, hwnd: isize) {
 
     menu.add_separator();
     menu.add_item(
-        t("Жесты по краям", "Edge gestures", "触控板边缘手势"),
+        t("Яркость и громкость по краям", "Brightness and volume at the edges", "边缘调节亮度和音量"),
         None,
         false,
         false,
@@ -2033,7 +2092,7 @@ fn build_touchpad_section(menu: &mut SubMenu<'_>, hwnd: isize) {
     ];
     if edges.iter().any(|(gesture, _)| gesture.is_supported()) {
         let mut page = menu.add_submenu_ex(
-            t("Смахивания от краёв", "Swipes from edges", "边缘向内滑动"),
+            t("Действия по смахиванию", "Swipe actions", "滑动操作"),
             Some(t("Начните у края и проведите к центру", "Start at an edge and swipe in", "从边缘向中心滑动")),
             None, Some("collection"),
         );
@@ -2251,7 +2310,9 @@ fn build_browser_video_section(menu: &mut SubMenu<'_>) {
             None, None, Some("card"), installed, false,
         );
     }
-}fn build_video_section(menu: &mut SubMenu<'_>) {
+}
+
+fn build_video_section(menu: &mut SubMenu<'_>) {
     use crate::hw::video::{self, Feature, Level};
     let features = video::supported();
     if features.is_empty() {

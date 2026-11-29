@@ -14,20 +14,15 @@ Changes made with keys and from the tray show a short notice above the taskbar. 
 
 <img src="images/power.png" width="380" align="right" alt="Power tab">
 
-**Sensors** refresh twice a second while this tab is open. The load row shows CPU, GPU, NPU and RAM usage in percent about once a second. For GPU and NPU, the value is the busiest engine that Windows reports. A dash means there is no fresh reading. The battery tile shows **Charging power** and USB-C charger power on AC, and the whole laptop's **Draw** and charge percentage on battery.
+**Sensors** refresh twice a second while this tab is open; changing digits roll over smoothly and watts ease in over a couple of seconds. On top: CPU temperature (with the whole chip's power under it), battery temperature (with the time left under it) and charging power or draw, then CPU, GPU, NPU and RAM usage. **All sensors** opens the rest. On battery, **Draw** is the whole laptop's power. Second row: fans (the faster of the two), **Time left** on battery as Windows estimates it, and the charge limit. Third: power of the **cores**, **graphics** and **memory** as the processor reports it; the NPU has no counter of its own and is part of the chip figure. Fourth: the current **CPU clock** and **graphics memory** (how much RAM the integrated graphics uses now). Fifth: CPU, GPU, NPU and RAM usage. The battery reports its power in steps every 15–60 s, so that figure changes less often than the others. **Right-click** the CPU or battery temperature or the fans to show it as a tray icon or remove it; pinned readings carry a pin. A dash means there is no fresh reading.
 
-**Power profile** links the Windows mode, processor settings and HONOR firmware. Select **Quiet**, **Balanced** or **Fast**. GrandHonor remembers a profile for each power source. The panel, tray menu and `Fn+P` all use the same profiles. After an update, your old settings continue to apply until you first choose a profile.
+**Mode** links the Windows mode, processor settings and HONOR firmware. Select **Saver**, **Balanced**, **Performance** or **Maximum**. Saver caps the clock of every core and parks the spare ones, turns turbo off, turns on Windows energy saver and power saving for Wi-Fi, buses and graphics, and also sets the screen to 60 Hz, caps brightness at 50 %, turns the screen off after 2 minutes and switches HDR and the keyboard light off; choosing another profile puts all of it back. Balanced caps the clock on battery only. Each mode has a temperature cap (50, 60, 70 and 80 °C): above it GrandHonor lowers the processor clock step by step. On battery the laptop hibernates after 2 h asleep in Saver, 3 h in Balanced and 4 h in Performance, so a weekend with the lid closed does not drain it. Maximum also drops device power saving. GrandHonor remembers a profile for each power source. The panel, tray menu and `Fn+P` all use the same profiles. After an update, your old settings continue to apply until you first choose a profile.
 
-**Fast** requests HONOR Performance when Windows accepts Performance mode, the charger is connected, the battery has at least 20 % and HUNTER is off. **Applied settings** shows what changed and why a part of the profile could be unavailable.
+**Performance** and **Maximum** request HONOR Performance when Windows accepts Performance mode, the charger is connected, the battery has at least 20 % and HUNTER is off. **Applied settings** shows what changed and why a part of the profile could be unavailable.
 
 **Battery protection** keeps the battery healthy on a laptop that is often plugged in:
 
-| Mode | Charges to | For |
-|---|---|---|
-| Unrestricted | 100 % | full capacity every time |
-| Home | 40–70 % | long hours on the charger |
-| Office | 70–90 % | everyday use |
-| Travel | 95–100 % | trips |
+**Charge limit**: **Up to 70%** spares the battery when the laptop spends long hours on the charger (the charge stays between 40 and 70 %); **Up to 100%** charges it full.
 
 The title shows **battery health** (capacity against the original), charge cycles and how it changed over the months.
 
@@ -37,7 +32,7 @@ The title shows **battery health** (capacity against the original), charge cycle
 
 **Power presets** set keyboard light, screen brightness and refresh rate when you plug in or unplug. **Apply now** saves the chosen profile for that source. The other settings apply when that source is active.
 
-**Quiet nights** request Quiet during the scheduled hours (23:00–07:00 by default). **App profiles** request Fast and the highest refresh rate while a selected program runs. At night, Quiet takes precedence over the app's power profile. If you choose a profile during a scenario, it takes precedence until that scenario ends or the power source changes. GrandHonor restores the earlier refresh rate if you kept the rate selected by the program. To remove a program, click it twice.
+**Quiet nights** request Saver during the scheduled hours (23:00–07:00 by default). **App profiles** request Performance and the highest refresh rate while a selected program runs. At night, Quiet takes precedence over the app's power profile. If you choose a profile during a scenario, it takes precedence until that scenario ends or the power source changes. GrandHonor restores the earlier refresh rate if you kept the rate selected by the program. To remove a program, click it twice.
 
 <br clear="right">
 
@@ -55,6 +50,7 @@ The title shows **battery health** (capacity against the original), charge cycle
   - **E-book** — a warm monochrome for reading that follows the time of day.
   - **Soft** — slightly calmer saturation and white balance.
 - **Eye breaks** — every 20–60 minutes a reminder to look into the distance for 20 seconds. Five minutes away from the laptop count as a break; a full-screen game, video or presentation postpones the reminder.
+- **Contrast** — a curve (Off, Light, Medium, Strong) that deepens shadows and brightens highlights on the whole screen. It works in the display hardware, like a monitor's own setting, with no load on the processor or graphics, and pauses while HDR is on. If everything looks too small, **Windows scale** opens the setting that makes it larger (200–225 % suits this screen). **Wallpaper without compression** stops Windows recompressing the wallpaper, so dark gradients lose their bands and blocks.
 - **Video** (Intel graphics only) — the driver's own enhancements for video in Windows players such as Media Player (browsers, YouTube included, are not affected): **Sharpness**, **Noise reduction** (Auto picks the level itself), **Contrast** and **Skin tone**. The driver keeps these settings itself; they also work when GrandHonor is closed.
 
 The sRGB and P3 adjustments use values measured for the built-in panel and pause when an external display is active. Colour filters pause while HDR is enabled.
@@ -83,8 +79,8 @@ In **Screen care**, drag the brightness slider to adjust the built-in screen. Op
 <img src="images/touchpad.png" width="380" align="right" alt="Touchpad tab">
 
 - **Haptic feedback** — how strong the touchpad's click feels.
-- **Edge gestures** — slide along the left edge for screen brightness, along the right edge for volume.
-- **Gesture actions** — open **Corner presses** or **Swipes from edges** to assign a corner click or an inward swipe with one or two fingers. Available gestures depend on the touchpad. Each can open GrandHonor, minimize the active window or take a screenshot. New assignments start off. Windows can also handle the click in a bottom corner or the scrolling from an edge swipe.
+- **Brightness and volume at the edges** — slide along the left edge for screen brightness, along the right edge for volume.
+- **Gesture actions** — open **Corner presses** or **Swipe actions** to assign a corner click or an inward swipe with one or two fingers. Available gestures depend on the touchpad. Each can open GrandHonor, minimize the active window or take a screenshot. New assignments start off. Windows can also handle the click in a bottom corner or the scrolling from an edge swipe.
 - **Media scrubbing** — in **Windows Settings → Bluetooth & devices → Touchpad → Advanced gestures**, choose **Nothing** for four-finger swipes left and right. This replaces any shortcuts you assigned for earlier versions. Leave the up and down assignments as they are to keep vertical volume control. In a compatible player, place four fingers on the pad and drag left or right. When on-screen notices are enabled, the timeline previews the selected position as you drag. Lift your fingers to seek to that point.
 
 <br clear="right">
@@ -104,7 +100,7 @@ In **Screen care**, drag the brightness slider to adjust the built-in screen. Op
   - Devices with an error are listed with the reason. Open one to **restart** it or **roll back its driver** to the previous version (click twice to confirm).
   - The NVMe health report shows wear, temperature, data written and hours when the drive provides them.
   - **Restart Bluetooth** or **Restart Wi-Fi** when a device will not connect (click twice: the connection drops for a few seconds).
-  - **Scan for hardware changes**, as in Device Manager.
+  - **Sleep** — what keeps the laptop awake or the screen on right now: programs, drivers and services, as `powercfg /requests` lists them., as in Device Manager.
   - **System report** copies the model, BIOS, Windows version, battery, SSD, devices and GrandHonor's log — attach it when you report a problem. **GrandHonor log** opens that log file.
 
 <br clear="right">
@@ -115,7 +111,7 @@ In **Screen care**, drag the brightness slider to adjust the built-in screen. Op
 
 <img src="images/system.png" width="380" align="right" alt="System tab">
 
-- **Tray readings** — choose temperature and fan icons, then pin them through Windows. A dash means there is no fresh reading. The fan icon shows the faster fan in thousands of rpm. Monitoring pauses when the display turns off.
+- **Tray readings** are chosen on the Power tab: open **All sensors** and right-click the CPU or battery temperature or the fans.
 
 - **Windows notifications**, **On-screen notices**, **Start with Windows**.
 - **Language** — Auto, Русский, English, 中文.
@@ -132,7 +128,7 @@ In **Screen care**, drag the brightness slider to adjust the built-in screen. Op
 
 | Key | What happens |
 |---|---|
-| `Fn+P` | Quiet → Balanced → Fast |
+| `Fn+P` | Saver → Balanced → Performance → Maximum |
 | `F7` | All microphones on / off, with the key's LED |
 | `F8` | Camera on / off (an app that tries to use a switched-off camera or microphone gets a notice) |
 | `F12` | Screen snip |

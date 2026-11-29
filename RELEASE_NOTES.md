@@ -1,14 +1,11 @@
-# GrandHonor 2.6.0
+# GrandHonor 2.7.0
 
-- **Device check:** Drivers → Device check tests the hardware and Windows settings, lists devices with errors and their reason, restarts a device or rolls back its driver, shows NVMe health, and restarts Bluetooth or Wi-Fi.
-- **HDR and screen care:** switch HDR on the built-in display, pick a Windows HDR calibration, or turn HDR on with the charger or while a chosen program runs. Screen care sets brightness and the screen-off timeouts and can make the tray icon or a desktop shortcut monochrome.
-- **Video in Windows players:** sharpness, noise reduction, contrast and skin tone of the Intel driver, on the Display tab.
-- **Tray readings:** temperature and fan speed as tray icons, read only while they are shown and the screen is on.
-- **Touchpad:** corner presses and swipes from the edges can open GrandHonor, minimize the window or take a screenshot; drag four fingers left or right to seek in a compatible player.
-- **Power tab:** CPU, GPU, NPU and memory usage next to the sensors.
-- **Readings stay current:** battery temperature and charging power no longer blink to a dash; a reading GrandHonor could not take shows a dash instead of the saved setting.
-- **After sleep:** the laptop no longer re-applies its settings each time the screen turns on, only after real sleep or a long time with the screen off; a wake with nobody at the laptop changes nothing.
-- **Updates and rollback:** a rollback restores every file of the previous version; downloads from HONOR and GitHub check every redirect.
-- **Setup:** unticking Start with Windows on an update removes the startup task; files still in use are removed at the next restart; uninstalling leaves nothing behind.
-- **Panel:** actions that cannot run right now are shown dimmed in their place; rows that open a page no longer carry a download arrow; **GrandHonor log** is the new name of the log file button.
-- **Release files:** a list of the open-source components ships with GrandHonor, and each release has a SHA256SUMS file. The FAQ explains what to do when Smart App Control blocks the setup.
+- **Four modes: Saver, Balanced, Performance, Maximum.** Each mode sets the processor, turbo, power saving for Wi-Fi, buses and graphics, Windows energy saver, the cooling policy and when the laptop hibernates on battery. Fn+P steps through them. Measured under full load on a MagicBook 14 Pro with Core Ultra 7 358H: Saver about 9–11 W, Balanced about 13 W with its temperature cap, Performance and Maximum about 40 W (the HONOR firmware's ceiling).
+- **Temperature cap per mode** (50, 60, 70 and 80 °C): above it GrandHonor slows the processor step by step and lets it speed up again once it has cooled.
+- **Saver also** sets the screen to 60 Hz, keeps brightness at most 50 %, turns the screen off after 2 minutes, switches HDR and the keyboard light off, turns Bluetooth off when nothing is connected and puts Wi-Fi into power saving. Leaving Saver puts all of it back.
+- **Sensors:** CPU clock, graphics memory, and power of the cores, graphics and memory; battery time left; changing digits roll over and watts ease in instead of jumping. **All sensors** shows the full list. Right-click a temperature or the fans to show it as a tray icon.
+- **Contrast** for the whole picture, done by the display itself, and **Wallpaper without compression**, which removes bands and blocks on dark wallpapers.
+- **Charge limit** is one choice: up to 70 % or up to 100 %.
+- **Sleep:** the sleep notice names what woke the laptop when Windows records it; on battery the laptop hibernates after a long sleep so a weekend with the lid closed does not drain it. Device check shows what keeps the laptop awake.
+- **The panel** opens at once when it was closed less than a minute ago, shows long explanations on an (i) mark instead of under every row, uses clearer text sizes and contrast, and keeps video options on their own page.
+- **Fixes:** contrast no longer resets after a refresh-rate change; readings no longer show dashes after switching tabs; GrandHonor no longer collects system handles over days of use; driver download errors are translated.

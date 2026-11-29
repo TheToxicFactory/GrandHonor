@@ -34,8 +34,8 @@ HONOR PC Manager shows ads, feels heavy and often misbehaves — yet without it 
 
 | | |
 |---|---|
-| ⚡ **Power** | Live CPU, GPU, NPU and RAM usage where available · CPU and battery temperature, fans, watts and charge limit · **Quiet, Balanced and Fast** profiles for AC and battery coordinate Windows, the processor and HONOR mode (`Fn+P`) · charger presets · **Quiet nights** · **App profiles** |
-| 🔋 **Battery** | Charge limits (Home 40–70 %, Office 70–90 %, Travel) · **Smart charging** · **Charge to 100 % once** · battery health and its change over time · notices at the limit, at 20 %, when hot and after sleep |
+| ⚡ **Power** | Live CPU, GPU, NPU and RAM usage where available · CPU and battery temperature, fans, watts and charge limit · **Saver, Balanced, Performance and Maximum** profiles for AC and battery coordinate Windows, the processor and HONOR mode (`Fn+P`) · charger presets · **Quiet nights** · **App profiles** |
+| 🔋 **Battery** | Charge limit: up to 70 % or 100 % · **Smart charging** · **Charge to 100 % once** · battery health and its change over time · notices at the limit, at 20 %, when hot and after sleep |
 | 🖥 **Display** | Built-in display refresh rate · **HDR** with AC and app rules and calibration profiles · **Vivid, sRGB, P3** colour profiles · **Eye comfort** and eye-break reminders · **Screen care** and monochrome icons |
 | ⌨️ **Keyboard** | Backlight level, auto-off and schedule · your own action for the **Copilot** and **YOYO** keys |
 | 🖱 **Touchpad** | Haptic strength · edge swipes for brightness and volume · corner actions and one- or two-finger edge swipes on supported touchpads · four-finger media scrubbing in compatible players |
@@ -92,7 +92,7 @@ HONOR PC Manager shows ads, feels heavy and often misbehaves — yet without it 
 
 | Key | Action |
 |---|---|
-| `Fn+P` | Quiet → Balanced → Fast |
+| `Fn+P` | Saver → Balanced → Performance → Maximum |
 | `F7` | Microphone on / off (all microphones, with the key's LED) |
 | `F8` | Camera on / off |
 | `F12` | Screen snip |
