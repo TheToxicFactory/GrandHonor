@@ -36,17 +36,12 @@ jobs:
           if ($install.ExitCode -ne 0) { throw "Inno Setup returned $($install.ExitCode)." }
       - name: Build installer
         run: ./installer/build.ps1
-      - name: Checksums
-        run: |
-          $lines = foreach ($file in 'GrandHonor-Setup-x64.exe', 'GrandHonor-win-x64.zip') { '{0}  {1}' -f (Get-FileHash -LiteralPath "dist/$file" -Algorithm SHA256).Hash.ToLowerInvariant(), $file }
-          [IO.File]::WriteAllLines("$PWD/dist/SHA256SUMS.txt", $lines)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: GrandHonor-win-x64
           path: |
             dist/GrandHonor-Setup-x64.exe
             dist/GrandHonor-win-x64.zip
-            dist/SHA256SUMS.txt
           if-no-files-found: error
   release:
     needs: windows
@@ -82,7 +77,7 @@ jobs:
             while ($end -lt $lines.Count -and $lines[$end] -notmatch '^#{1,2} ') { $end++ }
             $notes = Join-Path $env:RUNNER_TEMP 'release-notes.md'
             [IO.File]::WriteAllText($notes, (($lines[1..($end - 1)] -join "`n").Trim() + "`n"), [Text.UTF8Encoding]::new($false))
-            gh release create $tag dist\GrandHonor-Setup-x64.exe dist\GrandHonor-win-x64.zip dist\SHA256SUMS.txt `
+            gh release create $tag dist\GrandHonor-Setup-x64.exe dist\GrandHonor-win-x64.zip `
               --title "GrandHonor $tag" `
               --notes-file $notes
           }
