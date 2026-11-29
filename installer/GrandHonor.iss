@@ -17,6 +17,9 @@ DisableProgramGroupPage=yes
 DisableWelcomePage=no
 DisableReadyPage=no
 UsePreviousAppDir=no
+; The wizard asks for its language first (preselected from Windows); GrandHonor then uses it too.
+ShowLanguageDialog=yes
+LanguageDetectionMethod=uilanguage
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -37,8 +40,9 @@ OutputDir=..\dist
 OutputBaseFilename=GrandHonor-Setup-x64
 SetupIconFile=..\Assets\GrandHonor.ico
 WizardStyle=modern dynamic windows11 includetitlebar hidebevels
-WizardBackColor=#F5F5F7
-WizardBackColorDynamicDark=#121214
+; Windows 11 window backgrounds (the Mica base tones of the light and dark themes).
+WizardBackColor=#F3F3F3
+WizardBackColorDynamicDark=#202020
 WizardSizePercent=108,104
 #ifdef BrandDir
 WizardImageFile={#BrandDir}\hero-light.png
@@ -50,28 +54,32 @@ WizardSmallImageFileDynamicDark={#BrandDir}\mark-dark.png
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
+Name: "chinese"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 
 [Messages]
 english.WelcomeLabel1=GrandHonor {#AppVersion}
 russian.WelcomeLabel1=GrandHonor {#AppVersion}
+chinese.WelcomeLabel1=GrandHonor {#AppVersion}
 english.WelcomeLabel2=A light, ad-free replacement for HONOR PC Manager: sensors, power modes, charge limits, keyboard light, touchpad gestures and Fn keys, from the Windows tray.%n%nGrandHonor will be installed in Program Files. Setup works offline.
 russian.WelcomeLabel2=Лёгкая замена HONOR PC Manager без рекламы: датчики, режимы питания, лимиты заряда, подсветка, жесты тачпада и клавиши Fn — из трея Windows.%n%nGrandHonor будет установлен в Program Files. Подключение к интернету не требуется.
+chinese.WelcomeLabel2=轻量、无广告的荣耀电脑管家替代品：传感器、电源模式、充电上限、键盘背光、触控板手势和 Fn 键，都在 Windows 托盘中。%n%nGrandHonor 将安装到 Program Files，无需联网。
 english.ConfirmUninstall=Remove GrandHonor from this PC? Your settings will be kept unless you choose to clear them.
 russian.ConfirmUninstall=Удалить GrandHonor с этого компьютера? Настройки сохранятся, если вы не выберете их очистку.
+chinese.ConfirmUninstall=从此电脑中删除 GrandHonor？除非选择清除，否则设置会保留。
 
 [CustomMessages]
 english.StartupTask=Start GrandHonor with Windows (recommended: Fn keys, touchpad gestures and charge limits work only while it runs)
+chinese.StartupTask=随 Windows 启动 GrandHonor（推荐：Fn 键、触控板手势和充电上限仅在其运行时有效）
 russian.StartupTask=Запускать GrandHonor вместе с Windows (рекомендуется: клавиши Fn, жесты тачпада и лимиты заряда работают, только пока он запущен)
 english.ShortcutComment=Fn keys, sensors, power and battery for HONOR MagicBook
+chinese.ShortcutComment=荣耀 MagicBook 的 Fn 键、传感器、电源与电池
 russian.ShortcutComment=Клавиши Fn, датчики, питание и батарея для HONOR MagicBook
 english.StartupStatus=Registering GrandHonor to start with Windows...
 russian.StartupStatus=Включение автозапуска GrandHonor...
-
-[Files]
-; Inter (SIL OFL 1.1) for the wizard text: unpacked to {tmp} and loaded privately, never installed.
-Source: "..\Assets\fonts\Inter-Regular.ttf"; Flags: dontcopy
-Source: "..\Assets\fonts\Inter-SemiBold.ttf"; Flags: dontcopy
-Source: "..\Assets\fonts\InterDisplay-SemiBold.ttf"; Flags: dontcopy
+chinese.StartupStatus=正在设置 GrandHonor 随 Windows 启动...
+english.LanguageStatus=Setting GrandHonor's language...
+russian.LanguageStatus=Установка языка GrandHonor...
+chinese.LanguageStatus=正在设置 GrandHonor 的语言...
 
 [Tasks]
 Name: "startup"; Description: "{cm:StartupTask}"
@@ -102,6 +110,8 @@ Type: files; Name: "{autodesktop}\GrandHonor*.lnk"
 Type: files; Name: "{app}\GrandHonor.VideoHost.json"
 
 [Run]
+; The language chosen for setup becomes GrandHonor's own (not on a silent update from the panel).
+Filename: "{app}\GrandHonor.exe"; Parameters: "--set-language {code:AppLanguage}"; WorkingDir: "{app}"; StatusMsg: "{cm:LanguageStatus}"; Check: not WizardSilent; Flags: runhidden waituntilterminated
 Filename: "{app}\GrandHonor.exe"; Parameters: "--install-privileged-tasks"; WorkingDir: "{app}"; Tasks: startup; StatusMsg: "{cm:StartupStatus}"; Flags: runhidden waituntilterminated
 Filename: "{app}\GrandHonor.exe"; Description: "{cm:LaunchProgram,GrandHonor}"; Flags: runascurrentuser nowait postinstall skipifsilent
 
@@ -140,73 +150,62 @@ function CloseProcessHandle(Process: THandle): BOOL;
 function GetWindowsAccent(var Color: LongWord; var OpaqueBlend: LongBool): Integer;
   external 'DwmGetColorizationColor@dwmapi.dll stdcall';
 
-function AddFontResourceEx(FileName: String; Flags: LongWord; Reserved: LongInt): Integer;
-  external 'AddFontResourceExW@gdi32.dll stdcall';
-
 const
-  FR_PRIVATE = $10;
+  TEXT_FACE = 'Segoe UI Variable Text';
+  TITLE_FACE = 'Segoe UI Variable Display Semibold';
 
-var
-  InterLoaded: Boolean;
-
-{ Loads Inter for this process only (FR_PRIVATE): Windows forgets it when setup exits. }
-procedure LoadInter;
-var
-  Name: String;
-  I: Integer;
-begin
-  InterLoaded := True;
-  for I := 0 to 2 do begin
-    case I of
-      0: Name := 'Inter-Regular.ttf';
-      1: Name := 'Inter-SemiBold.ttf';
-    else
-      Name := 'InterDisplay-SemiBold.ttf';
-    end;
-    try
-      ExtractTemporaryFile(Name);
-      if AddFontResourceEx(ExpandConstant('{tmp}\') + Name, FR_PRIVATE, 0) = 0 then InterLoaded := False;
-    except
-      InterLoaded := False;
-    end;
-  end;
-end;
-
-{ Text in Inter, titles in Inter Display SemiBold. Without Inter the Windows 11 faces stay. }
+{ Windows 11 type: Segoe UI Variable Text for text, its Display Semibold cut for titles. }
 procedure ApplyType(Body: TFont; Title: TFont; Page: TFont);
 begin
-  if not InterLoaded then Exit;
-  Body.Name := 'Inter';
+  Body.Name := TEXT_FACE;
   if Title <> nil then begin
-    Title.Name := 'Inter Display SemiBold';
+    Title.Name := TITLE_FACE;
     Title.Style := Title.Style - [fsBold];
   end;
   if Page <> nil then begin
-    Page.Name := 'Inter SemiBold';
+    Page.Name := TITLE_FACE;
     Page.Style := Page.Style - [fsBold];
   end;
 end;
 
-function AccentChannel(Channel: LongWord; Dark: Boolean): LongWord;
-begin
-  Result := Channel * 3 div 5;
-  if Dark then Result := Result + 102;
-end;
-
-function WindowsAccent(DefaultColor: TColor): TColor;
+function DarkApps: Boolean;
 var
-  Color, Light: LongWord;
-  Ignored: LongBool;
+  Light: LongWord;
 begin
-  Result := DefaultColor;
-  if RegQueryDWordValue(HKCU, 'Software\Microsoft\Windows\DWM', 'AccentColor', Color) then
-    Color := ((Color and 255) shl 16) or (Color and $FF00) or ((Color shr 16) and 255)
-  else if GetWindowsAccent(Color, Ignored) < 0 then Exit;
   Light := 1;
   RegQueryDWordValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize', 'AppsUseLightTheme', Light);
-  Result := AccentChannel((Color shr 16) and 255, Light = 0)
-    or (AccentChannel((Color shr 8) and 255, Light = 0) shl 8)
-    or (AccentChannel(Color and 255, Light = 0) shl 16);
+  Result := Light = 0;
+end;
+
+{ The accent chosen in Windows, in the shade Windows 11 uses for its own controls:
+  AccentPalette holds eight RGBA colours from Light3 to Dark3; Light2 on dark, Dark1 on light. }
+function WindowsAccent(DefaultColor: TColor): TColor;
+var
+  Palette: AnsiString;
+  Color: LongWord;
+  Ignored: LongBool;
+  At: Integer;
+begin
+  Result := DefaultColor;
+  if RegQueryBinaryValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Explorer\Accent', 'AccentPalette', Palette)
+    and (Length(Palette) >= 32) then begin
+    if DarkApps then At := 5 else At := 17;
+    Result := Ord(Palette[At]) or (Ord(Palette[At + 1]) shl 8) or (Ord(Palette[At + 2]) shl 16);
+    Exit;
+  end;
+  if RegQueryDWordValue(HKCU, 'Software\Microsoft\Windows\DWM', 'AccentColor', Color) then
+    Color := ((Color and 255) shl 16) or (Color and $FF00) or ((Color shr 16) and 255)
+  else if GetWindowsAccent(Color, Ignored) < 0 then Exit
+  else Color := Color and $FFFFFF;
+  { Colour is 0xRRGGBB here; TColor is 0xBBGGRR. }
+  Result := ((Color shr 16) and 255) or (Color and $FF00) or ((Color and 255) shl 16);
+end;
+
+function AppLanguage(Param: String): String;
+begin
+  if ActiveLanguage = 'russian' then Result := 'ru'
+  else if ActiveLanguage = 'chinese' then Result := 'zh'
+  else Result := 'en';
 end;
 
 function Local(const Ru, En: String): String;
@@ -325,15 +324,13 @@ end;
 
 procedure InitializeWizard;
 begin
-  LoadInter;
   ApplyType(WizardForm.Font, WizardForm.WelcomeLabel1.Font, WizardForm.PageNameLabel.Font);
-  if InterLoaded then begin
-    WizardForm.WelcomeLabel2.Font.Name := 'Inter';
-    WizardForm.PageDescriptionLabel.Font.Name := 'Inter';
-    WizardForm.FinishedHeadingLabel.Font.Name := 'Inter Display SemiBold';
-    WizardForm.FinishedHeadingLabel.Font.Style := WizardForm.FinishedHeadingLabel.Font.Style - [fsBold];
-    WizardForm.FinishedLabel.Font.Name := 'Inter';
-  end;
+  WizardForm.WelcomeLabel2.Font.Name := TEXT_FACE;
+  WizardForm.PageDescriptionLabel.Font.Name := TEXT_FACE;
+  WizardForm.FinishedHeadingLabel.Font.Name := TITLE_FACE;
+  WizardForm.FinishedHeadingLabel.Font.Style := WizardForm.FinishedHeadingLabel.Font.Style - [fsBold];
+  WizardForm.FinishedLabel.Font.Name := TEXT_FACE;
+  WizardForm.FinishedHeadingLabel.Font.Color := WindowsAccent(WizardForm.FinishedHeadingLabel.Font.Color);
   WizardForm.Caption := Local('Установка GrandHonor', 'GrandHonor Setup');
   WizardForm.PageNameLabel.Font.Color := WindowsAccent(WizardForm.PageNameLabel.Font.Color);
   WizardForm.WelcomeLabel1.Font.Color := WindowsAccent(WizardForm.WelcomeLabel1.Font.Color);
@@ -567,8 +564,7 @@ begin
     TitleLbl.Left := ScaleX(84);
     TitleLbl.Top := ScaleY(20);
     TitleLbl.Width := Form.ClientWidth - ScaleX(104);
-    { The uninstaller has no access to setup's Inter copy: Windows 11's own display face. }
-    TitleLbl.Font.Name := 'Segoe UI Variable Display Semibold';
+    TitleLbl.Font.Name := TITLE_FACE;
     TitleLbl.Font.Size := 14;
     TitleLbl.Font.Style := [];
     TitleLbl.Font.Color := WindowsAccent(TitleLbl.Font.Color);
@@ -581,7 +577,7 @@ begin
     BodyLbl.Width := Form.ClientWidth - ScaleX(104);
     BodyLbl.Height := ScaleY(36);
     BodyLbl.WordWrap := True;
-    BodyLbl.Font.Name := 'Segoe UI Variable Text';
+    BodyLbl.Font.Name := TEXT_FACE;
     BodyLbl.Caption := Local(
       'Файлы приложения удалены. Вы можете также очистить данные GrandHonor для текущего пользователя.',
       'Application files were removed. You can also clear GrandHonor data for the current user.');
@@ -593,6 +589,7 @@ begin
     WipeBox.Width := Form.ClientWidth - ScaleX(44);
     WipeBox.Height := ScaleY(22);
     WipeBox.Checked := False;
+    WipeBox.Font.Name := TEXT_FACE;
     WipeBox.Caption := Local(
       'Также удалить сохранённые настройки и журнал работы',
       'Also remove saved user preferences and logs');
@@ -600,6 +597,7 @@ begin
     DoneBtn := TNewButton.Create(Form);
     DoneBtn.Parent := Form;
     DoneBtn.Caption := Local('Готово', 'Finish');
+    DoneBtn.Font.Name := TEXT_FACE;
     DoneBtn.Width := Form.CalculateButtonWidth([DoneBtn.Caption]) + ScaleX(24);
     DoneBtn.Height := ScaleY(30);
     DoneBtn.Left := Form.ClientWidth - DoneBtn.Width - ScaleX(22);
@@ -643,8 +641,8 @@ begin
   UninstallLogo.Assign(UninstallProgressForm.WizardSmallBitmapImage.Bitmap);
   UninstallProgressForm.Caption := Local('Деинсталлятор GrandHonor {#AppVersion}', 'GrandHonor Uninstaller {#AppVersion}');
   UninstallProgressForm.PageNameLabel.Font.Color := WindowsAccent(UninstallProgressForm.PageNameLabel.Font.Color);
-  UninstallProgressForm.PageNameLabel.Font.Name := 'Segoe UI Variable Display Semibold';
-  UninstallProgressForm.PageNameLabel.Font.Style := [];
+  ApplyType(UninstallProgressForm.Font, nil, UninstallProgressForm.PageNameLabel.Font);
+  UninstallProgressForm.PageDescriptionLabel.Font.Name := TEXT_FACE;
   UninstallProgressForm.PageNameLabel.Caption := Local('Удаление GrandHonor', 'Uninstalling GrandHonor');
   UninstallProgressForm.PageDescriptionLabel.Caption :=
     Local('Очистка файлов в Program Files\GrandHonor и задачи автозапуска...',

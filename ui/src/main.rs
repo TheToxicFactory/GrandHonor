@@ -26,15 +26,14 @@ fn window_hwnd(window: &Window) -> Option<isize> {
     }
 }
 use serde::de::DeserializeOwned;
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::mem::size_of;
 use std::sync::Arc;
 use std::time::Duration;
 
-const FLYOUT_WIDTH: f32 = 464.0;
-const FLYOUT_HEIGHT: f32 = 624.0;
+const FLYOUT_WIDTH: f32 = 760.0;
+const FLYOUT_HEIGHT: f32 = 640.0;
 const EDGE_MARGIN: f32 = 12.0;
 
 /// Holds a reading steady: a new value is shown only when it differs by at least `step` or
@@ -561,21 +560,47 @@ fn exchange<T: DeserializeOwned>(command: u32) -> io::Result<T> {
 
 // ---- Design system ---------------------------------------------------------------------------
 //
-// Graphite: opaque OLED black (light grey in the light theme) with tone-separated surfaces.
-// Type is Inter (text) and Inter Display with tabular figures (readings), embedded in the panel.
+// Windows 11 (Fluent): the window shows the system acrylic material, the content sits on a
+// translucent layer, settings are cards. Type is Segoe UI Variable; the accent is the one
+// chosen in Windows, in the shades Windows itself uses for controls.
 
-const TEXT_FONT: &str = "Inter";
-const DISPLAY_FONT: &str = "Inter Display";
+const TEXT_FONT: &str = "Segoe UI Variable Text";
+const DISPLAY_FONT: &str = "Segoe UI Variable Display";
+
+/// How the window background is made.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Backdrop {
+    /// Windows draws its acrylic material behind the window (Windows 11 22H2 and later).
+    System,
+    /// Older Windows: a plain blur behind the window, tinted by the panel.
+    Blur,
+    /// Transparency effects are off in Windows (or composition is unavailable): solid colours.
+    Opaque,
+}
+
+/// The backdrop the window got (set once, when the window is created).
+static BACKDROP: std::sync::Mutex<Backdrop> = std::sync::Mutex::new(Backdrop::Opaque);
+
+fn backdrop() -> Backdrop {
+    *BACKDROP.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// Every colour is 0xRRGGBBAA.
 #[derive(Clone, Copy)]
 struct Palette {
     dark: bool,
-    /// Window fill.
+    /// Window fill (transparent over the system material).
     backdrop: u32,
-    /// Grouped-list and sensor surfaces.
+    /// The content area to the right of the navigation.
+    layer: u32,
+    layer_stroke: u32,
+    /// Setting cards and the sensor surface.
     group: u32,
+    group_hover: u32,
+    card_stroke: u32,
+    /// Opaque raised surface: tooltips, the slider thumb ring.
     elevated: u32,
+    /// Subtle fill on hover (navigation, small buttons).
     hover: u32,
     separator: u32,
     text: u32,
@@ -585,12 +610,13 @@ struct Palette {
     accent_text: u32,
     accent_soft: u32,
     focus: u32,
+    /// Off switch outline and knob, slider rail.
     track: u32,
     danger: u32,
+    /// Segmented control track (a control fill) and the selected navigation item.
     seg_track: u32,
-    seg_selected: u32,
     tab_selected: u32,
-    /// Corner radius of grouped surfaces.
+    /// Corner radius of cards.
     radius: f32,
 }
 
@@ -601,10 +627,15 @@ impl Palette {
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         );
         let accent = system_accent(dark);
+        let mode = backdrop();
         let base = Self {
             dark,
             backdrop: 0,
+            layer: 0,
+            layer_stroke: 0,
             group: 0,
+            group_hover: 0,
+            card_stroke: 0,
             elevated: 0,
             hover: 0,
             separator: 0,
@@ -613,62 +644,76 @@ impl Palette {
             tertiary: 0,
             accent: (accent << 8) | 0xff,
             accent_text: (contrast_on(accent) << 8) | 0xff,
-            accent_soft: (accent << 8) | if dark { 0x2e } else { 0x1f },
-            focus: (accent << 8) | 0xc0,
+            accent_soft: (accent << 8) | if dark { 0x2e } else { 0x24 },
+            focus: 0,
             track: 0,
             danger: 0,
             seg_track: 0,
-            seg_selected: 0,
             tab_selected: 0,
-            radius: 14.0,
+            radius: 6.0,
         };
         if dark {
             Self {
-                backdrop: 0x000000ff,
-                group: 0x141416ff,
-                elevated: 0x262629ff,
-                hover: 0xffffff0d,
+                backdrop: match mode {
+                    Backdrop::System => 0x00000000,
+                    Backdrop::Blur => 0x202020c8,
+                    Backdrop::Opaque => 0x202020ff,
+                },
+                layer: 0x3a3a3a4c,
+                layer_stroke: 0x0000001a,
+                group: 0xffffff0d,
+                group_hover: 0xffffff15,
+                card_stroke: 0x00000030,
+                elevated: 0x2c2c2cff,
+                hover: 0xffffff0f,
                 separator: 0xffffff14,
-                text: 0xf5f5f7ff,
-                // Readable on black: 6.4:1 and 5.1:1 (were 5.4 and 3.1).
-                muted: 0x98989dff,
-                tertiary: 0x86868bff,
-                track: 0x48484dff,
-                danger: 0xff6961ff,
-                seg_track: 0x141416ff,
-                seg_selected: 0x303034ff,
-                tab_selected: 0x1c1c1fff,
+                text: 0xffffffff,
+                muted: 0xffffffc8,
+                tertiary: 0xffffff8c,
+                focus: 0xffffffff,
+                track: 0xffffff8b,
+                danger: 0xff99a4ff,
+                seg_track: 0xffffff0f,
+                tab_selected: 0xffffff12,
                 ..base
             }
         } else {
             Self {
-                backdrop: 0xf2f2f7ff,
-                group: 0xffffffff,
-                elevated: 0xf2f2f7ff,
+                backdrop: match mode {
+                    Backdrop::System => 0x00000000,
+                    Backdrop::Blur => 0xf3f3f3d0,
+                    Backdrop::Opaque => 0xf3f3f3ff,
+                },
+                layer: 0xffffff80,
+                layer_stroke: 0x0000000f,
+                group: 0xffffffb3,
+                group_hover: 0xf9f9f9f0,
+                card_stroke: 0x0000000f,
+                elevated: 0xf9f9f9ff,
                 hover: 0x0000000a,
-                separator: 0x3c3c432e,
-                text: 0x1d1d1fff,
-                muted: 0x6e6e73ff,
-                // At least 4.5:1 on white; the off switch track visible (was 1.3:1).
-                tertiary: 0x7c7c80ff,
-                track: 0xbcbcc2ff,
-                danger: 0xd70015ff,
-                seg_track: 0x7676801f,
-                seg_selected: 0xffffffff,
-                tab_selected: 0xffffffff,
+                separator: 0x0000000f,
+                text: 0x000000e4,
+                muted: 0x0000009e,
+                // At least 4.5:1 on a white card.
+                tertiary: 0x0000008a,
+                focus: 0x000000e4,
+                track: 0x00000072,
+                danger: 0xc42b1cff,
+                seg_track: 0xffffffb3,
+                tab_selected: 0x0000000a,
                 ..base
             }
         }
     }
 
-    /// A grouped surface: a tone fill, no border.
+    /// A setting card: a translucent fill with a hairline stroke.
     fn surface<E: Styled>(&self, el: E) -> E {
-        el.bg(rgba(self.group))
+        el.bg(rgba(self.group)).border_1().border_color(rgba(self.card_stroke))
     }
 
-    /// Segmented controls and tab pills: rounded rectangles.
-    fn pill_radius(&self, height: f32) -> f32 {
-        (height * 0.3).round()
+    /// Segmented controls and buttons: Fluent control corners.
+    fn pill_radius(&self, _height: f32) -> f32 {
+        4.0
     }
 }
 
@@ -689,93 +734,125 @@ fn contrast_on(color: u32) -> u32 {
     }
 }
 
-fn read_windows_registry_accent_rgb() -> Option<(u32, u32, u32)> {
-    const HKEY_CURRENT_USER: isize = -2147483647;
-    const KEY_READ: u32 = 0x20019;
-    const REG_DWORD: u32 = 4;
+const HKEY_CURRENT_USER: isize = -2147483647;
 
-    let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\DWM\0"
-        .encode_utf16()
-        .collect();
-    let val_name: Vec<u16> = "AccentColor\0".encode_utf16().collect();
+/// Reads a value under HKEY_CURRENT_USER into `data`; returns its type and length.
+fn read_user_value(subkey: &str, name: &str, data: &mut [u8]) -> Option<(u32, usize)> {
+    const KEY_READ: u32 = 0x20019;
+    let subkey: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let name: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
     let mut hkey: isize = 0;
     if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey) } != 0 {
         return None;
     }
     let mut ty = 0u32;
-    let mut data = 0u32;
-    let mut len = 4u32;
+    let mut len = data.len() as u32;
     let status = unsafe {
-        RegQueryValueExW(
-            hkey,
-            val_name.as_ptr(),
-            std::ptr::null(),
-            &mut ty,
-            &mut data as *mut u32 as *mut u8,
-            &mut len,
-        )
+        RegQueryValueExW(hkey, name.as_ptr(), std::ptr::null(), &mut ty, data.as_mut_ptr(), &mut len)
     };
     unsafe {
         let _ = RegCloseKey(hkey);
     }
-    if status == 0 && ty == REG_DWORD {
-        // HKCU\...\DWM\AccentColor is 0xAABBGGRR
-        Some((data & 255, (data >> 8) & 255, (data >> 16) & 255))
-    } else {
-        None
+    (status == 0).then_some((ty, len as usize))
+}
+
+fn read_user_dword(subkey: &str, name: &str) -> Option<u32> {
+    const REG_DWORD: u32 = 4;
+    let mut data = [0u8; 4];
+    match read_user_value(subkey, name, &mut data)? {
+        (REG_DWORD, 4) => Some(u32::from_le_bytes(data)),
+        _ => None,
     }
 }
 
-/// The Windows accent, read once per panel session (the panel lives only while it is open).
-fn windows_accent_rgb() -> Option<(u32, u32, u32)> {
-    static ACCENT: std::sync::OnceLock<Option<(u32, u32, u32)>> = std::sync::OnceLock::new();
-    *ACCENT.get_or_init(|| {
-        read_windows_registry_accent_rgb().or_else(|| {
+/// The accent shades Windows uses for controls: a lighter one on dark, a darker one on light.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct AccentShades {
+    on_dark: u32,
+    on_light: u32,
+}
+
+/// `AccentPalette` holds eight RGBA colours, light to dark: Light3, Light2, Light1, the accent,
+/// Dark1, Dark2, Dark3 and one more. Windows 11 fills controls with Light2 on dark and Dark1
+/// on light.
+fn parse_accent_palette(bytes: &[u8]) -> Option<AccentShades> {
+    if bytes.len() < 32 {
+        return None;
+    }
+    let colour = |index: usize| {
+        let at = index * 4;
+        (u32::from(bytes[at]) << 16) | (u32::from(bytes[at + 1]) << 8) | u32::from(bytes[at + 2])
+    };
+    Some(AccentShades { on_dark: colour(1), on_light: colour(4) })
+}
+
+fn read_accent() -> AccentShades {
+    let mut data = [0u8; 64];
+    if let Some((_, len)) = read_user_value(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent",
+        "AccentPalette",
+        &mut data,
+    ) && let Some(shades) = parse_accent_palette(&data[..len.min(data.len())])
+    {
+        return shades;
+    }
+    // No palette: derive both shades from the accent itself (DWM keeps it as 0xAABBGGRR).
+    let base = read_user_dword("Software\\Microsoft\\Windows\\DWM", "AccentColor")
+        .map(|abgr| ((abgr & 255) << 16) | (abgr & 0xff00) | ((abgr >> 16) & 255))
+        .or_else(|| {
             let mut color = 0u32;
             let mut opaque_blend = 0i32;
-            if unsafe { DwmGetColorizationColor(&mut color, &mut opaque_blend) } < 0 {
-                return None;
+            (unsafe { DwmGetColorizationColor(&mut color, &mut opaque_blend) } >= 0).then_some(color & 0xff_ffff)
+        });
+    match base {
+        Some(rgb) => {
+            let channel = |shift: u32| (rgb >> shift) & 255;
+            let mix = |f: &dyn Fn(u32) -> u32| (f(channel(16)) << 16) | (f(channel(8)) << 8) | f(channel(0));
+            AccentShades {
+                on_dark: mix(&|c| (c + (255 - c) * 45 / 100).min(255)),
+                on_light: mix(&|c| c * 78 / 100),
             }
-            Some(((color >> 16) & 255, (color >> 8) & 255, color & 255))
-        })
-    })
+        }
+        // The Windows default blue.
+        None => AccentShades { on_dark: 0x60cdff, on_light: 0x005fb8 },
+    }
+}
+
+/// The accent in use; read again each time the panel is shown, so a change in Windows
+/// settings reaches an open (or warm) panel.
+static ACCENT: std::sync::Mutex<Option<AccentShades>> = std::sync::Mutex::new(None);
+
+fn refresh_accent() {
+    *ACCENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(read_accent());
 }
 
 fn system_accent(dark: bool) -> u32 {
-    let blue = if dark { 0x0a84ff } else { 0x0071e3 };
-    let Some((r, g, b)) = windows_accent_rgb() else {
-        // No accent: Apple system blue.
-        return blue;
-    };
-    // A grey or graphite accent would make an "on" switch look like an "off" one: below a
-    // little colour (HSL saturation), use the system blue instead.
-    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
-    let lightness = (max + min) as f32 / 510.0;
-    let chroma = (max - min) as f32 / 255.0;
-    let saturation = if chroma == 0.0 { 0.0 } else { chroma / (1.0 - (2.0 * lightness - 1.0).abs()).max(1e-3) };
-    if saturation < 0.25 {
-        return blue;
-    }
-
-    let tune = |ch: u32| -> u32 {
-        if dark {
-            (ch + (255 - ch) * 32 / 100).min(255)
-        } else {
-            ch * 65 / 100
-        }
-    };
-    (tune(r) << 16) | (tune(g) << 8) | tune(b)
+    let mut cached = ACCENT.lock().unwrap_or_else(|e| e.into_inner());
+    let shades = *cached.get_or_insert_with(read_accent);
+    if dark { shades.on_dark } else { shades.on_light }
 }
 
-/// Inter Display with tabular figures, so changing readings never shift sideways.
+/// Windows → Personalisation → Colours → Transparency effects.
+fn transparency_enabled() -> bool {
+    read_user_dword(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        "EnableTransparency",
+    ) != Some(0)
+}
+
+/// Display type with tabular figures, so changing readings never shift sideways.
 fn numeric_font(weight: FontWeight) -> Font {
     Font {
         family: DISPLAY_FONT.into(),
         features: FontFeatures(Arc::new(vec![("tnum".into(), 1)])),
-        fallbacks: None,
+        fallbacks: font_fallbacks(),
         weight,
         style: FontStyle::Normal,
     }
+}
+
+fn font_fallbacks() -> Option<FontFallbacks> {
+    Some(FontFallbacks::from_fonts(vec!["Segoe UI".into(), "Microsoft YaHei UI".into()]))
 }
 
 fn tabular() -> FontFeatures {
@@ -804,7 +881,8 @@ fn section_symbol(kind: Option<&str>) -> &'static str {
     }
 }
 
-/// Back-out easing with a small (≈4 %) overshoot: the settle of a light spring.
+/// Back-out curve with a small (≈4 %) overshoot: the settle of a light spring. Applied inside
+/// the animator (GPUI expects easing results within 0–1).
 fn spring(t: f32) -> f32 {
     let x = t - 1.0;
     1.0 + 2.2 * x * x * x + 1.2 * x * x
@@ -988,15 +1066,12 @@ impl Render for Panel {
             .font(Font {
                 family: TEXT_FONT.into(),
                 features: FontFeatures::default(),
-                // Inter covers Latin and Cyrillic; Chinese comes from the system UI font.
-                fallbacks: Some(FontFallbacks::from_fonts(vec![
-                    "Microsoft YaHei UI".into(),
-                    "Segoe UI Variable Text".into(),
-                ])),
+                // Segoe UI Variable on Windows 11, Segoe UI before it; Chinese from Microsoft YaHei UI.
+                fallbacks: font_fallbacks(),
                 weight: FontWeight::NORMAL,
                 style: FontStyle::Normal,
             })
-            .text_size(px(13.))
+            .text_size(px(14.))
             .text_color(rgba(palette.text))
             // No own border or radius: Windows rounds the window (DWMWCP_ROUND) and draws a
             // 1 px frame in DWMWA_BORDER_COLOR. A second, inner rounded border never lines up
@@ -1047,98 +1122,35 @@ impl Render for Panel {
             generation: self.generation,
         };
 
-        // Header: mark, name, device line, close.
-        let header = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .px_4()
-            .pt_4()
-            .pb_3()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .min_w_0()
-                    .child(badge_emblem(32.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(1.))
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_size(px(15.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(snapshot.title.clone()),
-                                    )
-                                    // Only an active special profile (Performance, HUNTER) earns a
-                                    // badge; the normal firmware profile needs no label.
-                                    .when(!self.disconnected && mode_active, |el| {
-                                        el.child(badge_pill(tel.mode_label.clone(), true, palette))
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(rgba(palette.muted))
-                                    .truncate()
-                                    .child(snapshot.subtitle.clone()),
-                            ),
-                    ),
-            )
-            .child(
-                control("close-btn", palette, |window, _| window.remove_window())
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(px(32.))
-                    .rounded(px(8.))
-                    .text_color(rgba(palette.muted))
-                    .hover(move |el| el.bg(rgba(palette.hover)).text_color(rgba(palette.text)))
-                    .child(glyph("\u{e8bb}", 12.)),
-            );
-
-        // Tab bar: equal segments with a pill that slides to the chosen one.
-        let tab_count = snapshot.items.len().max(1);
+        // Navigation on the left, like Windows Settings: the device at the top, then one
+        // item per tab with the accent indicator that slides to the chosen one. A narrow
+        // window (small screen) keeps the icons only.
+        let compact = f32::from(window.bounds().size.width) < 620.0;
+        let nav_width = if compact { 64.0 } else { 236.0 };
+        const NAV_ITEM: f32 = 40.0;
+        const NAV_GAP: f32 = 4.0;
         let selected_tab = snapshot
             .items
             .iter()
             .position(|item| self.path.first() == Some(&item.text))
             .unwrap_or(0);
         let tab_from = self.tab_from.unwrap_or(selected_tab);
-        let tab_height = 52.0;
-        let pill_radius = palette.pill_radius(tab_height).min(16.0);
-        let mut tab_row = div().relative().flex().items_center().h(px(tab_height));
-        tab_row = tab_row.child(
+        let indicator_top = |index: f32| index * (NAV_ITEM + NAV_GAP) + (NAV_ITEM - 16.0) / 2.0;
+        let mut nav_list = div().relative().flex().flex_col().gap(px(NAV_GAP)).child(
             div()
                 .absolute()
-                .top_0()
-                .bottom_0()
-                .w(relative(1.0 / tab_count as f32))
-                .child(
-                    div()
-                        .size_full()
-                        .rounded(px(pill_radius))
-                        .bg(rgba(palette.tab_selected))
-                        .when(!palette.dark, |el| el.shadow_sm()),
-                )
+                .left_0()
+                .w(px(3.))
+                .h(px(16.))
+                .rounded(px(1.5))
+                .bg(rgba(palette.accent))
+                .top(px(indicator_top(selected_tab as f32)))
                 .with_animation(
-                    SharedString::from(format!("tab-pill-{}", self.tab_generation)),
-                    Animation::new(Duration::from_millis(340)).with_easing(spring),
+                    SharedString::from(format!("nav-indicator-{}", self.tab_generation)),
+                    Animation::new(Duration::from_millis(340)),
                     move |el, d| {
-                        let pos = tab_from as f32 + (selected_tab as f32 - tab_from as f32) * d;
-                        el.left(relative(pos / tab_count as f32))
+                        let pos = tab_from as f32 + (selected_tab as f32 - tab_from as f32) * spring(d);
+                        el.top(px(indicator_top(pos)))
                     },
                 ),
         );
@@ -1148,7 +1160,7 @@ impl Render for Panel {
             let show_telemetry = item.kind.as_deref() == Some("battery");
             let entity = panel_entity.clone();
             let badge = item.badge.clone();
-            tab_row = tab_row.child(
+            nav_list = nav_list.child(
                 control(("tab", index), palette, move |_, cx| {
                     let _ = entity.update(cx, |p, cx| {
                         if p.path.first() != Some(&name) || p.path.len() > 1 {
@@ -1164,80 +1176,189 @@ impl Render for Panel {
                         cx.notify();
                     });
                 })
-                .flex_1()
-                .min_w_0()
-                .h_full()
+                .h(px(NAV_ITEM))
                 .flex()
-                .flex_col()
                 .items_center()
-                .justify_center()
-                .gap(px(4.))
-                .px_1()
-                .rounded(px(pill_radius))
+                .when(compact, |el| el.justify_center())
+                .gap(px(14.))
+                .px(px(12.))
+                .rounded(px(4.))
+                .when(selected, |el| el.bg(rgba(palette.tab_selected)))
                 .when(!selected, |el| el.hover(move |el| el.bg(rgba(palette.hover))))
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .text_color(rgba(if selected { palette.accent } else { palette.muted }))
-                        .child(glyph(section_symbol(item.kind.as_deref()), 16.))
-                        .when_some(badge, |el, b| {
-                            el.child(
-                                div()
-                                    .px(px(5.))
-                                    .rounded_full()
-                                    .bg(rgba(palette.accent))
-                                    .text_color(rgba(palette.accent_text))
-                                    .text_size(px(9.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(b),
-                            )
-                        }),
+                        .flex_none()
+                        .text_color(rgba(if selected { palette.accent } else { palette.text }))
+                        .child(glyph(section_symbol(item.kind.as_deref()), 16.)),
                 )
-                .child(
-                    div()
-                        .max_w_full()
-                        .text_size(px(11.))
-                        .text_color(rgba(if selected { palette.text } else { palette.muted }))
-                        .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                        .truncate()
-                        .child(item.text.clone()),
-                ),
+                .when(!compact, |el| {
+                    el.child(div().flex_1().min_w_0().text_size(px(14.)).truncate().child(item.text.clone()))
+                })
+                .when_some(badge.filter(|_| !compact), |el, b| {
+                    el.child(
+                        div()
+                            .flex_none()
+                            .px(px(6.))
+                            .rounded_full()
+                            .bg(rgba(palette.accent))
+                            .text_color(rgba(palette.accent_text))
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(b),
+                    )
+                }),
             );
         }
-        let tabs = div()
+        let device = div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .px(px(if compact { 0. } else { 8. }))
+            .when(compact, |el| el.justify_center())
+            .pt(px(16.))
+            .pb(px(20.))
+            .child(badge_emblem(if compact { 32. } else { 40. }))
+            .when(!compact, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate()
+                                .child(snapshot.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgba(palette.muted))
+                                .truncate()
+                                .child(snapshot.subtitle.clone()),
+                        )
+                        // Only an active special profile (Performance, HUNTER) earns a badge.
+                        .when(!self.disconnected && mode_active, |el| {
+                            el.child(div().flex().pt(px(4.)).child(badge_pill(tel.mode_label.clone(), true, palette)))
+                        }),
+                )
+            });
+        let nav = div()
             .flex_none()
-            .mx_3()
-            .mb_1()
-            .p(px(3.))
-            .rounded(px(pill_radius + 3.0))
-            .child(tab_row);
+            .w(px(nav_width))
+            .h_full()
+            .flex()
+            .flex_col()
+            .px(px(if compact { 8. } else { 12. }))
+            .child(device)
+            .child(nav_list);
 
-        // Scrollable body. The content of each page settles in once when it opens.
-        let path_key = self.path.join("/");
-        let mut content = div().flex().flex_col().gap_2().px_4().pt_2().pb_4();
-
-        if self.disconnected {
-            content = content.child(
+        // Title of the page: the tab, or a breadcrumb into its pages (each part goes back).
+        let mut crumbs = div().flex().items_center().gap(px(8.)).min_w_0();
+        let depth = self.path.len();
+        for (level, part) in self.path.iter().enumerate() {
+            let last = level + 1 == depth;
+            let text = div()
+                .font_family(DISPLAY_FONT)
+                .text_size(px(if depth > 1 { 22. } else { 28. }))
+                .line_height(px(36.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .truncate()
+                .child(part.clone());
+            if last {
+                crumbs = crumbs.child(div().min_w_0().child(text));
+            } else {
+                let entity = panel_entity.clone();
+                crumbs = crumbs
+                    .child(
+                        control(("crumb", level), palette, move |_, cx| {
+                            let _ = entity.update(cx, |p, cx| {
+                                p.path.truncate(level + 1);
+                                cx.notify();
+                            });
+                        })
+                        .flex_shrink()
+                        .min_w_0()
+                        .max_w(px(200.))
+                        .rounded(px(4.))
+                        .text_color(rgba(palette.muted))
+                        .hover(move |el| el.text_color(rgba(palette.text)))
+                        .child(text),
+                    )
+                    .child(div().flex_none().text_color(rgba(palette.muted)).child(glyph("\u{e76c}", 12.)));
+            }
+        }
+        let section_badge = self.selected().filter(|_| depth > 1).and_then(|s| {
+            s.badge.clone().map(|b| (b, s.kind.as_deref() == Some("driver-update")))
+        });
+        let section_help = self.selected().filter(|_| depth > 1).and_then(|s| s.help.clone());
+        let title_bar = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .pl(px(28.))
+            .pr(px(10.))
+            .pt(px(10.))
+            .pb(px(8.))
+            .child(
                 div()
                     .flex()
                     .items_center()
+                    .justify_between()
                     .gap_2()
-                    .px(px(16.))
-                    .py(px(10.))
-                    .rounded(px(palette.radius))
-                    .bg(rgba((palette.danger & 0xFFFF_FF00) | 0x1F))
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgba(palette.danger))
-                    .child(glyph("\u{e7ba}", 13.))
-                    .child(t(
-                        "GrandHonor не отвечает. Закройте и снова откройте панель",
-                        "GrandHonor is not responding. Close and reopen the panel",
-                        "GrandHonor 无响应。请关闭并重新打开面板",
-                    )),
-            );
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .min_w_0()
+                            .pt(px(10.))
+                            .child(crumbs)
+                            .when_some(section_badge, |el, (b, accented)| el.child(badge_pill(b, accented, palette))),
+                    )
+                    .child(
+                        control("close-btn", palette, |window, _| window.remove_window())
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .w(px(40.))
+                            .h(px(32.))
+                            .rounded(px(4.))
+                            .text_color(rgba(palette.muted))
+                            .hover(move |el| el.bg(rgba(palette.hover)).text_color(rgba(palette.text)))
+                            .child(glyph("\u{e8bb}", 10.)),
+                    ),
+            )
+            .when_some(section_help, |el, help| {
+                el.child(
+                    div()
+                        .pr(px(18.))
+                        .text_size(px(12.))
+                        .line_height(px(17.))
+                        .text_color(rgba(palette.muted))
+                        .child(help),
+                )
+            });
+
+        // Scrollable body. The content of each page settles in once when it opens.
+        let path_key = self.path.join("/");
+        let mut content = div().flex().flex_col().gap(px(4.)).pl(px(28.)).pr(px(20.)).pt(px(4.)).pb(px(20.));
+
+        if self.disconnected {
+            content = content.child(status_banner(
+                "\u{e7ba}",
+                t(
+                    "GrandHonor не отвечает. Закройте и снова откройте панель",
+                    "GrandHonor is not responding. Close and reopen the panel",
+                    "GrandHonor 无响应。请关闭并重新打开面板",
+                ),
+                true,
+                palette,
+            ));
         }
         if self.host_slow && !self.disconnected {
             content = content.child(status_banner(
@@ -1264,68 +1385,6 @@ impl Render for Panel {
                     .collect();
                 content = content.child(telemetry_overview(tel, self.disconnected, &pins, self.sensors_expanded, panel_entity.clone(), palette));
             }
-            if self.path.len() > 1 {
-                let entity = panel_entity.clone();
-                content = content.child(
-                    div().flex().child(
-                        control("back", palette, move |_, cx| {
-                            let _ = entity.update(cx, |p, cx| {
-                                p.path.pop();
-                                cx.notify();
-                            });
-                        })
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .pl_1()
-                        .pr_2()
-                        .h(px(28.))
-                        .rounded(px(8.))
-                        .hover(move |el| el.bg(rgba(palette.hover)))
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgba(palette.accent))
-                        .child(glyph("\u{e76b}", 12.))
-                        .child(snapshot.back.clone()),
-                    ),
-                );
-
-                content = content.child(
-                    div()
-                        .px_1()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .font_family(DISPLAY_FONT)
-                                .text_size(px(20.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(section.text.clone()),
-                        )
-                        .when_some(section.badge.clone(), |el, b| {
-                            el.child(badge_pill(
-                                b,
-                                section.kind.as_deref() == Some("driver-update"),
-                                palette,
-                            ))
-                        }),
-                );
-
-                if let Some(help) = &section.help {
-                    content = content.child(
-                        div()
-                            .px_1()
-                            .pb_1()
-                            .text_size(px(12.))
-                            .line_height(px(17.))
-                            .text_color(rgba(palette.muted))
-                            .child(help.clone()),
-                    );
-                }
-            }
-
             if let Some(children) = &section.children {
                 let prefix = format!("/{path_key}");
                 content = render_children(content, children, &prefix, &ctx, cx);
@@ -1335,7 +1394,7 @@ impl Render for Panel {
             }
         }
 
-        // Each page keeps its own scroll handle, so "Back" returns to the same place.
+        // Each page keeps its own scroll handle, so going back returns to the same place.
         let scroll = self.scroll.entry(path_key.clone()).or_default().clone();
         let pane = div()
             .id(SharedString::from(format!("pane-{path_key}")))
@@ -1349,15 +1408,29 @@ impl Render for Panel {
                 |el, d| el.opacity(d).relative().top(px((1.0 - d) * 8.0)),
             ));
 
+        // The content sits on a translucent layer with a rounded top-left corner.
+        let page = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .mt(px(8.))
+            .flex()
+            .flex_col()
+            .bg(rgba(palette.layer))
+            .rounded_tl(px(8.))
+            .border_t_1()
+            .border_l_1()
+            .border_color(rgba(palette.layer_stroke))
+            .child(title_bar)
+            .child(pane);
+
         // The whole panel settles in once when it opens: fade and a short rise.
         root.child(
             div()
                 .size_full()
                 .flex()
-                .flex_col()
-                .child(header)
-                .child(tabs)
-                .child(pane)
+                .child(nav)
+                .child(page)
                 .with_animation(
                     "panel-enter",
                     Animation::new(Duration::from_millis(300)).with_easing(ease_out),
@@ -1393,20 +1466,21 @@ fn render_children(
             Role::Row => group.push((index, item)),
             Role::Spacer => {
                 content = flush(content, &mut group);
-                content = content.child(div().h(px(6.)));
+                content = content.child(div().h(px(8.)));
             }
             Role::Header => {
                 content = flush(content, &mut group);
                 content = content.child(
                     div()
-                        .px(px(16.))
-                        .pt(px(10.))
+                        .px(px(2.))
+                        .pt(px(18.))
+                        .pb(px(4.))
                         .flex()
                         .flex_col()
                         .gap(px(2.))
                         .child(
                             div()
-                                .text_size(px(13.))
+                                .text_size(px(14.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 // Section titles in the text colour: a heading must outrank the rows under it.
                                 .text_color(rgba(ctx.palette.text))
@@ -1460,12 +1534,13 @@ impl Render for HelpTip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
             .max_w(px(260.))
-            .px(px(10.))
-            .py(px(7.))
-            .rounded(px(8.))
+            .px(px(9.))
+            .py(px(6.))
+            .rounded(px(4.))
             .bg(rgba(self.palette.elevated))
             .border_1()
-            .border_color(rgba(self.palette.separator))
+            .border_color(rgba(self.palette.card_stroke))
+            .shadow_md()
             .text_size(px(12.))
             .line_height(px(16.))
             .text_color(rgba(self.palette.text))
@@ -1530,25 +1605,13 @@ fn render_block(item: &ControlItem, index: usize, prefix: &str, ctx: &Ctx, cx: &
     }
 }
 
+/// Windows 11 settings: every row is its own card, the cards of a group a few pixels apart.
 fn render_group(rows: &[(usize, &ControlItem)], prefix: &str, ctx: &Ctx, cx: &Context<Panel>) -> Div {
     let palette = ctx.palette;
-    let radius = palette.radius;
-    let mut list = palette.surface(div().flex().flex_col().rounded(px(radius)));
-    let last = rows.len() - 1;
-    for (pos, (index, item)) in rows.iter().enumerate() {
-        if pos > 0 {
-            // Hairline separator inset to the text column.
-            let inset = if leading_icon(item) { 56.0 } else { 16.0 };
-            list = list.child(div().h(px(1.)).ml(px(inset)).bg(rgba(palette.separator)));
-        }
-        let mut row = render_row(item, *index, prefix, ctx, cx);
-        if pos == 0 {
-            row = row.rounded_t(px(radius - 1.0));
-        }
-        if pos == last {
-            row = row.rounded_b(px(radius - 1.0));
-        }
-        list = list.child(row);
+    let mut list = div().flex().flex_col().gap(px(3.));
+    for (index, item) in rows {
+        let row = render_row(item, *index, prefix, ctx, cx);
+        list = list.child(palette.surface(div()).rounded(px(palette.radius)).child(row.rounded(px(palette.radius - 1.0))));
     }
     list
 }
@@ -1558,49 +1621,52 @@ fn leading_icon(item: &ControlItem) -> bool {
     matches!(item.kind.as_deref(), Some("driver" | "driver-update"))
 }
 
+/// The Fluent toggle: an outlined track with a small knob when off, an accent track with the
+/// knob on the right when on, and "On" / "Off" before it as in Windows Settings.
 fn render_switch(on: bool, animate: bool, id: SharedString, palette: Palette) -> AnyElement {
-    const W: f32 = 42.0;
-    const H: f32 = 26.0;
-    const KNOB: f32 = 22.0;
-    let travel = W - KNOB - 4.0;
+    const W: f32 = 40.0;
+    const H: f32 = 20.0;
+    const KNOB: f32 = 12.0;
+    let travel = W - KNOB - 8.0;
     let draw = move |d: f32| {
         let pos = if on { d } else { 1.0 - d };
+        let pos = pos.clamp(0.0, 1.0);
         div()
             .relative()
             .flex_none()
             .w(px(W))
             .h(px(H))
             .rounded_full()
-            .bg(rgba(palette.track))
+            .border_1()
+            .border_color(rgba(palette.track))
+            .child(div().absolute().top(px(-1.)).left(px(-1.)).w(px(W)).h(px(H)).rounded_full().bg(rgba(palette.accent)).opacity(pos))
             .child(
                 div()
                     .absolute()
-                    .size_full()
-                    .rounded_full()
-                    .bg(rgba(palette.accent))
-                    .opacity(pos.clamp(0.0, 1.0)),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top(px(2.))
-                    .left(px(2.0 + travel * pos))
+                    .top(px((H - KNOB) / 2.0 - 1.0))
+                    .left(px(3.0 + travel * pos))
                     .size(px(KNOB))
                     .rounded_full()
-                    .bg(rgb(0xffffff))
-                    .shadow_sm(),
+                    .bg(rgba(if pos > 0.5 { palette.accent_text } else { palette.track })),
             )
     };
-    if animate {
+    let label = div()
+        .flex_none()
+        .min_w(px(36.))
+        .text_size(px(14.))
+        .text_color(rgba(palette.text))
+        .child(if on { t("Вкл.", "On", "开") } else { t("Откл.", "Off", "关") });
+    let toggle = if animate {
         div()
             .flex_none()
-            .with_animation(id, Animation::new(Duration::from_millis(300)).with_easing(spring), move |el, d| {
+            .with_animation(id, Animation::new(Duration::from_millis(240)).with_easing(ease_out), move |el, d| {
                 el.child(draw(d))
             })
             .into_any_element()
     } else {
         draw(1.0).into_any_element()
-    }
+    };
+    div().flex().flex_none().items_center().gap(px(10.)).child(label).child(toggle).into_any_element()
 }
 
 fn render_row(item: &ControlItem, index: usize, prefix: &str, ctx: &Ctx, cx: &Context<Panel>) -> Stateful<Div> {
@@ -1631,7 +1697,7 @@ fn render_row(item: &ControlItem, index: usize, prefix: &str, ctx: &Ctx, cx: &Co
                 }
             });
         })
-        .hover(move |el| el.bg(rgba(palette.hover)))
+        .hover(move |el| el.bg(rgba(palette.group_hover)))
     } else {
         div().id(id).border_1().border_color(rgba(0x00000000))
     };
@@ -1640,18 +1706,18 @@ fn render_row(item: &ControlItem, index: usize, prefix: &str, ctx: &Ctx, cx: &Co
         .flex()
         .items_center()
         .justify_between()
-        .gap_3()
-        .px(px(15.))
-        .min_h(px(48.))
-        .py(px(10.))
+        .gap(px(16.))
+        .px(px(16.))
+        .min_h(px(60.))
+        .py(px(11.))
         .flex_none()
         .when(leading_icon(item), |c| {
             c.child(
                 div()
                     .flex_none()
-                    .size(px(28.))
-                    .rounded(px(7.))
-                    .bg(rgba(if is_driver_update { palette.accent } else { palette.elevated }))
+                    .size(px(32.))
+                    .rounded(px(4.))
+                    .bg(rgba(if is_driver_update { palette.accent } else { palette.seg_track }))
                     .text_color(rgba(if is_driver_update { palette.accent_text } else { palette.text }))
                     .flex()
                     .items_center()
@@ -1672,7 +1738,7 @@ fn render_row(item: &ControlItem, index: usize, prefix: &str, ctx: &Ctx, cx: &Co
                         .font_weight(if (item.selected && !is_switch) || is_driver_update {
                             FontWeight::SEMIBOLD
                         } else {
-                            FontWeight::MEDIUM
+                            FontWeight::NORMAL
                         })
                         .when(is_danger, |el| el.text_color(rgba(palette.danger)))
                         .truncate()
@@ -1704,8 +1770,8 @@ fn render_row(item: &ControlItem, index: usize, prefix: &str, ctx: &Ctx, cx: &Co
             c.child(
                 div()
                     .flex_none()
-                    .text_color(rgba(palette.tertiary))
-                    .child(glyph("\u{e76c}", 11.)),
+                    .text_color(rgba(palette.text))
+                    .child(glyph("\u{e76c}", 12.)),
             )
         })
 }
@@ -1721,7 +1787,7 @@ fn render_cta(item: &ControlItem, index: usize, ctx: &Ctx, cx: &Context<Panel>) 
         control(id, palette, move |_, cx| {
             let _ = entity.update(cx, |p, cx| p.request(cmd, cx));
         })
-        .hover(|el| el.opacity(0.88))
+        .hover(|el| el.opacity(0.9))
     } else {
         div().id(id).opacity(if action.is_none() { 0.45 } else if running { 0.6 } else { 1.0 })
     };
@@ -1732,7 +1798,7 @@ fn render_cta(item: &ControlItem, index: usize, ctx: &Ctx, cx: &Context<Panel>) 
         .gap_3()
         .px(px(16.))
         .py(px(12.))
-        .rounded(px(12.0))
+        .rounded(px(palette.radius))
         .bg(rgba(palette.accent))
         .text_color(rgba(palette.accent_text))
         .child(
@@ -1754,21 +1820,39 @@ fn render_cta(item: &ControlItem, index: usize, ctx: &Ctx, cx: &Context<Panel>) 
         .child(glyph(if running { "\u{e916}" } else { "\u{e72a}" }, 13.))
 }
 
-/// A one-line message above the page: an error (red) or information (accent).
+/// A one-line message above the page, like a Windows InfoBar: an error (red) or information
+/// (accent), its icon in a filled circle.
 fn status_banner(icon: &'static str, text: &str, error: bool, palette: Palette) -> Div {
     let colour = if error { palette.danger } else { palette.accent };
+    let fill = if error {
+        if palette.dark { 0x442726ff } else { 0xfde7e9ff }
+    } else {
+        palette.group
+    };
     div()
         .flex()
         .items_center()
-        .gap_2()
+        .gap(px(12.))
         .px(px(16.))
-        .py(px(10.))
+        .py(px(12.))
         .rounded(px(palette.radius))
-        .bg(rgba((colour & 0xFFFF_FF00) | 0x1F))
-        .text_size(px(13.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(rgba(if error { palette.danger } else { palette.text }))
-        .child(div().flex_none().text_color(rgba(colour)).child(glyph(icon, 13.)))
+        .bg(rgba(fill))
+        .border_1()
+        .border_color(rgba(palette.card_stroke))
+        .text_size(px(14.))
+        .text_color(rgba(palette.text))
+        .child(
+            div()
+                .flex_none()
+                .size(px(18.))
+                .rounded_full()
+                .bg(rgba(colour))
+                .text_color(rgba(if error { if palette.dark { 0x000000ff } else { 0xffffffff } } else { palette.accent_text }))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(glyph(icon, 10.)),
+        )
         .child(div().flex_1().min_w_0().child(text.to_string()))
 }
 
@@ -1778,13 +1862,15 @@ fn render_banner(item: &ControlItem, palette: Palette) -> Div {
         .items_center()
         .gap_3()
         .px(px(16.))
-        .py(px(11.))
+        .py(px(12.))
         .rounded(px(palette.radius))
         .bg(rgba(palette.accent_soft))
+        .border_1()
+        .border_color(rgba(palette.card_stroke))
         .child(
             div()
                 .flex_none()
-                .size(px(26.))
+                .size(px(20.))
                 .rounded_full()
                 .bg(rgba(palette.accent))
                 .text_color(rgba(palette.accent_text))
@@ -1802,7 +1888,7 @@ fn render_banner(item: &ControlItem, palette: Palette) -> Div {
                 .min_w_0()
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(item.text.clone()),
                 )
@@ -1834,7 +1920,7 @@ fn render_two_col_grid(
                 control(id, palette, move |_, cx| {
                     let _ = entity.update(cx, |p, cx| p.request(cmd_id, cx));
                 })
-                .hover(move |el| el.bg(rgba(palette.hover)))
+                .hover(move |el| el.bg(rgba(palette.group_hover)))
             } else {
                 div().id(id).border_1().border_color(rgba(0x00000000)).when(cmd.is_none(), |el| el.opacity(0.45))
             };
@@ -1887,8 +1973,8 @@ fn render_two_col_grid(
             row = row.child(if flipped && child.selected {
                 tile.with_animation(
                     SharedString::from(format!("tile-{}-{}", base_idx * 100 + row_idx * 10 + col_idx, ctx.generation)),
-                    Animation::new(Duration::from_millis(320)).with_easing(spring),
-                    |el, d| el.opacity(0.5 + 0.5 * d.min(1.0)),
+                    Animation::new(Duration::from_millis(320)).with_easing(ease_out),
+                    |el, d| el.opacity(0.5 + 0.5 * d),
                 )
                 .into_any_element()
             } else {
@@ -1931,7 +2017,7 @@ fn render_segment_bar(container: &ControlItem, base_idx: usize, ctx: &Ctx, cx: &
     let palette = ctx.palette;
     let children = container.children.as_deref().unwrap_or(&[]);
     let count = children.len().max(1);
-    let height = 32.0;
+    let height = 34.0;
     let radius = palette.pill_radius(height);
     let selected = children.iter().position(|c| c.selected);
     let key = segment_key(container);
@@ -1949,16 +2035,15 @@ fn render_segment_bar(container: &ControlItem, base_idx: usize, ctx: &Ctx, cx: &
             .child(
                 div()
                     .size_full()
-                    .rounded(px(radius - 2.0))
-                    .bg(rgba(palette.seg_selected))
-                    .when(!palette.dark, |el| el.shadow_sm()),
+                    .rounded(px(radius))
+                    .bg(rgba(palette.accent)),
             );
         track = track.child(if from.is_some() {
             pill.with_animation(
                 SharedString::from(format!("seg-{key}-{}", ctx.generation)),
-                Animation::new(Duration::from_millis(340)).with_easing(spring),
+                Animation::new(Duration::from_millis(340)),
                 move |el, d| {
-                    let pos = start as f32 + (to as f32 - start as f32) * d;
+                    let pos = start as f32 + (to as f32 - start as f32) * spring(d);
                     el.left(relative(pos / count as f32))
                 },
             )
@@ -1988,21 +2073,23 @@ fn render_segment_bar(container: &ControlItem, base_idx: usize, ctx: &Ctx, cx: &
                 .items_center()
                 .justify_center()
                 .px(px(4.))
-                .rounded(px(radius - 2.0))
+                .rounded(px(radius))
                 .child(
                     div()
-                        .text_size(px(13.))
-                        .font_weight(if child.selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                        .text_color(rgba(if child.selected { palette.text } else { palette.muted }))
+                        .text_size(px(14.))
+                        .font_weight(if child.selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                        .text_color(rgba(if child.selected { palette.accent_text } else { palette.text }))
                         .truncate()
                         .child(child.text.clone()),
                 ),
         );
     }
     div()
-        .p(px(2.))
-        .rounded(px(radius))
+        .p(px(3.))
+        .rounded(px(radius + 2.0))
         .bg(rgba(palette.seg_track))
+        .border_1()
+        .border_color(rgba(palette.card_stroke))
         .child(track)
 }
 
@@ -2031,7 +2118,8 @@ fn render_slider(container: &ControlItem, base_idx: usize, ctx: &Ctx, cx: &Conte
     let selected = children.iter().position(|c| c.selected).unwrap_or(0);
     let dragging = ctx.slider_drag.is_some();
     let fill = ctx.slider_drag.unwrap_or(selected as f32 / (count - 1) as f32);
-    let knob = if dragging { 20.0 } else { 18.0 };
+    let knob = 20.0;
+    let dot = if dragging { 10.0 } else { 12.0 };
     let enabled = !ctx.busy || dragging;
 
     let bounds_cell = ctx.slider_bounds.clone();
@@ -2052,7 +2140,7 @@ fn render_slider(container: &ControlItem, base_idx: usize, ctx: &Ctx, cx: &Conte
         .tab_stop(true)
         .focus(move |el| el.bg(rgba(palette.hover)))
         .child(measure)
-        .child(div().absolute().left_0().right_0().top(px(12.)).h(px(4.)).rounded(px(2.)).bg(rgba(palette.seg_track)))
+        .child(div().absolute().left_0().right_0().top(px(12.)).h(px(4.)).rounded(px(2.)).bg(rgba(palette.track)))
         .child(div().absolute().left_0().top(px(12.)).h(px(4.)).w(relative(fill)).rounded(px(2.)).bg(rgba(palette.accent)))
         .child(
             div()
@@ -2061,11 +2149,14 @@ fn render_slider(container: &ControlItem, base_idx: usize, ctx: &Ctx, cx: &Conte
                 .left(relative(fill))
                 .ml(px(-knob / 2.))
                 .size(px(knob))
-                .rounded(px(knob / 2.))
-                .bg(rgba(0xffffffff))
+                .rounded_full()
+                .bg(rgba(if palette.dark { 0x454545ff } else { 0xffffffff }))
                 .border_1()
-                .border_color(rgba(0x0000001f))
-                .shadow_sm(),
+                .border_color(rgba(palette.card_stroke))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(div().size(px(dot)).rounded_full().bg(rgba(palette.accent))),
         )
         .when(enabled, |el| {
             el.on_mouse_down(
@@ -2121,7 +2212,7 @@ fn render_hour_grid(container: &ControlItem, base_idx: usize, ctx: &Ctx, cx: &Co
                 control(id, palette, move |_, cx| {
                     let _ = entity.update(cx, |p, cx| p.request(cmd_id, cx));
                 })
-                .when(!child.selected, |el| el.hover(move |el| el.bg(rgba(palette.elevated))))
+                .when(!child.selected, |el| el.hover(move |el| el.bg(rgba(palette.group_hover))))
             } else {
                 div().id(id).border_1().border_color(rgba(0x00000000))
             };
@@ -2131,13 +2222,13 @@ fn render_hour_grid(container: &ControlItem, base_idx: usize, ctx: &Ctx, cx: &Co
                     .items_center()
                     .justify_center()
                     .h(px(34.))
-                    .rounded(px(palette.pill_radius(34.0)))
+                    .rounded(px(4.))
                     .when(child.selected, |el| el.bg(rgba(palette.accent)))
                     .when(!child.selected, |el| palette.surface(el))
                     .font(Font {
                         family: TEXT_FONT.into(),
                         features: tabular(),
-                        fallbacks: None,
+                        fallbacks: font_fallbacks(),
                         weight: if child.selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM },
                         style: FontStyle::Normal,
                     })
@@ -2166,7 +2257,7 @@ fn about_block(palette: Palette) -> Div {
                 .font(Font {
                     family: TEXT_FONT.into(),
                     features: tabular(),
-                    fallbacks: None,
+                    fallbacks: font_fallbacks(),
                     weight: FontWeight::SEMIBOLD,
                     style: FontStyle::Normal,
                 })
@@ -2320,12 +2411,13 @@ fn telemetry_overview(
                 .flex()
                 .items_center()
                 .justify_between()
-                .px(px(16.))
+                .px(px(2.))
+                .pt(px(4.))
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgba(palette.muted))
+                        .text_color(rgba(palette.text))
                         .child(t("Датчики", "Sensors", "传感器")),
                 )
                 .child({
@@ -2416,8 +2508,7 @@ fn telemetry_reading(
                 .gap(px(4.))
                 .child(
                     div()
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(12.))
                         .text_color(rgba(palette.muted))
                         .truncate()
                         .child(label.to_string()),
@@ -2449,12 +2540,13 @@ fn telemetry_reading(
         )
         .child(
             div()
-                .h(px(14.))
+                .h(px(16.))
+                .line_height(px(16.))
                 .text_size(px(12.))
                 .font(Font {
                     family: TEXT_FONT.into(),
                     features: tabular(),
-                    fallbacks: None,
+                    fallbacks: font_fallbacks(),
                     weight: FontWeight::NORMAL,
                     style: FontStyle::Normal,
                 })
@@ -2476,10 +2568,12 @@ fn badge_pill(text: String, accented: bool, palette: Palette) -> Div {
         .px(px(8.))
         .py(px(2.))
         .rounded_full()
-        .bg(rgba(if accented { palette.accent_soft } else { palette.elevated }))
+        .bg(rgba(if accented { palette.accent } else { palette.seg_track }))
+        .border_1()
+        .border_color(rgba(if accented { palette.accent } else { palette.card_stroke }))
         .text_size(px(11.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgba(if accented { palette.accent } else { palette.muted }))
+        .text_color(rgba(if accented { palette.accent_text } else { palette.muted }))
         .child(text)
 }
 
@@ -2542,6 +2636,7 @@ unsafe extern "system" {
 unsafe extern "system" {
     fn DwmGetColorizationColor(color: *mut u32, opaque_blend: *mut i32) -> i32;
     fn DwmSetWindowAttribute(window: isize, attribute: u32, value: *const u32, size: u32) -> i32;
+    fn DwmExtendFrameIntoClientArea(window: isize, margins: *const Margins) -> i32;
 }
 
 #[link(name = "shell32")]
@@ -2570,48 +2665,61 @@ unsafe extern "system" {
     fn IsWindowVisible(window: isize) -> i32;
 }
 
-/// DWM draws a 1 px frame around the window; a faint hairline keeps black on black an edge.
+/// Re-applied when the theme changes: dark or light title colours (they also pick the tone of
+/// the acrylic material) and the system's own frame colour.
 fn set_window_frame(window: &Window, dark: bool) {
+    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
     const DWMWA_BORDER_COLOR: u32 = 34;
+    const DWMWA_COLOR_DEFAULT: u32 = 0xffff_ffff;
     let Some(hwnd) = window_hwnd(window) else { return };
-    // COLORREF is 0x00BBGGRR.
-    let color: u32 = if dark { 0x0026_2626 } else { 0x00d8_d6d4 };
+    let dark = u32::from(dark);
     unsafe {
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &color, size_of::<u32>() as u32);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, size_of::<u32>() as u32);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &DWMWA_COLOR_DEFAULT, size_of::<u32>() as u32);
     }
 }
 
-fn setup_window_chrome(window: &Window) {
-    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+/// Rounded corners and the Windows 11 acrylic material behind the whole window (a flyout
+/// material, like the quick settings). Without it (older Windows) the window blurs what is
+/// behind it; with transparency effects off in Windows, or without composition, it is solid.
+fn setup_window_chrome(window: &mut Window) {
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
     const DWMWCP_ROUND: u32 = 2;
+    const DWMSBT_TRANSIENTWINDOW: u32 = 3;
 
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return;
-    };
-    let RawWindowHandle::Win32(raw) = handle.as_raw() else {
-        return;
-    };
-    let hwnd = raw.hwnd.get();
-    let dark: u32 = match window.appearance() {
-        WindowAppearance::Dark | WindowAppearance::VibrantDark => 1,
-        _ => 0,
-    };
-
+    let Some(hwnd) = window_hwnd(window) else { return };
+    let dark = matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark);
+    set_window_frame(window, dark);
     unsafe {
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            &dark,
-            size_of::<u32>() as u32,
-        );
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            &DWMWCP_ROUND,
-            size_of::<u32>() as u32,
-        );
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUND, size_of::<u32>() as u32);
     }
+    let composited = std::env::var_os("GPUI_DISABLE_DIRECT_COMPOSITION").is_none();
+    let mode = if !composited || !transparency_enabled() {
+        Backdrop::Opaque
+    } else {
+        // The material shows through the parts of the window the panel leaves transparent.
+        let margins = Margins { left: -1, right: -1, top: -1, bottom: -1 };
+        let system = unsafe {
+            DwmExtendFrameIntoClientArea(hwnd, &margins) >= 0
+                && DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &DWMSBT_TRANSIENTWINDOW, size_of::<u32>() as u32) >= 0
+        };
+        if system {
+            Backdrop::System
+        } else {
+            window.set_background_appearance(WindowBackgroundAppearance::Blurred);
+            Backdrop::Blur
+        }
+    };
+    *BACKDROP.lock().unwrap_or_else(|e| e.into_inner()) = mode;
+}
+
+#[repr(C)]
+struct Margins {
+    left: i32,
+    right: i32,
+    top: i32,
+    bottom: i32,
 }
 
 fn parse_tray_rect() -> Option<Rect> {
@@ -2811,13 +2919,6 @@ fn main() {
     let capture = std::env::var_os("GRANDHONOR_HOST_PID").is_none()
         && std::env::var_os("GRANDHONOR_KEEP_OPEN").is_some();
     Application::new().run(move |cx: &mut App| {
-        // Inter (SIL OFL 1.1, Assets/fonts) is compiled in: no install, same type everywhere.
-        let _ = cx.text_system().add_fonts(vec![
-            Cow::Borrowed(include_bytes!("../../Assets/fonts/Inter-Regular.ttf").as_slice()),
-            Cow::Borrowed(include_bytes!("../../Assets/fonts/Inter-Medium.ttf").as_slice()),
-            Cow::Borrowed(include_bytes!("../../Assets/fonts/Inter-SemiBold.ttf").as_slice()),
-            Cow::Borrowed(include_bytes!("../../Assets/fonts/InterDisplay-SemiBold.ttf").as_slice()),
-        ]);
         let bounds = compute_taskbar_flyout_bounds(cx);
         cx.on_window_closed(|cx| cx.quit()).detach();
 
@@ -2857,6 +2958,9 @@ fn main() {
                         if window.is_window_active() {
                             panel.was_active = true;
                             // Shown again by the host from the warm, hidden state: fresh data.
+                            // The accent may have changed in Windows settings meanwhile.
+                            refresh_accent();
+                            cx.notify();
                             if panel.hidden {
                                 panel.hidden = false;
                                 panel.request(0, cx);
@@ -2938,6 +3042,18 @@ mod tests {
 
     fn item(text: &str, children: Option<Vec<ControlItem>>) -> ControlItem {
         ControlItem { text: text.into(), help: None, badge: None, command: None, selected: false, children, kind: None, disabled: false }
+    }
+
+    #[test]
+    fn accent_palette_gives_the_windows_control_shades() {
+        // Windows default blue: Light3, Light2, Light1, accent, Dark1, Dark2, Dark3, spare.
+        let mut bytes = Vec::new();
+        for rgb in [0x99ebff, 0x60cdff, 0x00b7ff, 0x0078d4, 0x005fb8, 0x004a99, 0x003e80, 0x888888u32] {
+            bytes.extend_from_slice(&[(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 0]);
+        }
+        let shades = parse_accent_palette(&bytes).unwrap();
+        assert_eq!(shades, AccentShades { on_dark: 0x60cdff, on_light: 0x005fb8 });
+        assert!(parse_accent_palette(&bytes[..16]).is_none());
     }
 
     #[test]

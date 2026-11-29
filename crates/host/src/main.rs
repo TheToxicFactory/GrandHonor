@@ -35,6 +35,8 @@ pub enum CliAction {
     RunTray { open_panel: bool },
     /// Prints the panel snapshot as JSON (for the documentation screenshots): `--dump-panel en`.
     DumpPanel { language: &'static str },
+    /// Saves the interface language chosen in setup: `--set-language ru|en|zh`.
+    SetLanguage { language: &'static str },
     SetBatteryMode { interactive: bool, mode: BatteryMode },
     SetPowerUnlock { interactive: bool, enabled: bool },
     SetKeyboardBacklight { interactive: bool, level: BacklightLevel },
@@ -160,6 +162,14 @@ pub fn parse_cli_args(args: &[String]) -> Option<CliAction> {
             count: val?.parse::<u32>().ok().filter(|n| (1..=600).contains(n))?,
         }),
         "--print-state" => Some(CliAction::PrintState),
+        "--set-language" => Some(CliAction::SetLanguage {
+            language: match val? {
+                "en" => "en",
+                "ru" => "ru",
+                "zh" => "zh",
+                _ => return None,
+            },
+        }),
         "--dump-panel" => Some(CliAction::DumpPanel {
             language: match val? {
                 "en" => "en",
@@ -281,6 +291,10 @@ fn main() -> ExitCode {
         CliAction::Relaunch => updater::relaunch(),
         CliAction::SampleLive { count } => verify::sample_live(count),
         CliAction::PrintState => verify::print_state(),
+        CliAction::SetLanguage { language } => {
+            settings::set_language_preference(grandhonor_core::locale::AppLanguage::from_code(language));
+            0
+        }
         CliAction::DumpPanel { language } => {
             grandhonor_core::locale::set_language_override(grandhonor_core::locale::AppLanguage::from_code(language));
             let ctx = menu_builder::HostContext {
