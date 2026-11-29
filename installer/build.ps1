@@ -12,13 +12,14 @@ $version = $Matches[1]
 $payload = Join-Path $root "obj\installer-runtime-$version"
 $target = Join-Path $root 'target'
 
-$compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
-$iscc = if ($compiler) {
-    $compiler.Source
-} else {
-    @(Join-Path $env:ProgramFiles 'Inno Setup 7\ISCC.exe'
-        Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 7\ISCC.exe') |
-        Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+# Inno Setup 7 first: a runner image may also carry Inno Setup 6 on PATH, which lacks the
+# Windows 11 wizard features and the Chinese messages this script uses.
+$iscc = @(Join-Path $env:ProgramFiles 'Inno Setup 7\ISCC.exe'
+    Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 7\ISCC.exe') |
+    Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (!$iscc) {
+    $compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+    if ($compiler -and (Split-Path -Parent $compiler.Source) -match 'Inno Setup 7') { $iscc = $compiler.Source }
 }
 if (!$iscc) { throw 'Inno Setup 7 is required.' }
 
