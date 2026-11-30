@@ -17,7 +17,7 @@ Fn 键、电池养护、风扇与传感器、屏幕色彩与驱动 —— 无需
 
 ### [⬇ 下载 GrandHonor](https://github.com/TheToxicFactory/GrandHonor/releases/latest)
 
-<img src="docs/images/overview.png" width="760" alt="GrandHonor 面板：电源、显示、键盘、触控板与系统">
+<img src="docs/images/overview.png" width="760" alt="GrandHonor 的电源、触控板和系统设置页面">
 
 </div>
 

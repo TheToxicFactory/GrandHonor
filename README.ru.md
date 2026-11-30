@@ -17,7 +17,7 @@
 
 ### [⬇ Скачать GrandHonor](https://github.com/TheToxicFactory/GrandHonor/releases/latest)
 
-<img src="docs/images/overview.png" width="760" alt="Панель GrandHonor: питание, экран, клавиатура, тачпад и система">
+<img src="docs/images/overview.png" width="760" alt="Вкладки GrandHonor для питания, тачпада и системных настроек">
 
 </div>
 

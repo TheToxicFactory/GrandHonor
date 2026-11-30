@@ -6,6 +6,8 @@ GrandHonor lives in the tray, next to the clock. **Click** the **H** icon to ope
 
 Changes made with keys and from the tray show a short notice above the taskbar. Turn notices off in **System → On-screen notices**; reminders and battery notices then arrive as Windows notifications.
 
+The panel opens from its tray icon. Short notices appear in a capsule above the taskbar. Turning off animation effects in Windows makes the panel and notices appear immediately.
+
 <img src="images/osd.png" width="460" alt="On-screen notices">
 
 ---

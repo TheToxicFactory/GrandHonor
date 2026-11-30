@@ -33,8 +33,8 @@ use std::mem::size_of;
 use std::sync::Arc;
 use std::time::Duration;
 
-const FLYOUT_WIDTH: f32 = 760.0;
-const FLYOUT_HEIGHT: f32 = 640.0;
+const FLYOUT_WIDTH: f32 = 860.0;
+const FLYOUT_HEIGHT: f32 = 680.0;
 const EDGE_MARGIN: f32 = 12.0;
 
 /// Holds a reading steady: a new value is shown only when it differs by at least `step` or
@@ -181,6 +181,7 @@ struct Panel {
     /// on every hide so only the latest hide's timer ends the process.
     hidden: bool,
     hide_generation: u64,
+    reveal: Option<PanelReveal>,
     /// Whether the window frame colour was applied for the dark (true) or light theme.
     framed_dark: Option<bool>,
     /// Position (0–1) of the slider knob while it is dragged, and the stop last sent.
@@ -210,15 +211,104 @@ enum Reply {
     Telemetry(TelemetrySummary),
 }
 
+/// A temporary window region reveals the system backdrop and its content together.
+struct PanelReveal {
+    hwnd: windows::Win32::Foundation::HWND,
+    size: (i32, i32),
+    anchor: (i32, i32),
+    scale: f32,
+    start: std::time::Instant,
+    closing_from: Option<f32>,
+}
+
+impl PanelReveal {
+    fn begin(window: &Window) -> Option<Self> {
+        use windows::Win32::Foundation::{HWND, RECT};
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
+        let hwnd = HWND(window_hwnd(window)? as *mut _);
+        let mut enabled = 0i32;
+        let mut rect = RECT::default();
+        unsafe {
+            SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&raw mut enabled).cast()), Default::default()).ok()?;
+            GetWindowRect(hwnd, &mut rect).ok()?;
+        }
+        if enabled == 0 { return None; }
+        let size = (rect.right - rect.left, rect.bottom - rect.top);
+        if size.0 <= 0 || size.1 <= 0 { return None; }
+        let anchor = parse_tray_rect().map_or(size, |tray| (
+            tray.left.midpoint(tray.right).saturating_sub(rect.left).clamp(0, size.0),
+            tray.top.midpoint(tray.bottom).saturating_sub(rect.top).clamp(0, size.1),
+        ));
+        Some(Self { hwnd, size, anchor, scale: window.scale_factor(), start: std::time::Instant::now(), closing_from: None })
+    }
+
+    fn progress(&self) -> f32 {
+        let elapsed = self.start.elapsed().as_secs_f32();
+        match self.closing_from {
+            Some(from) => (from - elapsed / 0.22).max(0.0),
+            None => (elapsed / 0.42).min(1.0),
+        }
+    }
+
+    fn step(&self) -> bool {
+        use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
+        let t = self.progress();
+        if (self.closing_from.is_none() && t >= 1.0) || (self.closing_from.is_some() && t <= 0.0) { return false; }
+        let expand = |span: i32, seed: f32, progress: f32| {
+            let seed = (seed * self.scale).min(span as f32);
+            (span as f32 - (span as f32 - seed) * (1.0 - progress).powi(3)).round() as i32
+        };
+        let (w, h) = self.size;
+        let width = expand(w, 44.0, t);
+        let height = expand(h, 20.0, ((t - 0.08) / 0.92).max(0.0));
+        let left = (self.anchor.0 - width / 2).clamp(0, w - width);
+        let top = (self.anchor.1 - height / 2).clamp(0, h - height);
+        let diameter = ((16.0 + 20.0 * (1.0 - t)) * self.scale).round() as i32;
+        unsafe {
+            let region = CreateRoundRectRgn(left, top, left + width, top + height, diameter, diameter);
+            if region.0.is_null() { return false; }
+            // Windows owns a successfully installed region.
+            if SetWindowRgn(self.hwnd, Some(region), true) == 0 {
+                let _ = DeleteObject(region.into());
+                return false;
+            }
+        }
+        true
+    }
+}
+
+impl Drop for PanelReveal {
+    fn drop(&mut self) {
+        unsafe { windows::Win32::Graphics::Gdi::SetWindowRgn(self.hwnd, None, true); }
+    }
+}
+
 /// How long a hidden panel stays warm before its process exits.
 const WARM_FOR: Duration = Duration::from_secs(60);
 
 impl Panel {
+    fn close_from_control(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.reveal.as_ref().map_or(1.0, PanelReveal::progress);
+        if self.reveal.is_none() {
+            self.reveal = PanelReveal::begin(window);
+        }
+        if let Some(reveal) = &mut self.reveal {
+            if reveal.closing_from.is_none() {
+                reveal.closing_from = Some(from);
+                reveal.start = std::time::Instant::now();
+                cx.notify();
+            }
+        } else {
+            window.remove_window();
+        }
+    }
+
     fn hide_warm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(hwnd) = window_hwnd(window) else {
             window.remove_window();
             return;
         };
+        self.reveal = None;
         self.hidden = true;
         self.hide_generation += 1;
         let generation = self.hide_generation;
@@ -710,7 +800,7 @@ impl Palette {
                     Backdrop::Blur => 0x202020c8,
                     Backdrop::Opaque => 0x202020ff,
                 },
-                layer: 0x3a3a3a4c,
+                layer: 0xffffff09,
                 layer_stroke: 0x0000001a,
                 group: 0xffffff0d,
                 group_hover: 0xffffff15,
@@ -1078,6 +1168,15 @@ struct Ctx<'a> {
 
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(reveal) = &self.reveal {
+            if reveal.step() {
+                window.request_animation_frame();
+            } else if reveal.closing_from.is_some() {
+                window.remove_window();
+            } else {
+                self.reveal = None;
+            }
+        }
         // Windows keeps a 1 px frame around the window: a faint hairline in the theme's tone.
         let dark = matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark);
         if self.framed_dark != Some(dark) {
@@ -1104,7 +1203,7 @@ impl Render for Panel {
                         panel.path.pop();
                         cx.notify();
                     }
-                    "escape" => window.remove_window(),
+                    "escape" => panel.close_from_control(window, cx),
                     "tab" if ev.keystroke.modifiers.shift => window.focus_prev(),
                     "tab" => window.focus_next(),
                     _ => return,
@@ -1177,7 +1276,7 @@ impl Render for Panel {
         // item per tab with the accent indicator that slides to the chosen one. A narrow
         // window (small screen) keeps the icons only.
         let compact = f32::from(window.bounds().size.width) < 620.0;
-        let nav_width = if compact { 64.0 } else { 236.0 };
+        let nav_width = if compact { 64.0 } else { 200.0 };
         const NAV_ITEM: f32 = 40.0;
         const NAV_GAP: f32 = 4.0;
         let selected_tab = snapshot
@@ -1292,7 +1391,7 @@ impl Render for Panel {
                         )
                         // Only an active special profile (Performance, HUNTER) earns a badge.
                         .when(!self.disconnected && mode_active, |el| {
-                            el.child(div().flex().pt(px(4.)).child(badge_pill(tel.mode_label.clone(), true, palette)))
+                            el.child(div().flex().pt(px(4.)).child(badge_pill(tel.mode_label.clone(), false, palette)))
                         }),
                 )
             });
@@ -1345,6 +1444,7 @@ impl Render for Panel {
             s.badge.clone().map(|b| (b, s.kind.as_deref() == Some("driver-update")))
         });
         let section_help = self.selected().filter(|_| depth > 1).and_then(|s| s.help.clone());
+        let close_panel = panel_entity.clone();
         let title_bar = div()
             .flex_none()
             .flex()
@@ -1371,7 +1471,9 @@ impl Render for Panel {
                             .when_some(section_badge, |el, (b, accented)| el.child(badge_pill(b, accented, palette))),
                     )
                     .child(
-                        control("close-btn", palette, |window, _| window.remove_window())
+                        control("close-btn", palette, move |window, cx| {
+                            let _ = close_panel.update(cx, |panel, cx| panel.close_from_control(window, cx));
+                        })
                             .flex()
                             .flex_none()
                             .items_center()
@@ -1475,19 +1577,7 @@ impl Render for Panel {
             .child(title_bar)
             .child(pane);
 
-        // The whole panel settles in once when it opens: fade and a short rise.
-        root.child(
-            div()
-                .size_full()
-                .flex()
-                .child(nav)
-                .child(page)
-                .with_animation(
-                    "panel-enter",
-                    Animation::new(Duration::from_millis(300)).with_easing(ease_out),
-                    |el, d| el.opacity(d).relative().top(px((1.0 - d) * 10.0)),
-                ),
-        )
+        root.child(div().size_full().flex().child(nav).child(page))
     }
 }
 
@@ -2087,7 +2177,9 @@ fn render_segment_bar(container: &ControlItem, base_idx: usize, ctx: &Ctx, cx: &
                 div()
                     .size_full()
                     .rounded(px(radius))
-                    .bg(rgba(palette.accent)),
+                    .bg(rgba(palette.group_hover))
+                    .flex().items_end().justify_center()
+                    .child(div().w(px(18.)).h(px(3.)).rounded_full().bg(rgba(palette.accent))),
             );
         track = track.child(if from.is_some() {
             pill.with_animation(
@@ -2129,7 +2221,7 @@ fn render_segment_bar(container: &ControlItem, base_idx: usize, ctx: &Ctx, cx: &
                     div()
                         .text_size(px(14.))
                         .font_weight(if child.selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                        .text_color(rgba(if child.selected { palette.accent_text } else { palette.text }))
+                        .text_color(rgba(palette.text))
                         .truncate()
                         .child(child.text.clone()),
                 ),
@@ -3017,7 +3109,9 @@ fn main() {
                             refresh_accent();
                             cx.notify();
                             if panel.hidden {
+                                setup_window_chrome(window);
                                 panel.hidden = false;
+                                panel.reveal = PanelReveal::begin(window);
                                 panel.request(0, cx);
                             }
                         } else if panel.was_active && !capture && !panel.busy {
@@ -3060,6 +3154,7 @@ fn main() {
             sensors_expanded: false,
                         hidden: false,
                         hide_generation: 0,
+                        reveal: PanelReveal::begin(window),
                     };
                     panel.request(0, cx);
                     panel.start_telemetry(cx);

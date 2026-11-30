@@ -17,7 +17,7 @@ Fn keys, battery care, fans and sensors, display colour and drivers — without 
 
 ### [⬇ Download GrandHonor](https://github.com/TheToxicFactory/GrandHonor/releases/latest)
 
-<img src="docs/images/overview.png" width="760" alt="GrandHonor panel: Power, Display, Keyboard, Touchpad and System">
+<img src="docs/images/overview.png" width="760" alt="GrandHonor tabs for power, touchpad and system settings">
 
 </div>
 

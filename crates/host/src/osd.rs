@@ -39,14 +39,14 @@ const HOLD_MS: u32 = 1_500;
 /// run at the display rate: 120 steps per second on a 120 Hz panel, 60 on a 60 Hz one.
 const FADE_IN_MS: f32 = 260.0;
 const FADE_OUT_MS: f32 = 240.0;
-const RISE: f32 = 14.0; // logical px the HUD rises while appearing
+const RISE: f32 = 36.0; // logical px the HUD rises while appearing
 
 /// HUD geometry in logical pixels (scaled by the monitor DPI).
-const BOX: f32 = 172.0;
-const RADIUS: f32 = 8.0; // Windows 11 overlay corners
-const ICON: f32 = 60.0;
-const ICON_TOP: f32 = 30.0;
-const LIFT: f32 = 96.0; // distance of the plate above the work-area bottom
+const WIDTH: f32 = 264.0;
+const HEIGHT: f32 = 68.0;
+const ICON: f32 = 28.0;
+const ICON_TOP: f32 = 20.0;
+const LIFT: f32 = 16.0; // distance of the plate above the work-area bottom
 const MARGIN: f32 = 24.0; // transparent room around the plate for its shadow
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -291,6 +291,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         }
                     });
                 } else {
+                    FRAME.with(|slot| {
+                        if let Some(frame) = slot.borrow_mut().as_mut() {
+                            frame.alpha = 0;
+                            blend(hwnd, frame);
+                        }
+                    });
+                    unsafe { let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE); }
                     animate(hwnd, true);
                 }
                 unsafe {
@@ -330,9 +337,12 @@ unsafe extern "system" {
 fn animate(hwnd: HWND, appear: bool) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{PM_NOREMOVE, PeekMessageW};
     let total = if appear { FADE_IN_MS } else { FADE_OUT_MS };
+    use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
+    let mut enabled = 1i32;
+    let _ = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&raw mut enabled).cast()), Default::default()) };
     let start = std::time::Instant::now();
-    loop {
-        let t = (start.elapsed().as_secs_f32() * 1000.0 / total).min(1.0);
+    let finished = loop {
+        let t = if enabled == 0 { 1.0 } else { (start.elapsed().as_secs_f32() * 1000.0 / total).min(1.0) };
         let fade = 1.0 - (1.0 - t).powi(3);
         let (level, travel) = if appear {
             // Back-out spring: a ≈4 % overshoot above the resting place, then settle.
@@ -340,29 +350,47 @@ fn animate(hwnd: HWND, appear: bool) -> bool {
             let spring = 1.0 + 2.2 * x * x * x + 1.2 * x * x;
             (fade, 1.0 - spring)
         } else {
-            (1.0 - fade, -0.35 * fade)
+            (1.0 - t * t, t * t)
         };
         let stop = FRAME.with(|slot| {
             let mut slot = slot.borrow_mut();
             let Some(frame) = slot.as_mut() else { return true };
             frame.alpha = (level.clamp(0.0, 1.0) * 255.0).round() as u8;
             let offset = (travel * frame.rise as f32).round() as i32;
+            // Shape the cached pixels; text and icons retain their original sampling.
+            if t < 1.0 {
+                use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
+                let openness = if appear { fade } else { 1.0 - t * t };
+                let width = frame.size.cx;
+                let height = frame.size.cy;
+                let inset_x = (0.43 * width as f32 * (1.0 - openness)) as i32;
+                let inset_y = (0.33 * height as f32 * (1.0 - openness)) as i32;
+                unsafe {
+                    let radius = height - 2 * inset_y;
+                    let region = CreateRoundRectRgn(inset_x, inset_y, width-inset_x, height-inset_y, radius, radius);
+                    if !region.0.is_null() && SetWindowRgn(hwnd, Some(region), false) == 0 {
+                        let _ = DeleteObject(region.into());
+                    }
+                }
+            }
             blend_at(hwnd, frame, POINT { x: frame.pos.x, y: frame.pos.y + offset });
             false
         });
         if stop || t >= 1.0 {
-            return true;
+            break true;
         }
-        if !appear {
+        {
             let mut msg = MSG::default();
             if unsafe { PeekMessageW(&mut msg, Some(hwnd), WM_OSD_SHOW, WM_OSD_SHOW, PM_NOREMOVE) }.as_bool() {
-                return false;
+                break false;
             }
         }
         if unsafe { DwmFlush() } < 0 {
             std::thread::sleep(std::time::Duration::from_millis(8));
         }
-    }
+    };
+    unsafe { windows::Win32::Graphics::Gdi::SetWindowRgn(hwnd, None, false); }
+    finished
 }
 
 #[link(name = "shcore")]
@@ -461,10 +489,15 @@ fn look_for(theme: Option<bool>) -> Look {
         (u32::from(palette[at]) << 16) | (u32::from(palette[at + 1]) << 8) | u32::from(palette[at + 2])
     })
     .unwrap_or(if light { 0x00_5F_B8 } else { 0x60_CD_FF });
+    let transparent = user_value(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        "EnableTransparency", RRF_RT_REG_DWORD, &mut word,
+    ).is_some_and(|_| u32::from_le_bytes(word) != 0);
+    let alpha = if transparent { 0xeb00_0000 } else { 0xff00_0000 };
     if light {
-        Look { plate: 0xFA_F9_F9_F9, stroke: 0x1F_00_00_00, ink: 0x1B_1B_1B, accent }
+        Look { plate: alpha | 0x00_F9_F9_F9, stroke: 0x1F_00_00_00, ink: 0x1B_1B_1B, accent }
     } else {
-        Look { plate: 0xFA_2C_2C_2C, stroke: 0x24_FF_FF_FF, ink: 0xFF_FF_FF, accent }
+        Look { plate: alpha | 0x00_2C_2C_2C, stroke: 0x24_FF_FF_FF, ink: 0xFF_FF_FF, accent }
     }
 }
 
@@ -484,12 +517,16 @@ unsafe fn render_with(notice: &Notice, look: Look, dpi: Option<u32>) -> Option<F
         let _ = GetDpiForMonitor(monitor.0 as isize, 0, &mut dx, &mut dy);
         let dpi = dpi.unwrap_or(dx).max(96);
         let s = dpi as f32 / 96.0;
-        let side = (BOX * s).round() as i32;
+        let compact = notice.level.is_none() && notice.text.chars().count() <= 14;
+        let width = if compact { 214.0 } else { WIDTH };
+        let side = (width * s).round() as i32;
         let margin = (MARGIN * s).round() as i32;
         let full = side + 2 * margin;
+        let height = (HEIGHT * s).round() as i32;
+        let rows = height + 2 * margin;
         let work = info.rcWork;
         let plate_x = work.left + (work.right - work.left - side) / 2;
-        let plate_y = work.bottom - side - (LIFT * s).round() as i32;
+        let plate_y = work.bottom - height - (LIFT * s).round() as i32;
         let pos = POINT { x: plate_x - margin, y: plate_y - margin };
 
         let ink: u32 = look.ink;
@@ -497,7 +534,7 @@ unsafe fn render_with(notice: &Notice, look: Look, dpi: Option<u32>) -> Option<F
         let header = BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
             biWidth: full,
-            biHeight: -full,
+            biHeight: -rows,
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_RGB.0,
@@ -508,7 +545,7 @@ unsafe fn render_with(notice: &Notice, look: Look, dpi: Option<u32>) -> Option<F
         let bitmap = CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
         let dc = CreateCompatibleDC(None);
         let old = SelectObject(dc, HGDIOBJ(bitmap.0));
-        let len = (full * full * 4) as usize;
+        let len = (full * rows * 4) as usize;
         let progress = matches!(notice.level, Some(Level::Progress(_)));
         let cached = progress && PROGRESS_SHADOW.with(|slot| {
             let slot = slot.borrow();
@@ -524,7 +561,7 @@ unsafe fn render_with(notice: &Notice, look: Look, dpi: Option<u32>) -> Option<F
         }
 
         let mut image: *mut c_void = std::ptr::null_mut();
-        GdipCreateBitmapFromScan0(full, full, full * 4, PIXEL_FORMAT_32BPP_PARGB, bits, &mut image);
+        GdipCreateBitmapFromScan0(full, rows, full * 4, PIXEL_FORMAT_32BPP_PARGB, bits, &mut image);
         let mut g: *mut c_void = std::ptr::null_mut();
         GdipGetImageGraphicsContext(image, &mut g);
         GdipSetSmoothingMode(g, SMOOTHING_ANTIALIAS);
@@ -534,11 +571,11 @@ unsafe fn render_with(notice: &Notice, look: Look, dpi: Option<u32>) -> Option<F
 
         let f = side as f32;
         let m = margin as f32;
-        let radius = RADIUS * s;
+        let radius = height as f32 / 2.0;
 
         // 1. Drop shadow: the plate shape, lower by 8 px, blurred on the CPU.
         if !cached {
-            let shadow = rounded_rect(m, m + 8.0 * s, f, f, radius);
+            let shadow = rounded_rect(m, m + 5.0 * s, f, height as f32, radius);
             let mut shadow_fill: *mut c_void = std::ptr::null_mut();
             GdipCreateSolidFill(0x59_00_00_00, &mut shadow_fill);
             GdipFillPath(g, shadow_fill, shadow);
@@ -546,14 +583,14 @@ unsafe fn render_with(notice: &Notice, look: Look, dpi: Option<u32>) -> Option<F
             GdipDeletePath(shadow);
             GdipFlush(g, 1);
             let pixels = std::slice::from_raw_parts_mut(bits.cast(), len);
-            blur_shadow(pixels, full as usize, full as usize, (6.0 * s).round() as usize);
+            blur_shadow(pixels, full as usize, rows as usize, (6.0 * s).round() as usize);
             if progress {
                 PROGRESS_SHADOW.with(|slot| *slot.borrow_mut() = Some((dpi, pixels.to_vec())));
             }
         }
 
         // 2. The plate.
-        let plate = rounded_rect(m + 0.5, m + 0.5, f - 1.0, f - 1.0, radius);
+        let plate = rounded_rect(m + 0.5, m + 0.5, f - 1.0, height as f32 - 1.0, radius);
         let mut fill: *mut c_void = std::ptr::null_mut();
         GdipCreateSolidFill(look.plate, &mut fill);
         GdipFillPath(g, fill, plate);
@@ -568,7 +605,7 @@ unsafe fn render_with(notice: &Notice, look: Look, dpi: Option<u32>) -> Option<F
 
         // 4. The icon, scaled from its 24×24 grid.
         let k = ICON * s / 24.0;
-        let ox = m + (f - ICON * s) / 2.0;
+        let ox = m + 18.0 * s;
         let oy = m + ICON_TOP * s;
         let mut pen: *mut c_void = std::ptr::null_mut();
         GdipCreatePen1(0xFF_00_00_00 | ink, 1.5 * k, UNIT_PIXEL, &mut pen);
@@ -582,7 +619,7 @@ unsafe fn render_with(notice: &Notice, look: Look, dpi: Option<u32>) -> Option<F
         }
         GdipDeletePen(pen);
 
-        // 5. Label: Segoe UI Semibold, centred, up to two lines.
+        // 5. Label to the right of the icon; reserve a line below it for levels.
         let chinese = grandhonor_core::locale::language() == grandhonor_core::locale::AppLanguage::Chinese;
         let family = label_family(chinese);
         let mut font: *mut c_void = std::ptr::null_mut();
@@ -592,13 +629,15 @@ unsafe fn render_with(notice: &Notice, look: Look, dpi: Option<u32>) -> Option<F
         GdipStringFormatGetGenericTypographic(&mut typographic);
         let mut format: *mut c_void = std::ptr::null_mut();
         GdipCloneStringFormat(typographic, &mut format);
-        GdipSetStringFormatAlign(format, STRING_ALIGN_CENTER);
+        GdipDeleteStringFormat(typographic);
+        GdipSetStringFormatAlign(format, 0); // StringAlignmentNear
         GdipSetStringFormatLineAlign(format, STRING_ALIGN_CENTER);
         let mut text_brush: *mut c_void = std::ptr::null_mut();
         GdipCreateSolidFill(0xF0_00_00_00 | ink, &mut text_brush);
-        let label_top = oy + ICON * s + 12.0 * s;
-        let label_height = 38.0 * s;
-        let rect = RectF { x: m + 14.0 * s, y: label_top, w: f - 28.0 * s, h: label_height };
+        let label_left = m + 60.0 * s;
+        let label_top = m + if notice.level.is_some() { 5.0 * s } else { 0.0 };
+        let label_height = if notice.level.is_some() { 43.0 * s } else { height as f32 };
+        let rect = RectF { x: label_left, y: label_top, w: f - 80.0 * s, h: label_height };
         let text: Vec<u16> = notice.text.encode_utf16().collect();
         GdipDrawString(g, text.as_ptr(), text.len() as i32, font, &rect, format, text_brush);
         GdipDeleteBrush(text_brush);
@@ -607,13 +646,14 @@ unsafe fn render_with(notice: &Notice, look: Look, dpi: Option<u32>) -> Option<F
 
         // 6. Segments for hardware levels, a continuous bar for playback position.
         if let Some(Level::Steps(filled, total)) = notice.level && total > 0 {
-            let seg_w = 24.0 * s;
-            let gap = 5.0 * s;
+            let slot = rect.w / f32::from(total);
+            let gap = (5.0 * s).min(slot * 0.2);
+            let seg_w = (24.0 * s).min(slot - gap);
             let seg_h = 5.0 * s;
-            let width = total as f32 * seg_w + (total as f32 - 1.0) * gap;
+
             let y = label_top + label_height + 2.0 * s;
             for i in 0..total {
-                let x = m + (f - width) / 2.0 + i as f32 * (seg_w + gap);
+                let x = label_left + i as f32 * (seg_w + gap);
                 let color = if i < filled { 0xFF_00_00_00 | look.accent } else { 0x3D_00_00_00 | ink };
                 let mut brush: *mut c_void = std::ptr::null_mut();
                 GdipCreateSolidFill(color, &mut brush);
@@ -623,8 +663,8 @@ unsafe fn render_with(notice: &Notice, look: Look, dpi: Option<u32>) -> Option<F
                 GdipDeleteBrush(brush);
             }
         } else if let Some(Level::Progress(fraction)) = notice.level {
-            let width = f - 46.0 * s;
-            let x = m + (f - width) / 2.0;
+            let width = rect.w;
+            let x = label_left;
             let y = label_top + label_height + 2.0 * s;
             let h = 5.0 * s;
             let filled = width * fraction;
@@ -643,7 +683,7 @@ unsafe fn render_with(notice: &Notice, look: Look, dpi: Option<u32>) -> Option<F
 
         GdipDeleteGraphics(g);
         GdipDisposeImage(image);
-        Some(Frame { dc, bitmap, old, pos, size: SIZE { cx: full, cy: full }, alpha: 255, rise: (RISE * s).round() as i32, bits })
+        Some(Frame { dc, bitmap, old, pos, size: SIZE { cx: full, cy: rows }, alpha: 255, rise: (RISE * s).round() as i32, bits })
     }
 }
 
@@ -988,20 +1028,21 @@ pub fn sheet(path: &std::path::Path) -> Result<(), String> {
         if GdiplusStartup(&mut token, &input, std::ptr::null_mut()) != 0 {
             return Err("GDI+ did not start".into());
         }
-        let mut tiles: Vec<(usize, Vec<u8>)> = Vec::new();
+        let mut tiles: Vec<(usize, usize, Vec<u8>)> = Vec::new();
         for light in [false, true] {
             for notice in &samples {
                 let frame = render_with(notice, look_for(Some(light)), Some(144)).ok_or("render failed")?;
                 let side = frame.size.cx as usize;
-                let pixels = std::slice::from_raw_parts(frame.bits.cast::<u8>(), side * side * 4).to_vec();
-                tiles.push((side, pixels));
+                let pixels = std::slice::from_raw_parts(frame.bits.cast::<u8>(), side * frame.size.cy as usize * 4).to_vec();
+                tiles.push((side, frame.size.cy as usize, pixels));
             }
         }
-        let side = tiles[0].0;
+        let cell_width = tiles.iter().map(|tile| tile.0).max().unwrap_or(0);
         let gap = 12usize;
         let (cols, rows) = (samples.len(), 2usize);
-        let width = cols * side + (cols + 1) * gap;
-        let height = rows * side + (rows + 1) * gap;
+        let width = cols * cell_width + (cols + 1) * gap;
+        let tile_height = tiles[0].1;
+        let height = rows * tile_height + (rows + 1) * gap;
         let mut canvas = vec![0u8; width * height * 3];
         // Backdrops in the spirit of the Windows 11 wallpapers: deep blue under dark, pale under light.
         for y in 0..height {
@@ -1015,11 +1056,11 @@ pub fn sheet(path: &std::path::Path) -> Result<(), String> {
                 }
             }
         }
-        for (index, (_, pixels)) in tiles.iter().enumerate() {
+        for (index, &(side, _, ref pixels)) in tiles.iter().enumerate() {
             let (col, row) = (index % cols, index / cols);
-            let ox = gap + col * (side + gap);
-            let oy = gap + row * (side + gap);
-            for y in 0..side {
+            let ox = gap + col * (cell_width + gap) + (cell_width - side) / 2;
+            let oy = gap + row * (tile_height + gap);
+            for y in 0..tile_height {
                 for x in 0..side {
                     let src = (y * side + x) * 4;
                     let alpha = pixels[src + 3] as u32;
