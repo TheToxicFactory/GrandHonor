@@ -121,3 +121,7 @@ Fn 键、电池养护、风扇与传感器、屏幕色彩与驱动 —— 无需
 
 GrandHonor 是基于 [MIT 许可证](LICENSE)的免费开源软件。<br>
 GrandHonor 是独立项目，与荣耀终端有限公司无关，也未获其认可。HONOR 与 MagicBook 是其所有者的商标。
+
+### 发布记录与后续工作
+
+[版本历史](CHANGELOG.md) · [2.8.3 说明](docs/releases/v2.8.3.md) · [研发交接记录（俄文）](docs/CONTINUITY.ru.md) · [路线图（俄文）](docs/ROADMAP.ru.md)。已验证的候选版本为 **2.8.3**。构建完成不等于已发布 GitHub Release；未经硬件验证的功能不列为已完成。

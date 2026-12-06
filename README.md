@@ -121,3 +121,7 @@ The release link above continues to point to the published version. Changes on t
 
 GrandHonor is free and open source under the [MIT License](LICENSE).<br>
 GrandHonor is an independent project and is not affiliated with or endorsed by HONOR Device Co., Ltd. HONOR and MagicBook are trademarks of their owner.
+
+### Release status and project continuity
+
+[Changelog](CHANGELOG.md) · [2.8.3 release notes](docs/releases/v2.8.3.md) · [Work history and agent handoff (RU)](docs/CONTINUITY.ru.md) · [Roadmap](docs/ROADMAP.ru.md). The latest verified candidate is **2.8.3**; a published GitHub release is a separate state from the candidate build. Unverified hardware functionality is not advertised as complete.

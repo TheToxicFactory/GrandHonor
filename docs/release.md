@@ -96,3 +96,11 @@ When a user reports failure, ask for the operation, application version, Windows
 build and redacted relevant log. Device reports can include process names, paths,
 hardware identities and event details; the user should review them before sharing.
 Security problems belong in the repository's private advisory flow.
+
+## 2.8.3 checkpoint and release record
+
+- Source under review: `aa6d15e140fa4a1c3aac058abe650ee161c9ad3c`; Windows CI [47653674186](https://github.com/TheToxicFactory/GrandHonor/actions/runs/47653674186) passed all required jobs and finalized unsigned candidate artifacts.
+- Read [the version-specific notes](releases/v2.8.3.md), [continuity log](CONTINUITY.ru.md), and [roadmap](ROADMAP.ru.md) before tagging or publishing.
+- Firmware/HDR/NFC/PL1-PL2/VSR physical acceptance remains incomplete. Any 2.8.3 publication must clearly state this; do not imply feature completion.
+- Releasing requires a real `v2.8.3` Git tag **on the merged, validated commit** and its `release` Actions job to complete. GitHub Actions cannot publish assets merely because a PR workflow succeeded. If a tag-triggered build differs from the earlier candidate, record its new hashes and pass/fail independently.
+- Never re-use the hash of an older candidate when a new commit is tagged. Never say GitHub Release is published until `GET /releases/tags/v2.8.3` confirms the asset names and checksums.
