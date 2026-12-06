@@ -304,33 +304,52 @@ fn read_central_directory<R: Read + Seek>(
     reader: &mut R,
     file_len: u64,
 ) -> io::Result<Vec<ZipEntryMeta>> {
+    // EOCD is 22 bytes before its optional comment. A saturating subtraction still
+    // includes index zero for a shorter file and would turn an import error into a panic.
+    if file_len < 22 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Truncated ZIP end record"));
+    }
     let tail_len = file_len.min(65_557) as usize;
     reader.seek(SeekFrom::Start(file_len - tail_len as u64))?;
     let mut tail = vec![0u8; tail_len];
     reader.read_exact(&mut tail)?;
 
-    let eocd_pos = (0..=tail_len.saturating_sub(22))
+    let eocd_pos = (0..=tail_len - 22)
         .rev()
-        .find(|&i| tail[i..i + 4] == [0x50, 0x4B, 0x05, 0x06])
+        .find(|&i| {
+            tail[i..i + 4] == [0x50, 0x4B, 0x05, 0x06]
+                && i + 22 + read_u16_le(&tail[i + 20..i + 22]) as usize == tail_len
+        })
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid ZIP archive"))?;
 
     let eocd = &tail[eocd_pos..];
+    if read_u16_le(&eocd[4..6]) != 0
+        || read_u16_le(&eocd[6..8]) != 0
+        || read_u16_le(&eocd[8..10]) != read_u16_le(&eocd[10..12])
+    {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "Split ZIP archives are not supported"));
+    }
+    let eocd_abs_offset = file_len - tail_len as u64 + eocd_pos as u64;
     let total_entries_16 = read_u16_le(&eocd[10..12]) as u64;
     let cd_size_32 = read_u32_le(&eocd[12..16]) as u64;
     let cd_offset_32 = read_u32_le(&eocd[16..20]) as u64;
 
-    let (cd_offset, cd_size, total_entries) =
-        if cd_offset_32 == 0xFFFF_FFFF || total_entries_16 == 0xFFFF {
-            read_zip64_locator(reader, file_len - tail_len as u64 + eocd_pos as u64)?
+    let (cd_offset, cd_size, total_entries, directory_limit) =
+        if cd_offset_32 == 0xFFFF_FFFF || cd_size_32 == 0xFFFF_FFFF || total_entries_16 == 0xFFFF {
+            read_zip64_locator(reader, eocd_abs_offset)?
         } else {
-            (cd_offset_32, cd_size_32, total_entries_16)
+            (cd_offset_32, cd_size_32, total_entries_16, eocd_abs_offset)
         };
 
-    if cd_offset + cd_size > file_len {
+    if cd_offset.checked_add(cd_size).is_none_or(|end| end > directory_limit) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "Corrupt ZIP central directory",
         ));
+    }
+
+    if total_entries > MAX_ARCHIVE_ENTRIES as u64 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "The driver archive exceeds entry limits."));
     }
 
     // The central directory of a driver archive is small; a huge size from the header is
@@ -397,7 +416,7 @@ fn read_central_directory<R: Read + Seek>(
 fn read_zip64_locator<R: Read + Seek>(
     reader: &mut R,
     eocd_abs_offset: u64,
-) -> io::Result<(u64, u64, u64)> {
+) -> io::Result<(u64, u64, u64, u64)> {
     if eocd_abs_offset < 20 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -413,7 +432,14 @@ fn read_zip64_locator<R: Read + Seek>(
             "Invalid Zip64 locator",
         ));
     }
+    if read_u32_le(&loc[4..8]) != 0 || read_u32_le(&loc[16..20]) != 1 {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "Split Zip64 archives are not supported"));
+    }
     let eocd64_offset = read_u64_le(&loc[8..16]);
+    let locator_offset = eocd_abs_offset - 20;
+    if eocd64_offset.checked_add(56).is_none_or(|end| end > locator_offset) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid Zip64 end record offset"));
+    }
     reader.seek(SeekFrom::Start(eocd64_offset))?;
     let mut eocd64 = [0u8; 56];
     reader.read_exact(&mut eocd64)?;
@@ -423,10 +449,22 @@ fn read_zip64_locator<R: Read + Seek>(
             "Invalid Zip64 EOCD",
         ));
     }
+    let record_size = read_u64_le(&eocd64[4..12]);
+    if record_size < 44
+        || eocd64_offset.checked_add(12).and_then(|offset| offset.checked_add(record_size)) != Some(locator_offset)
+    {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid Zip64 end record size"));
+    }
+    if read_u32_le(&eocd64[16..20]) != 0
+        || read_u32_le(&eocd64[20..24]) != 0
+        || read_u64_le(&eocd64[24..32]) != read_u64_le(&eocd64[32..40])
+    {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "Split Zip64 archives are not supported"));
+    }
     let total_entries = read_u64_le(&eocd64[32..40]);
     let cd_size = read_u64_le(&eocd64[40..48]);
     let cd_offset = read_u64_le(&eocd64[48..56]);
-    Ok((cd_offset, cd_size, total_entries))
+    Ok((cd_offset, cd_size, total_entries, eocd64_offset))
 }
 
 fn apply_zip64_extra(
@@ -536,6 +574,83 @@ fn extract_entry<R: Read + Seek>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse(bytes: &[u8]) -> io::Result<Vec<ZipEntryMeta>> {
+        read_central_directory(&mut io::Cursor::new(bytes), bytes.len() as u64)
+    }
+
+    fn empty_zip(comment: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0u8; 22];
+        bytes[..4].copy_from_slice(&0x0605_4B50u32.to_le_bytes());
+        bytes[20..22].copy_from_slice(&(comment.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(comment);
+        bytes
+    }
+
+    #[test]
+    fn short_and_truncated_archives_return_errors_without_panicking() {
+        // Includes the exact empty/1/3/4-byte inputs that previously aborted the host.
+        for len in 0..22 {
+            let mut bytes = vec![0u8; len];
+            if len >= 4 {
+                bytes[..4].copy_from_slice(&0x0605_4B50u32.to_le_bytes());
+            }
+            assert!(parse(&bytes).is_err(), "accepted {len}-byte ZIP");
+        }
+        let valid = empty_zip(b"comment");
+        assert!(parse(&valid).unwrap().is_empty());
+        assert!(parse(&valid[..valid.len() - 1]).is_err());
+        assert!(parse(&vec![0u8; 22]).is_err());
+    }
+
+    #[test]
+    fn end_record_signature_inside_comment_is_not_a_footer() {
+        let mut comment = vec![1u8; 40];
+        comment[5..9].copy_from_slice(&0x0605_4B50u32.to_le_bytes());
+        assert!(parse(&empty_zip(&comment)).unwrap().is_empty());
+        assert!(parse(&empty_zip(&vec![42u8; u16::MAX as usize])).unwrap().is_empty());
+    }
+
+    #[test]
+    fn directory_cannot_overlap_footer_or_exceed_entry_budget() {
+        let mut bytes = empty_zip(&[]);
+        bytes[12..16].copy_from_slice(&1u32.to_le_bytes());
+        assert!(parse(&bytes).is_err());
+        bytes[12..16].fill(0);
+        let count = (MAX_ARCHIVE_ENTRIES + 1) as u16;
+        bytes[8..10].copy_from_slice(&count.to_le_bytes());
+        bytes[10..12].copy_from_slice(&count.to_le_bytes());
+        assert!(parse(&bytes).is_err());
+    }
+
+    fn zip64(cd_offset: u64, cd_size: u64) -> Vec<u8> {
+        let mut bytes = vec![0u8; 56];
+        bytes[..4].copy_from_slice(&0x0606_4B50u32.to_le_bytes());
+        bytes[4..12].copy_from_slice(&44u64.to_le_bytes());
+        bytes[40..48].copy_from_slice(&cd_size.to_le_bytes());
+        bytes[48..56].copy_from_slice(&cd_offset.to_le_bytes());
+        bytes.extend_from_slice(&0x0706_4B50u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        let mut end = empty_zip(&[]);
+        end[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+        bytes.extend_from_slice(&end);
+        bytes
+    }
+
+    #[test]
+    fn zip64_size_sentinel_and_overflow_are_checked() {
+        // Size alone can select Zip64, even when the ordinary offset/count fit.
+        assert!(parse(&zip64(0, 0)).unwrap().is_empty());
+        assert!(parse(&zip64(u64::MAX, 1)).is_err());
+        let mut bytes = zip64(0, 0);
+        bytes[64..72].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(parse(&bytes).is_err());
+        let mut bytes = zip64(0, 0);
+        bytes[4..12].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(parse(&bytes).is_err());
+    }
 
     #[test]
     fn round_trip_zip_and_reject_traversal() {

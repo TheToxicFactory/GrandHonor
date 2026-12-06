@@ -104,19 +104,25 @@ fn rgb_to_xyz(g: Gamut) -> Option<[[f64; 3]; 3]> {
 /// The panel-space matrix for a profile; None for the panel's own (native) colours.
 /// The colour profiles are computed for the ZQC-P panel (code name ZhuqueC) only.
 pub fn profile_supported() -> bool {
-    crate::hw::firmware::identity().code_name().as_deref() == Some("ZhuqueC")
+    supports_profile(crate::hw::firmware::identity().code_name().as_deref())
+}
+
+fn supports_profile(code_name: Option<&str>) -> bool {
+    code_name == Some("ZhuqueC")
 }
 
 pub fn profile_matrix(profile: ColorProfile) -> Option<[f32; 9]> {
-    if !profile_supported() {
-        return None;
-    }
+    profile_supported().then(|| panel_profile_matrix(PANEL, profile)).flatten()
+}
+
+/// Pure gamut calculation. Hardware capability is checked only at the API boundary.
+fn panel_profile_matrix(panel: Gamut, profile: ColorProfile) -> Option<[f32; 9]> {
     let target = match profile {
         ColorProfile::Native => return None,
         ColorProfile::Srgb => SRGB,
         ColorProfile::DisplayP3 => DISPLAY_P3,
     };
-    let m = mul(inverse(rgb_to_xyz(PANEL)?)?, rgb_to_xyz(target)?);
+    let m = mul(inverse(rgb_to_xyz(panel)?)?, rgb_to_xyz(target)?);
     let mut out = [0.0f32; 9];
     for i in 0..3 {
         for j in 0..3 {
@@ -274,16 +280,19 @@ mod tests {
 
     #[test]
     fn profiles_keep_white_and_narrow_the_gamut() {
-        assert!(profile_matrix(ColorProfile::Native).is_none());
+        assert!(panel_profile_matrix(PANEL, ColorProfile::Native).is_none());
+        assert!(supports_profile(Some("ZhuqueC")));
+        assert!(!supports_profile(Some("OtherModel")));
+        assert!(!supports_profile(None));
         for profile in [ColorProfile::Srgb, ColorProfile::DisplayP3] {
-            let m = profile_matrix(profile).unwrap();
+            let m = panel_profile_matrix(PANEL, profile).unwrap();
             for row in 0..3 {
                 let white: f32 = m[row * 3..row * 3 + 3].iter().sum();
                 assert!((white - 1.0).abs() < 1e-4, "{profile:?} row {row}: {white}");
             }
         }
         // sRGB red is less saturated than the panel's: its red output is < 1 and mixes green.
-        let s = profile_matrix(ColorProfile::Srgb).unwrap();
+        let s = panel_profile_matrix(PANEL, ColorProfile::Srgb).unwrap();
         assert!(s[0] < 0.95 && s[3] > 0.02);
         // Composition with a filter keeps the filter's white.
         let c = combine(matrix(DisplayFilter::EyeComfort, 5, 12), Some(s)).unwrap();

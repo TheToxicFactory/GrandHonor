@@ -22,6 +22,18 @@ use windows_core::BOOL;
 /// soon after that close is the same "toggle off" gesture and must not reopen the panel.
 const REOPEN_GUARD_MS: u64 = 400;
 
+/// Cheap invalidation for actual device/settings changes. The visible panel asks for this
+/// revision; hardware is read only after it changes, never on every animation frame.
+static STATE_REVISION: AtomicU64 = AtomicU64::new(1);
+
+pub fn invalidate_state() {
+    STATE_REVISION.fetch_add(1, Ordering::AcqRel);
+}
+
+pub fn state_revision() -> u64 {
+    STATE_REVISION.load(Ordering::Acquire)
+}
+
 pub struct PanelHost {
     ctx: HostContext,
     child: Arc<Mutex<Option<PanelProcess>>>,

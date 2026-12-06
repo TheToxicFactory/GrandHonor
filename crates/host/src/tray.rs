@@ -604,15 +604,12 @@ fn show_quick_menu(rt: &Arc<AppRuntime>, hwnd: HWND) {
         let _ = DestroyMenu(menu);
         cmd.0 as usize
     };
+    if let Some(profile) = Profile::from_code(chosen as u32) {
+        let rt = rt.clone();
+        thread::spawn(move || announce_power_choice(&rt, power::choose(profile)));
+        return;
+    }
     match chosen {
-        1..=3 => {
-            let rt = rt.clone();
-            thread::spawn(move || {
-                if let Some(profile) = Profile::from_code(chosen as u32) {
-                    announce_power_choice(&rt, power::choose(profile));
-                }
-            });
-        }
         10 => {
             settings::set_display_filter(if eye { DisplayFilter::Off } else { DisplayFilter::EyeComfort });
             crate::hw::display_filter::apply_saved();

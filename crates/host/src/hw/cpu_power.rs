@@ -5,6 +5,7 @@
 //! part of the package figure.
 
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use windows::Win32::System::Performance::{
     PDH_FMT_COUNTERVALUE, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PdhAddEnglishCounterW,
     PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhGetFormattedCounterValue, PdhOpenQueryW,
@@ -21,7 +22,31 @@ struct Query {
 // PDH handles may be used from any thread; access is serialized by the mutex.
 unsafe impl Send for Query {}
 
-static QUERY: Mutex<Option<Result<Query, ()>>> = Mutex::new(None);
+impl Drop for Query {
+    fn drop(&mut self) {
+        unsafe { let _ = PdhCloseQuery(PDH_HQUERY(self.query as *mut _)); }
+    }
+}
+
+#[derive(Default)]
+struct QueryCache {
+    query: Option<Query>,
+    attempted: Option<Instant>,
+}
+
+const RETRY_AFTER: Duration = Duration::from_secs(30);
+static QUERY: Mutex<QueryCache> = Mutex::new(QueryCache { query: None, attempted: None });
+
+fn useful_counters(counters: &[isize; 7]) -> bool {
+    counters[..4].iter().any(|c| *c != 0)
+        || (counters[4] != 0 && counters[5] != 0)
+        || counters[6] != 0
+}
+
+fn valid_status(status: u32) -> bool {
+    // PDH_CSTATUS_VALID_DATA / PDH_CSTATUS_NEW_DATA.
+    status <= 1
+}
 
 fn open() -> Result<Query, ()> {
     unsafe {
@@ -45,7 +70,7 @@ fn open() -> Result<Query, ()> {
                 *slot = counter.0 as isize;
             }
         }
-        if counters[0] == 0 {
+        if !useful_counters(&counters) {
             let _ = PdhCloseQuery(query);
             return Err(());
         }
@@ -69,9 +94,19 @@ pub struct ChipPower {
 
 pub fn read() -> ChipPower {
     let Ok(mut slot) = QUERY.lock() else { return ChipPower::default() };
-    let Some(Ok(query)) = Some(slot.get_or_insert_with(open)).map(|q| q.as_ref()) else { return ChipPower::default() };
+    let retry = slot.query.as_ref().is_none_or(|q| q.counters.contains(&0));
+    if retry && slot.attempted.is_none_or(|at| at.elapsed() >= RETRY_AFTER) {
+        slot.attempted = Some(Instant::now());
+        // A failed refresh must not discard the counters that still work.
+        if let Ok(query) = open() {
+            slot.query = Some(query);
+        }
+    }
+    let Some(query) = slot.query.as_ref() else { return ChipPower::default() };
     unsafe {
         if PdhCollectQueryData(PDH_HQUERY(query.query as *mut _)) != 0 {
+            slot.query = None;
+            slot.attempted = Some(Instant::now());
             return ChipPower::default();
         }
         let watts = |counter: isize| -> Option<f64> {
@@ -82,13 +117,14 @@ pub fn read() -> ChipPower {
             if PdhGetFormattedCounterValue(PDH_HCOUNTER(counter as *mut _), PDH_FMT_DOUBLE, None, &mut value) != 0 {
                 return None;
             }
+            if !valid_status(value.CStatus) { return None; }
             let milliwatts = value.Anonymous.doubleValue;
             (milliwatts.is_finite() && milliwatts >= 0.0).then_some(milliwatts / 1000.0)
         };
         let raw = |counter: isize| -> Option<f64> {
             let mut value = PDH_FMT_COUNTERVALUE::default();
             (counter != 0 && PdhGetFormattedCounterValue(PDH_HCOUNTER(counter as *mut _), PDH_FMT_DOUBLE, None, &mut value) == 0)
-                .then(|| value.Anonymous.doubleValue)
+                .then(|| valid_status(value.CStatus).then(|| value.Anonymous.doubleValue)).flatten()
                 .filter(|v| v.is_finite() && *v > 0.0)
         };
         let clock_mhz = raw(query.counters[4]).zip(raw(query.counters[5])).map(|(base, percent)| (base * percent / 100.0).round() as u32);
@@ -122,7 +158,10 @@ unsafe fn largest_instance(counter: isize) -> Option<f64> {
         return None;
     }
     (0..count as usize)
-        .map(|i| unsafe { (*items.add(i)).FmtValue.Anonymous.doubleValue })
+        .filter_map(|i| unsafe {
+            let value = &(*items.add(i)).FmtValue;
+            valid_status(value.CStatus).then(|| value.Anonymous.doubleValue)
+        })
         .filter(|v| v.is_finite())
         .fold(None, |best: Option<f64>, v| Some(best.map_or(v, |b| b.max(v))))
 }
@@ -131,4 +170,20 @@ unsafe fn largest_instance(counter: isize) -> Option<f64> {
 #[allow(dead_code)]
 pub fn package_watts() -> Option<f64> {
     read().package
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn independent_counters_work_without_package_rapl() {
+        assert!(useful_counters(&[0, 0, 0, 0, 1, 2, 0]));
+        assert!(useful_counters(&[0, 0, 0, 0, 0, 0, 3]));
+        assert!(useful_counters(&[0, 1, 0, 0, 0, 0, 0]));
+        assert!(!useful_counters(&[0; 7]));
+        assert!(!useful_counters(&[0, 0, 0, 0, 1, 0, 0]));
+        assert!(valid_status(0) && valid_status(1));
+        assert!(!valid_status(0x800007d1));
+    }
 }
