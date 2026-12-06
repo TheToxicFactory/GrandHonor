@@ -85,7 +85,12 @@ try {
     [GrandHonorPanelSmoke]::SetForegroundWindow($hwnd) | Out-Null
     [GrandHonorPanelSmoke]::PostMessageW($hwnd, 0x0006, [IntPtr]1, [IntPtr]::Zero) | Out-Null
     Start-Sleep -Milliseconds 600
+    $beforeDismiss = (Read-Json $layoutFile).serial
     Click-Control 'dismiss-notice'
+    Wait-Condition {
+        $frame = Read-Json $layoutFile
+        if ($null -ne $frame -and -not $frame.busy -and $frame.serial -gt $beforeDismiss -and @($frame.controls | Where-Object id -CEQ 'dismiss-notice').Count -eq 0) { return $true }
+    } 'layout after dismissing the notice' | Out-Null
 
     foreach ($metric in @('cpu_load', 'gpu_load', 'ram_load')) {
         Click-Control "pin:$metric"
