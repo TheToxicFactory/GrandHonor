@@ -150,11 +150,14 @@ one peak is not a leak, but unexplained monotonic handle/private-memory growth i
 reason to investigate. The collector itself adds a small measurement cost. Its
 CI self-check validates the script, not GrandHonor's resource use.
 
-The panel smoke also collects five seconds of actual process CPU, memory, handles
-and threads for each synthetic page, alongside the panel's SHA-256. These short
+The panel smoke also collects fifteen seconds of actual process CPU, memory, handles
+and threads for each synthetic page after an additional two-second warmup,
+alongside the panel's SHA-256. Raw CPU time and interval duration are retained;
+the aggregate uses elapsed-time weighting. These short
 Windows runner samples are useful baseline evidence for that binary; they do not
 measure the resident host, establish leak freedom or predict laptop battery life.
-Use `-ResourceSampleSeconds` for a longer panel observation and retain the CSVs.
+Use `-ResourceSampleSeconds` and `-WarmupSeconds` for a longer observation and retain
+the CSVs. `./tools/qa/test_resources.ps1` verifies fractional CPU-time arithmetic.
 
 GPU allocation, battery energy and Modern Standby require separate Windows tools
 and a physical device. Record the power source, brightness, refresh, network state,

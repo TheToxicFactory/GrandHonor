@@ -170,7 +170,7 @@ def snapshot():
         switch('osd', 'Экранные подсказки'), switch('startup', 'Запускать с Windows', 'В fixture недоступно', disabled=True),
         heading('Язык'), item('', 'segment', children=[item('Русский', 'pill', selected=True)]),
         heading('Обновления GrandHonor'), switch('automatic', 'Проверять автоматически', 'В fixture сетевые запросы не выполняются'),
-        action('updates', 'Проверить обновление GrandHonor', 'Сейчас установлена 2.8.2; тестовые данные'),
+        action('updates', 'Проверить обновление GrandHonor', 'Тестовые данные; сетевые запросы не выполняются'),
         item('Показать тестовую ошибку', 'card', command_id=command('fixture_error', fail_action),
              help='Ошибка сохраняется после обновления до её явного закрытия'),
         action('quit', 'Выход из GrandHonor', 'В fixture кнопка не закрывает процесс', kind='danger')]
@@ -330,12 +330,21 @@ def main():
             code = process.wait()
             write_status(process, 'exited', code)
             raise SystemExit(code)
+        except BrokenPipeError:
+            # A normal WM_CLOSE may race the final response write. Only a genuine
+            # zero child exit is successful; crashes retain their nonzero status.
+            code = process.wait(timeout=10)
+            write_status(process, 'exited', code)
+            raise SystemExit(code)
         except KeyboardInterrupt:
             process.terminate()
             process.wait(timeout=10)
             write_status(process, 'interrupted', process.returncode)
         finally:
-            process.stdin.close()
+            try:
+                process.stdin.close()
+            except BrokenPipeError:
+                pass
             process.stdout.close()
 
 

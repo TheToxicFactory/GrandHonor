@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory = $true)][string]$PanelPath,
     [string]$OutputDirectory = 'obj/qa/panel',
     [ValidateRange(5, 120)][int]$TimeoutSeconds = 35,
-    [ValidateRange(1, 120)][int]$ResourceSampleSeconds = 5,
+    [ValidateRange(1, 120)][int]$ResourceSampleSeconds = 15,
+    [ValidateRange(0, 60)][int]$WarmupSeconds = 2,
     [string[]]$Tabs = @('battery', 'display', 'keyboard', 'touchpad', 'drivers', 'settings')
 )
 # Real GPUI window, synthetic provider only. Never starts the elevated host or touches hardware.
@@ -20,6 +21,8 @@ $summary = [ordered]@{
     fixture = $true
     panel = $panelFile
     panelSha256 = (Get-FileHash -LiteralPath $panelFile -Algorithm SHA256).Hash.ToLowerInvariant()
+    warmupSeconds = $WarmupSeconds
+    resourceSampleSeconds = $ResourceSampleSeconds
     scope = 'Real GPUI process/window with synthetic data; no host, firmware, Win11-specific or Narrator verification'
     reviewRequired = 'Screenshots require human visual review; color sampling only rejects blank frames'
     os = [System.Environment]::OSVersion.VersionString
@@ -126,6 +129,14 @@ public static class GrandHonorPanelSmoke {
             [GrandHonorPanelSmoke]::SetWindowPos($panelHwnd, [IntPtr](-1), 0, 0, 0, 0, 0x43) | Out-Null
             [GrandHonorPanelSmoke]::SetForegroundWindow($panelHwnd) | Out-Null
             Start-Sleep -Milliseconds 800
+            if ($WarmupSeconds -gt 0) { Start-Sleep -Seconds $WarmupSeconds }
+            # Read-only samples of this exact real panel process. The fixture and a
+            # virtual runner do not establish host cost, laptop energy or leak freedom.
+            $resourcePath = Join-Path $outputPath "resources-$tab"
+            & (Join-Path $PSScriptRoot 'measure_resources.ps1') -TargetProcessId $health.panelPid -Scenario "synthetic-panel-open-$tab" -DurationSeconds $ResourceSampleSeconds -OutputDirectory $resourcePath | Out-Host
+            $resourceSummary = Get-Content -Raw -LiteralPath (Join-Path $resourcePath 'summary.json') | ConvertFrom-Json
+            if ($resourceSummary.processes.Count -ne 1 -or $resourceSummary.processes[0].ObservedExit) { throw 'The panel exited during its resource sample.' }
+            $case.resources = [ordered]@{ summary = (Join-Path $resourcePath 'summary.json'); samples = (Join-Path $resourcePath 'samples.csv'); durationSeconds = $resourceSummary.durationSeconds }
             $bounds = [GrandHonorPanelSmoke+Rect]::new()
             if (-not [GrandHonorPanelSmoke]::GetWindowRect($panelHwnd, [ref]$bounds)) { throw 'Could not read the panel bounds.' }
             $width = $bounds.Right - $bounds.Left
@@ -151,13 +162,6 @@ public static class GrandHonorPanelSmoke {
                     throw 'Capture is blank or uniform; GPU/desktop rendering could not be verified. The PNG is retained as evidence.'
                 }
             } finally { $graphics.Dispose(); $bitmap.Dispose() }
-            # Read-only samples of this exact real panel process. The fixture and a
-            # virtual runner do not establish host cost, laptop energy or leak freedom.
-            $resourcePath = Join-Path $outputPath "resources-$tab"
-            & (Join-Path $PSScriptRoot 'measure_resources.ps1') -TargetProcessId $health.panelPid -Scenario "synthetic-panel-open-$tab" -DurationSeconds $ResourceSampleSeconds -OutputDirectory $resourcePath | Out-Host
-            $resourceSummary = Get-Content -Raw -LiteralPath (Join-Path $resourcePath 'summary.json') | ConvertFrom-Json
-            if ($resourceSummary.processes.Count -ne 1 -or $resourceSummary.processes[0].ObservedExit) { throw 'The panel exited during its resource sample.' }
-            $case.resources = [ordered]@{ summary = (Join-Path $resourcePath 'summary.json'); samples = (Join-Path $resourcePath 'samples.csv'); durationSeconds = $resourceSummary.durationSeconds }
             $case.status = 'passed'
         } catch {
             if ($case.status -ne 'blocked') { $case.status = 'failed' }
@@ -176,7 +180,18 @@ public static class GrandHonorPanelSmoke {
                 $panelProcess.Dispose()
             }
             if ($null -ne $fixtureProcess) {
-                if (-not $fixtureProcess.WaitForExit(5000)) { $fixtureProcess.Kill($true) }
+                if (-not $fixtureProcess.WaitForExit(5000)) {
+                    $fixtureProcess.Kill($true)
+                    if ($case.status -eq 'passed') { $case.status = 'failed'; $case.error = 'The fixture did not finish after panel close.' }
+                } elseif ($case.status -eq 'passed') {
+                    # Get-Process may not retain an exit code. The provider owns the
+                    # child process handle and records its actual exit code atomically.
+                    $finalHealth = Get-Content -Raw -LiteralPath $statusFile | ConvertFrom-Json
+                    $case.panelExitCode = $finalHealth.exitCode
+                    if ($fixtureProcess.ExitCode -ne 0 -or $finalHealth.phase -ne 'exited' -or $finalHealth.panelPid -ne $case.panelPid -or $finalHealth.exitCode -ne 0) {
+                        $case.status = 'failed'; $case.error = 'The panel or its fixture did not exit successfully.'
+                    }
+                }
                 $fixtureProcess.Dispose()
             }
             $results.Add([pscustomobject]$case)
