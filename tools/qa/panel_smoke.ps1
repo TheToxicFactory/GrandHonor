@@ -10,6 +10,7 @@ param(
 # Real GPUI window, synthetic provider only. Never starts the elevated host or touches hardware.
 # Exit 0 = all requested windows captured and closed normally; 1 = failure; 2 = GUI unavailable.
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'read_atomic_json.ps1')
 $panelFile = (Resolve-Path -LiteralPath $PanelPath).Path
 $outputPath = [System.IO.Path]::GetFullPath($OutputDirectory)
 New-Item -ItemType Directory -Force -Path $outputPath | Out-Null
@@ -109,7 +110,7 @@ public static class GrandHonorPanelSmoke {
             $health = $null
             do {
                 if (Test-Path -LiteralPath $statusFile) {
-                    $health = Get-Content -Raw -LiteralPath $statusFile | ConvertFrom-Json
+                    $health = Read-AtomicJson -Path $statusFile
                     $case.panelPid = $health.panelPid
                     $case.requests = $health.requests
                     $case.externalChange = $health.externalChange
@@ -186,7 +187,7 @@ public static class GrandHonorPanelSmoke {
                 } elseif ($case.status -eq 'passed') {
                     # Get-Process may not retain an exit code. The provider owns the
                     # child process handle and records its actual exit code atomically.
-                    $finalHealth = Get-Content -Raw -LiteralPath $statusFile | ConvertFrom-Json
+                    $finalHealth = Read-AtomicJson -Path $statusFile
                     $case.panelExitCode = $finalHealth.exitCode
                     if ($fixtureProcess.ExitCode -ne 0 -or $finalHealth.phase -ne 'exited' -or $finalHealth.panelPid -ne $case.panelPid -or $finalHealth.exitCode -ne 0) {
                         $case.status = 'failed'; $case.error = 'The panel or its fixture did not exit successfully.'

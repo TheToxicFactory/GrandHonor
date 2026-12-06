@@ -14,12 +14,14 @@ This verifies UI/protocol behavior only; it is not hardware evidence.
 """
 
 import argparse
+import errno
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import time
+import traceback
 
 TELEMETRY = 4294967295
 UPDATE = TELEMETRY - 1
@@ -50,6 +52,24 @@ job_until = 0.0
 job_result = ''
 action_count = 0
 slider_events = []
+diagnostic_log = None
+
+
+def write_json_atomic(path, payload):
+    """Publish a whole status, tolerating a short Windows reader/antivirus share lock."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + '.tmp')
+    temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+    for attempt in range(10):
+        try:
+            temporary.replace(path)
+            return
+        except OSError as error:
+            sharing = getattr(error, 'winerror', None) in (5, 32, 33) or error.errno in (errno.EACCES, errno.EPERM)
+            if not sharing or attempt == 9:
+                raise
+            time.sleep(0.02)
 
 
 def command(key, action):
@@ -301,11 +321,46 @@ def self_test():
                        'revision': revision, 'slider': 'commit'}))
     assert state['sdr_white'] == 480 and revision == before[1] + 1
     assert [event['phase'] for event in slider_events] == ['preview', 'commit']
-    print('Fixture protocol checks passed (no GUI or hardware was run).')
+    # A Get-Content reader without FILE_SHARE_DELETE previously made the fourth
+    # battery status replace fail on Windows, killing the otherwise healthy fixture.
+    import tempfile
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / 'status.json'
+        write_json_atomic(path, {'requests': 3})
+        replace = Path.replace
+        attempts = 0
+        def temporarily_locked(source, destination):
+            nonlocal attempts
+            attempts += 1
+            if attempts <= 2:
+                assert json.loads(path.read_text(encoding='utf-8')) == {'requests': 3}
+                raise PermissionError(errno.EACCES, 'simulated Windows sharing violation')
+            return replace(source, destination)
+        with patch.object(Path, 'replace', temporarily_locked), patch('time.sleep') as sleep:
+            write_json_atomic(path, {'requests': 4})
+            assert attempts == 3 and sleep.call_count == 2
+        assert json.loads(path.read_text(encoding='utf-8')) == {'requests': 4}
+        with patch.object(Path, 'replace', side_effect=PermissionError(errno.EACCES, 'permanent denial')) as blocked, patch('time.sleep') as sleep:
+            try:
+                write_json_atomic(path, {'requests': 5})
+                raise AssertionError('Permanent publication errors must fail the fixture')
+            except PermissionError:
+                pass
+            assert blocked.call_count == 10 and sleep.call_count == 9
+        assert json.loads(path.read_text(encoding='utf-8')) == {'requests': 4}
+        with patch.object(Path, 'replace', side_effect=OSError(errno.ENOSPC, 'full disk')) as blocked, patch('time.sleep') as sleep:
+            try:
+                write_json_atomic(path, {'requests': 6})
+                raise AssertionError('Non-sharing errors must fail immediately')
+            except OSError as error:
+                assert error.errno == errno.ENOSPC
+            assert blocked.call_count == 1 and sleep.call_count == 0
+    print('Fixture protocol and status publication checks passed (no GUI or hardware was run).')
 
 
 def main():
-    global external_at, response_delay
+    global external_at, response_delay, diagnostic_log
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dump', action='store_true')
     parser.add_argument('--respond', action='store_true')
@@ -348,21 +403,18 @@ def main():
         env['GRANDHONOR_UI_LAYOUT'] = str(Path(args.layout).resolve())
     else:
         env.pop('GRANDHONOR_UI_LAYOUT', None)
-    Path(args.log).parent.mkdir(parents=True, exist_ok=True)
+    diagnostic_log = Path(args.log)
+    diagnostic_log.parent.mkdir(parents=True, exist_ok=True)
     def write_status(process, phase, exit_code=None):
         if not args.status:
             return
-        path = Path(args.status)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(path.suffix + '.tmp')
-        temporary.write_text(json.dumps({
+        write_json_atomic(args.status, {
             'fixture': True, 'phase': phase, 'panelPid': process.pid,
             'tab': args.tab, 'requests': request_count, 'actions': action_count,
             'revision': revision, 'generation': generation,
             'externalChange': external_done, 'lastResponse': last_response, 'exitCode': exit_code,
             'state': state, 'sliderEvents': slider_events,
-        }, ensure_ascii=False), encoding='utf-8')
-        temporary.replace(path)
+        })
     with open(args.log, 'w', encoding='utf-8') as log:
         log.write('SYNTHETIC UI FIXTURE — real panel, no host/firmware.\n')
         log.flush()
@@ -409,4 +461,15 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except Exception:
+        # CreateNoWindow can discard Python's inherited stderr. Preserve unexpected
+        # provider failures (including initial/final status publication) in the artifact.
+        if diagnostic_log is not None:
+            try:
+                with diagnostic_log.open('a', encoding='utf-8') as log:
+                    traceback.print_exc(file=log)
+            except OSError:
+                pass
+        raise

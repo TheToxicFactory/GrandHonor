@@ -8,6 +8,7 @@ param(
 # actual GPUI layout; mouse/activation messages go through the native window event loop.
 # Provider actions remain synthetic, so this is not evidence of HDR or tray hardware.
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'read_atomic_json.ps1')
 $folder = Join-Path $OutputDirectory 'interactions'
 New-Item -ItemType Directory -Force -Path $folder | Out-Null
 $statusFile = Join-Path $folder 'status.json'
@@ -19,7 +20,7 @@ $panel = $null
 $hwnd = [IntPtr]::Zero
 
 function Read-Json([string]$Path) {
-    try { if (Test-Path -LiteralPath $Path) { return Get-Content -Raw -LiteralPath $Path | ConvertFrom-Json } } catch { }
+    try { if (Test-Path -LiteralPath $Path) { return Read-AtomicJson -Path $Path } } catch { }
     return $null
 }
 function Wait-Condition([scriptblock]$Condition, [string]$Description, [int]$Seconds = 12) {
