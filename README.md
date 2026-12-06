@@ -25,10 +25,10 @@ Fn keys, battery care, fans and sensors, display colour and drivers — without 
 
 HONOR PC Manager shows ads, feels heavy and often misbehaves — yet without it the Fn keys, touchpad gestures and battery charge limits stop working. GrandHonor does the same job quietly and adds what the stock app is missing.
 
-- **Light.** A small tray app with no GPU rendering while idle. Live readings run when you view them or enable tray readings.
+- **Light.** A resident tray host and a separate panel. Hidden panels may stay warm in memory briefly; resource use is measured per state, not promised to be zero.
 - **Private.** No ads, accounts or telemetry. Network requests are for GrandHonor update checks (including the optional hourly check), driver checks or the separate internet check.
-- **Complete.** Every HONOR app can be uninstalled: GrandHonor replaces PC Manager and HONOR OSD. Keep the HONOR drivers.
-- **Safe.** Drivers and updates are checked before anything runs: against HONOR's or GitHub's SHA-256 where one is published, otherwise by HONOR's signature on the installer; a failed update rolls back by itself.
+- **Controls.** Replaces supported PC Manager and HONOR OSD controls. Keep the required HONOR drivers; HONOR Share and multi-screen collaboration are not replaced.
+- **Checked downloads.** Packages pass the implemented hash/signature and archive checks before execution. See [trust boundaries](docs/compatibility.md#download-and-execution-trust) for what those checks establish.
 
 ## Features
 
@@ -43,6 +43,8 @@ HONOR PC Manager shows ads, feels heavy and often misbehaves — yet without it 
 | 🎛 **Everyday** | On-screen notices · `F7` microphone with LED · `F8` camera · `F12` screen snip · tray readings and right-click menu · English, Русский, 中文 |
 
 ## Screenshots
+
+These images illustrate the earlier interface, not the current candidate’s acceptance. Synthetic QA captures are explicitly labelled; physical-device checks remain separate.
 
 <table>
   <tr>
@@ -77,16 +79,16 @@ HONOR PC Manager shows ads, feels heavy and often misbehaves — yet without it 
 > No installer wanted? Unzip **GrandHonor-win-x64.zip** and run `GrandHonor.exe`. It works the same, but does not start with Windows.
 
 > [!NOTE]
-> The setup is not code-signed yet, so Windows SmartScreen may warn: choose **More info → Run anyway**.
+> Check the signature status and SHA-256 of the exact release. Unsigned builds can trigger Windows reputation controls; see [FAQ](docs/faq.md) before proceeding.
 
 ### Requirements
 
-- An **HONOR MagicBook** with HONOR's firmware interface. Tested on MagicBook ZQC-P (Intel Core Ultra X7 358H, BIOS 1.12).
+- An **HONOR MagicBook** with the required firmware interface and drivers. ZQC-P / 358H / BIOS 1.12 was the previously reported test platform; see [candidate compatibility](docs/compatibility.md).
 - **Windows 11** x64. Nothing else: no runtimes, no HONOR apps.
 
 ## Use
 
-- **Click the tray icon** to open the panel; click anywhere else or press `Esc` to close it.
+- **Click the tray icon** to open the panel. Pin it to keep it visible across focus changes; otherwise outside click hides it. `Esc` and × close the visible panel.
 - **Right-click** for a quick menu: power mode, Eye comfort, microphone, Open, Quit.
 - GrandHonor must keep running for the Fn keys, gestures and charge limits. Closing the panel keeps it running; **System → Quit** stops it completely.
 
@@ -106,6 +108,12 @@ To update GrandHonor, open **System → Check for GrandHonor updates** and choos
 📖 [User guide](docs/guide.md) · ❓ [FAQ and troubleshooting](docs/faq.md) · 🐞 [Report a problem](https://github.com/TheToxicFactory/GrandHonor/issues/new/choose) · 🔒 [Security](SECURITY.md)
 
 When reporting a problem, attach **Drivers → Device check → System report**: it copies the model, BIOS, Windows version and the event log.
+
+## Development and acceptance
+
+[Build](docs/development.md) · [Architecture](docs/architecture.md) · [Tests](docs/testing.md) · [Release procedure](docs/release.md) · [Stabilization status](docs/stabilization.ru.md)
+
+The release link above continues to point to the published version. Changes on this branch are a stabilization candidate until its acceptance record is complete.
 
 ## License
 

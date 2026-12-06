@@ -2,11 +2,13 @@
 
 [README](../README.md) · **Guide** · [FAQ](faq.md) · [Русский](guide.ru.md) · [中文](guide.zh.md)
 
-GrandHonor lives in the tray, next to the clock. **Click** the **H** icon to open the panel; click anywhere else, press `Esc` or × to close it. **Hover** the icon to see the HONOR mode and sensors, **right-click** it for a quick menu (power mode, Eye comfort, microphone, Open, Quit). Closing the panel does not stop GrandHonor — it has to keep running for the Fn keys, gestures and charge limits.
+GrandHonor lives in the tray next to the clock. Click **H** to open the panel. **Pin window** keeps it visible when another application gains focus. In normal flyout mode, clicking elsewhere hides it; `Esc` or × closes the visible panel. Closing the panel keeps the resident host running for Fn keys, gestures and charge policy. A hidden panel may remain in memory for up to a minute before it exits.
 
-Changes made with keys and from the tray show a short notice above the taskbar. Turn notices off in **System → On-screen notices**; reminders and battery notices then arrive as Windows notifications.
+Use Tab/Shift+Tab and Enter/Space to navigate controls, open **All sensors**, pin a reading and expand help. The selected page and scroll position are kept when state changes. The panel displays changes from Fn keys, power-source events and completed operations without requiring it to be reopened.
 
-The panel opens from its tray icon. Short notices appear in a capsule above the taskbar. Turning off animation effects in Windows makes the panel and notices appear immediately.
+Short notices use the taskbar edge of the current monitor: below a top taskbar or above a bottom taskbar. **System → On-screen notices** controls them. With Windows animations off, the panel and notices appear immediately.
+
+The images below illustrate an earlier interface. They are not acceptance evidence for this candidate; current synthetic screenshots are explicitly labelled as fixtures.
 
 <img src="images/osd.png" width="460" alt="On-screen notices">
 
@@ -16,9 +18,9 @@ The panel opens from its tray icon. Short notices appear in a capsule above the 
 
 <img src="images/power.png" width="380" align="right" alt="Power tab">
 
-**Sensors** refresh twice a second while this tab is open; changing digits roll over smoothly and watts ease in over a couple of seconds. On top: CPU temperature (with the whole chip's power under it), battery temperature (with the time left under it) and charging power or draw, then CPU, GPU, NPU and RAM usage. **All sensors** opens the rest. On battery, **Draw** is the whole laptop's power. Second row: fans (the faster of the two), **Time left** on battery as Windows estimates it, and the charge limit. Third: power of the **cores**, **graphics** and **memory** as the processor reports it; the NPU has no counter of its own and is part of the chip figure. Fourth: the current **CPU clock** and **graphics memory** (how much RAM the integrated graphics uses now). Fifth: CPU, GPU, NPU and RAM usage. The battery reports its power in steps every 15–60 s, so that figure changes less often than the others. **Right-click** the CPU or battery temperature or the fans to show it as a tray icon or remove it; pinned readings carry a pin. A dash means there is no fresh reading.
+**Sensors** refresh while the Power page is visible. The battery percentage, source and current charge mode remain separate from adapter watts. The summary shows available temperatures, fans, power and usage; **All sensors** expands the remaining readings. Layout adapts to the available width rather than assigning a fixed row number. Use a pin button or the context menu on an eligible reading to show it in the tray. A dash means no fresh reading. Counter availability is independent: missing package energy does not hide an available CPU clock or GPU-memory counter. Battery values can update more slowly than processor samples.
 
-**Mode** links the Windows mode, processor settings and HONOR firmware. Select **Saver**, **Balanced**, **Performance** or **Maximum**. Saver caps the clock of every core and parks the spare ones, turns turbo off, turns on Windows energy saver and power saving for Wi-Fi, buses and graphics, and also sets the screen to 60 Hz, caps brightness at 50 %, turns the screen off after 2 minutes and switches HDR and the keyboard light off; choosing another profile puts all of it back. Balanced caps the clock on battery only. Each mode has a temperature cap (50, 60, 70 and 80 °C): above it GrandHonor lowers the processor clock step by step. On battery the laptop hibernates after 2 h asleep in Saver, 3 h in Balanced and 4 h in Performance, so a weekend with the lid closed does not drain it. Maximum also drops device power saving. GrandHonor remembers a profile for each power source. The panel, tray menu and `Fn+P` all use the same profiles. After an update, your old settings continue to apply until you first choose a profile.
+**Mode** requests a coordinated Windows, processor and HONOR profile: **Saver**, **Balanced**, **Performance** or **Maximum**. Saver requests processor/device power savings, a lower refresh rate, brightness no higher than 50%, a two-minute display timeout, HDR off and keyboard light off. Actual support depends on the device and driver. Each profile has a software temperature target (50, 60, 70 or 80 °C); reaching it makes GrandHonor reduce processor frequency in steps, not guarantee a hard thermal ceiling. Profile settings can also request hibernation after extended sleep on battery. AC and battery have separate saved profiles, shared by the panel, tray and `Fn+P`. Check **Applied settings** for what Windows and firmware accepted; choosing a profile is not itself proof that every effect succeeded.
 
 **Performance** and **Maximum** request HONOR Performance when Windows accepts Performance mode, the charger is connected, the battery has at least 20 % and HUNTER is off. **Applied settings** shows what changed and why a part of the profile could be unavailable.
 
@@ -29,7 +31,7 @@ The panel opens from its tray icon. Short notices appear in a capsule above the 
 The title shows **battery health** (capacity against the original), charge cycles and how it changed over the months.
 
 - **Smart charging** — after 3 hours on the charger, holds 70–90 % until you unplug.
-- **Charge to 100 % once** — before a trip: lifts the limit until the battery is full or you unplug, then the limit comes back.
+- **Charge to 100 % once** — lifts the limit until full or unplugged. Restoration to the preferred/smart-charge limit must succeed before the one-off state is cleared; temporary firmware errors retain a visible pending state and receive bounded retries.
 - **Charge notices** — when charging stops at the limit, at 20 % left, when the battery passes 50 °C and after sleeping on battery (for example "Sleep 8 h: −4%").
 
 **Power presets** set keyboard light, screen brightness and refresh rate when you plug in or unplug. **Apply now** saves the chosen profile for that source. The other settings apply when that source is active.
@@ -37,6 +39,8 @@ The title shows **battery health** (capacity against the original), charge cycle
 **Quiet nights** request Saver during the scheduled hours (23:00–07:00 by default). **App profiles** request Performance and the highest refresh rate while a selected program runs. At night, Quiet takes precedence over the app's power profile. If you choose a profile during a scenario, it takes precedence until that scenario ends or the power source changes. GrandHonor restores the earlier refresh rate if you kept the rate selected by the program. To remove a program, click it twice.
 
 **Battery use today** shows which apps used the most energy in the last 24 hours, as a share of the total. Press **Count**: it takes a few seconds, and the result stays for five minutes. Windows collects this data itself, so a new laptop shows the list after about an hour of use.
+
+**Restoration and overrides.** A manual profile selected during an app/night scenario is temporary until that scenario ends or the power source changes; the earlier baseline is retained. Saver records the original resource and value before changing it, and restores only its own changes. **Power → Applied settings** distinguishes the requested profile, confirmed parts and pending recovery. A refused write or unavailable device remains pending instead of reporting success. Temperature regulation continues when only the screen is off, pauses on suspend and resumes on user/display wake; automatic wake alone does not resume it.
 
 <br clear="right">
 
@@ -54,7 +58,7 @@ The title shows **battery health** (capacity against the original), charge cycle
   - **E-book** — a warm monochrome for reading that follows the time of day.
   - **Soft** — slightly calmer saturation and white balance.
 - **Eye breaks** — every 20–60 minutes a reminder to look into the distance for 20 seconds. Five minutes away from the laptop count as a break; a full-screen game, video or presentation postpones the reminder.
-- **Contrast** — a curve (Off, Light, Medium, Strong) that deepens shadows and brightens highlights on the whole screen. It works in the display hardware, like a monitor's own setting, with no load on the processor or graphics, and pauses while HDR is on. If everything looks too small, **Windows scale** opens the setting that makes it larger (200–225 % suits this screen).
+- **Contrast** — a curve (Off, Light, Medium, Strong) that deepens shadows and brightens highlights on the whole screen. It works in the display hardware, like a monitor's own setting, without a software-rendered filter loop, and pauses while HDR is on. If everything looks too small, **Windows scale** opens the setting that makes it larger (200–225 % suits this screen).
 - **Video** (Intel graphics only) — the driver's own enhancements for video in Windows players such as Media Player (browsers, YouTube included, are not affected): **Sharpness**, **Noise reduction** (Auto picks the level itself), **Contrast** and **Skin tone**. The driver keeps these settings itself; they also work when GrandHonor is closed.
 
 The sRGB and P3 adjustments use values measured for the built-in panel and pause when an external display is active. Colour filters pause while HDR is enabled.
@@ -95,6 +99,8 @@ In **Screen care**, drag the brightness slider to adjust the built-in screen. Op
 
 <img src="images/drivers.png" width="380" align="right" alt="Drivers tab">
 
+A driver scan can be complete, partial or failed; a partial result names the unchecked categories and keeps successful results. An installer timeout means it may still be running. GrandHonor retains its working files and busy state until the tracked process tree exits; do not start a competing installation.
+
 - **Check for driver updates** asks HONOR for drivers and BIOS for this exact laptop. Each package is checked before it can run: against HONOR's SHA-256 when HONOR publishes one, otherwise by HONOR's signature on its installer (the other files in such a package are not checked one by one); you can also save it.
 - **Install BIOS** works only on the charger with at least 30 % battery. Keep the laptop on: it restarts by itself.
 - **Driver backup** — **Export** saves all installed drivers to an archive, **Import** puts them back.
@@ -104,7 +110,7 @@ In **Screen care**, drag the brightness slider to adjust the built-in screen. Op
   - Devices with an error are listed with the reason. Open one to **restart** it or **roll back its driver** to the previous version (click twice to confirm).
   - The NVMe health report shows wear, temperature, data written and hours when the drive provides them.
   - **Restart Bluetooth** or **Restart Wi-Fi** when a device will not connect (click twice: the connection drops for a few seconds).
-  - **Sleep** — what keeps the laptop awake or the screen on right now: programs, drivers and services, as `powercfg /requests` lists them., as in Device Manager.
+  - **Sleep** — what keeps the laptop awake or the screen on right now: programs, drivers and services, as `powercfg /requests` lists them.
   - **System report** copies the model, BIOS, Windows version, battery, SSD, devices and GrandHonor's log — attach it when you report a problem. **GrandHonor log** opens that log file.
 
 <br clear="right">
@@ -115,7 +121,7 @@ In **Screen care**, drag the brightness slider to adjust the built-in screen. Op
 
 <img src="images/system.png" width="380" align="right" alt="System tab">
 
-- **Tray readings** are chosen on the Power tab: open **All sensors** and right-click the CPU or battery temperature or the fans.
+- **Tray readings** are chosen in **Power → All sensors** using a pin button or the context menu; the controls also support Tab and Enter/Space.
 
 - **Windows notifications**, **On-screen notices**, **Start with Windows**.
 - **Language** — Auto, Русский, English, 中文.

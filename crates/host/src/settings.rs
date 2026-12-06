@@ -100,6 +100,35 @@ pub fn write_hklm_string(subkey: &str, name: &str, value: &str) -> bool {
     status == ERROR_SUCCESS
 }
 
+/// Saver must distinguish an absent optional driver value from an unreadable value.
+pub fn read_hklm_optional_string(subkey: &str, name: &str) -> Result<Option<String>, String> {
+    let mut handle = HKEY::default();
+    let status = unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, &HSTRING::from(subkey), Some(0), KEY_READ, &mut handle) };
+    if status != ERROR_SUCCESS { return Err(format!("Cannot open adapter property ({})", status.0)); }
+    let key = OwnedRegKey(handle);
+    let mut kind = REG_VALUE_TYPE::default();
+    let mut len = 0;
+    let name = HSTRING::from(name);
+    let status = unsafe { RegQueryValueExW(key.0, &name, None, Some(&mut kind), None, Some(&mut len)) };
+    if status == ERROR_FILE_NOT_FOUND { return Ok(None); }
+    if status != ERROR_SUCCESS || kind != REG_SZ || len > 1024 || len % 2 != 0 {
+        return Err(format!("Cannot read adapter property ({})", status.0));
+    }
+    let mut wide = vec![0u16; len as usize / 2];
+    let status = unsafe { RegQueryValueExW(key.0, &name, None, Some(&mut kind), Some(wide.as_mut_ptr().cast()), Some(&mut len)) };
+    if status != ERROR_SUCCESS || kind != REG_SZ { return Err(format!("Cannot read adapter property ({})", status.0)); }
+    let end = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
+    String::from_utf16(&wide[..end]).map(Some).map_err(|e| e.to_string())
+}
+
+/// Restores an optional driver property that did not exist before Saver.
+pub fn delete_hklm_value(subkey: &str, name: &str) -> bool {
+    let mut handle = HKEY::default();
+    if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, &HSTRING::from(subkey), Some(0), windows::Win32::System::Registry::KEY_SET_VALUE, &mut handle) } != ERROR_SUCCESS { return false; }
+    let key = OwnedRegKey(handle);
+    matches!(unsafe { RegDeleteValueW(key.0, &HSTRING::from(name)) }, ERROR_SUCCESS | ERROR_FILE_NOT_FOUND)
+}
+
 pub fn read_hklm_dword(subkey: &str, name: &str) -> Option<u32> {
     let sub = HSTRING::from(subkey);
     let mut handle = HKEY::default();
@@ -155,16 +184,18 @@ pub fn all_user_settings() -> Vec<(String, StoredValue)> {
 }
 
 /// Writes imported settings; names that are not user settings are ignored.
-pub fn store_user_settings(values: &[(String, StoredValue)]) -> usize {
+pub fn store_user_settings(values: &[(String, StoredValue)]) -> Result<usize, String> {
     let mut written = 0;
     for (name, value) in values.iter().filter(|(n, _)| is_user_setting(n)) {
         if matches!(value, StoredValue::Text(s) if s.len() > 256) {
             continue;
         }
-        store::set(name, Some(value.clone()));
+        if !store::set(name, Some(value.clone())) {
+            return Err(format!("Could not save setting {name}; {written} setting(s) were saved before the failure"));
+        }
         written += 1;
     }
-    written
+    Ok(written)
 }
 
 /// Windows 11 puts every new tray icon into the hidden overflow (^), so GrandHonor looked
@@ -452,11 +483,19 @@ pub fn set_charge_notices_enabled(enabled: bool) {
 
 /// True while "Charge to 100 % once" has lifted the limit (`hw/battery_alerts.rs`).
 pub fn full_charge_once() -> bool {
-    read_u32("FullChargeOnce") == Some(1)
+    matches!(full_charge_state(), 1 | 2)
+}
+
+pub fn full_charge_state() -> u32 {
+    read_u32("FullChargeOnce").unwrap_or(0)
+}
+
+pub fn set_full_charge_state(state: u32) -> bool {
+    store::set("FullChargeOnce", (state != 0).then_some(StoredValue::Dword(state)))
 }
 
 pub fn set_full_charge_once(active: bool) {
-    write_u32("FullChargeOnce", active.then_some(1));
+    let _ = set_full_charge_state(u32::from(active));
 }
 
 /// Monthly full-charge capacity, "yyyymm=mWh,..." (`hw/battery_alerts.rs`).

@@ -132,6 +132,7 @@ var
   { The uninstall progress form is already destroyed at usPostUninstall, so the completion
     dialog keeps its own copy of the logo (taken while the form still exists). }
   UninstallLogo: TBitmap;
+  RemovalRecoverySucceeded: Boolean;
 
 function GetFileAttributes(FileName: String): LongWord;
   external 'GetFileAttributesW@kernel32.dll stdcall';
@@ -610,6 +611,7 @@ begin
     WipeBox.Width := Form.ClientWidth - ScaleX(44);
     WipeBox.Height := ScaleY(22);
     WipeBox.Checked := False;
+    WipeBox.Enabled := RemovalRecoverySucceeded;
     WipeBox.Font.Name := TEXT_FACE;
     WipeBox.Caption := Local(
       'Также удалить сохранённые настройки и журнал работы',
@@ -628,7 +630,7 @@ begin
     DoneBtn.Default := True;
 
     Form.FlipAndCenterIfNeeded(True, nil, False);
-    if (Form.ShowModal = mrOk) and WipeBox.Checked then begin
+    if (Form.ShowModal = mrOk) and WipeBox.Checked and RemovalRecoverySucceeded then begin
       RegDeleteKeyIncludingSubkeys(HKCU, 'Software\GrandHonor');
       DataDir := ExpandConstant('{localappdata}\GrandHonor');
       if SafeInstallPath(DataDir) then begin
@@ -708,12 +710,19 @@ begin
     RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Microsoft\Edge\NativeMessagingHosts\com.grandhonor.video');
     if not CloseRunningHost then
       RaiseException(CloseFailure);
-    if Matches('GrandHonor.exe', '{#HostHash}') or MatchesRollbackCopy then begin
-      if not Exec(FixedRoot + '\GrandHonor.exe', '--uninstall-privileged-tasks', FixedRoot,
-        SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
-        Log('Could not remove the GrandHonor startup task.');
-    end else
-      Log('Skipping startup cleanup because GrandHonor.exe is missing or its hash differs.');
+    RemovalRecoverySucceeded := False;
+    if not (Matches('GrandHonor.exe', '{#HostHash}') or MatchesRollbackCopy) then
+      RaiseException(Local(
+        'Не удалось проверить GrandHonor для восстановления системных настроек. Сначала восстановите установку и повторите удаление. Настройки сохранены.',
+        'GrandHonor could not be verified for system-setting recovery. Repair the installation, then retry removal. Settings were preserved.',
+        '无法验证 GrandHonor 以恢复系统设置。请先修复安装，再重试卸载。设置已保留。'));
+    if not Exec(FixedRoot + '\GrandHonor.exe', '--uninstall-privileged-tasks', FixedRoot,
+      SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+      RaiseException(Local(
+        'Восстановление исходных системных настроек не завершено. GrandHonor и журнал восстановления сохранены. Повторите удаление после устранения ошибки.',
+        'Original system settings could not be fully restored. GrandHonor and its recovery journal were kept. Resolve the error and retry removal.',
+        '原始系统设置尚未完全恢复。GrandHonor 和恢复记录已保留。请解决错误后重试卸载。'));
+    RemovalRecoverySucceeded := True;
     if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'GrandHonor', Startup)
       and (CompareText(Startup, '"' + FixedRoot + '\GrandHonor.exe" --background') = 0) then
       RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'GrandHonor');

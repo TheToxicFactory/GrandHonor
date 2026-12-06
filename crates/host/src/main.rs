@@ -277,6 +277,8 @@ fn main() -> ExitCode {
         CliAction::InstallPrivilegedTasks => run_action(false, scheduler::ensure_registered),
         // Also called by setup, possibly silent: errors go to the log, never to a message box.
         CliAction::UninstallPrivilegedTasks => run_action(false, || {
+            updater::cleanup_completed_staging();
+            let recovered = hw::saver::recover_pending();
             // Never leave a capped processor behind after removal.
             hw::cpu_limit::restore_original();
             // Give the power scheme its own processor values back.
@@ -291,7 +293,8 @@ fn main() -> ExitCode {
             }
             // The SDR gamma profile is GrandHonor's own: never leave it associated with the display.
             hw::hdr_tone::remove_on_uninstall();
-            scheduler::remove_registered()
+            scheduler::remove_registered()?;
+            if recovered { Ok(()) } else { Err("Some temporary hardware settings could not be restored; their recovery journal has been retained".into()) }
         }),
         CliAction::ApplyUpdate { setup } => updater::apply_update(&setup),
         CliAction::ApplyRollback => updater::apply_rollback(),
@@ -396,6 +399,8 @@ fn run_single_instance(open_panel: bool) -> i32 {
         return 0;
     }
 
+    updater::cleanup_completed_staging();
+    let _ = hw::saver::recover_pending();
     tray::run_tray_loop(event, open_panel)
 }
 

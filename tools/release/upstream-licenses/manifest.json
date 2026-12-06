@@ -1,0 +1,252 @@
+{
+  "packages": [
+    {
+      "package": "dtor",
+      "version": "0.0.6",
+      "license": "Apache-2.0 OR MIT",
+      "repository": "https://github.com/mmastrac/rust-ctor",
+      "commit": "e8c8b4a82de72311a5257db0502ced728081e745",
+      "files": [
+        {
+          "path": "dtor-0.0.6/LICENSE-MIT",
+          "source": "https://raw.githubusercontent.com/mmastrac/rust-ctor/e8c8b4a82de72311a5257db0502ced728081e745/LICENSE-MIT",
+          "sha256": "bccaa8b6c09f94e81f06696e179dbe058464bbdfbc823b6d49cada1d71e84ac3"
+        },
+        {
+          "path": "dtor-0.0.6/LICENSE-APACHE",
+          "source": "https://raw.githubusercontent.com/mmastrac/rust-ctor/e8c8b4a82de72311a5257db0502ced728081e745/LICENSE-APACHE",
+          "sha256": "a8ad31b1c3f40dca5a84119351b8fa8ddc868edd77fad8a8ebf6d8f2d16fa4ae"
+        }
+      ],
+      "crate_checksum": "97cbdf2ad6846025e8e25df05171abfb30e3ababa12ee0a0e44b9bbe570633a8"
+    },
+    {
+      "package": "lyon",
+      "version": "1.0.19",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/nical/lyon",
+      "commit": "56219c95c658d4f39de7b190d98e57d5773ba241",
+      "files": [
+        {
+          "path": "lyon-1.0.19/LICENSE-MIT",
+          "source": "https://raw.githubusercontent.com/nical/lyon/56219c95c658d4f39de7b190d98e57d5773ba241/LICENSE-MIT",
+          "sha256": "80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e"
+        },
+        {
+          "path": "lyon-1.0.19/LICENSE-APACHE",
+          "source": "https://raw.githubusercontent.com/nical/lyon/56219c95c658d4f39de7b190d98e57d5773ba241/LICENSE-APACHE",
+          "sha256": "216486f29671a4262efe32af6d84a75bef398127f8c5f369b5c8305983887a06"
+        }
+      ],
+      "crate_checksum": "bd0578bdecb7d6d88987b8b2b1e3a4e2f81df9d0ece1078623324a567904e7b7"
+    },
+    {
+      "package": "lyon_algorithms",
+      "version": "1.0.22",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/nical/lyon",
+      "commit": "db98d26a1a90076a7a894262dcb51117eef643c8",
+      "files": [
+        {
+          "path": "lyon_algorithms-1.0.22/LICENSE-MIT",
+          "source": "https://raw.githubusercontent.com/nical/lyon/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-MIT",
+          "sha256": "80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e"
+        },
+        {
+          "path": "lyon_algorithms-1.0.22/LICENSE-APACHE",
+          "source": "https://raw.githubusercontent.com/nical/lyon/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-APACHE",
+          "sha256": "216486f29671a4262efe32af6d84a75bef398127f8c5f369b5c8305983887a06"
+        }
+      ],
+      "crate_checksum": "f3a6b9d4e8b48acd531fbf1241ad9b270df6e60b6b92bdea1469f4f40899d805"
+    },
+    {
+      "package": "lyon_geom",
+      "version": "1.0.20",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/nical/lyon",
+      "commit": "db98d26a1a90076a7a894262dcb51117eef643c8",
+      "files": [
+        {
+          "path": "lyon_geom-1.0.20/LICENSE-MIT",
+          "source": "https://raw.githubusercontent.com/nical/lyon/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-MIT",
+          "sha256": "80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e"
+        },
+        {
+          "path": "lyon_geom-1.0.20/LICENSE-APACHE",
+          "source": "https://raw.githubusercontent.com/nical/lyon/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-APACHE",
+          "sha256": "216486f29671a4262efe32af6d84a75bef398127f8c5f369b5c8305983887a06"
+        }
+      ],
+      "crate_checksum": "d82dd26aa4dc0b5b70b9115de59824842bcb43cf4a28e1b1e6d0ad148c93f93e"
+    },
+    {
+      "package": "lyon_path",
+      "version": "1.0.19",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/nical/lyon",
+      "commit": "56219c95c658d4f39de7b190d98e57d5773ba241",
+      "files": [
+        {
+          "path": "lyon_path-1.0.19/LICENSE-MIT",
+          "source": "https://raw.githubusercontent.com/nical/lyon/56219c95c658d4f39de7b190d98e57d5773ba241/LICENSE-MIT",
+          "sha256": "80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e"
+        },
+        {
+          "path": "lyon_path-1.0.19/LICENSE-APACHE",
+          "source": "https://raw.githubusercontent.com/nical/lyon/56219c95c658d4f39de7b190d98e57d5773ba241/LICENSE-APACHE",
+          "sha256": "216486f29671a4262efe32af6d84a75bef398127f8c5f369b5c8305983887a06"
+        }
+      ],
+      "crate_checksum": "5c463f9c428b7fc5ec885dcd39ce4aa61e29111d0e33483f6f98c74e89d8621e"
+    },
+    {
+      "package": "lyon_tessellation",
+      "version": "1.0.23",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/nical/lyon",
+      "commit": "db98d26a1a90076a7a894262dcb51117eef643c8",
+      "files": [
+        {
+          "path": "lyon_tessellation-1.0.23/LICENSE-MIT",
+          "source": "https://raw.githubusercontent.com/nical/lyon/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-MIT",
+          "sha256": "80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e"
+        },
+        {
+          "path": "lyon_tessellation-1.0.23/LICENSE-APACHE",
+          "source": "https://raw.githubusercontent.com/nical/lyon/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-APACHE",
+          "sha256": "216486f29671a4262efe32af6d84a75bef398127f8c5f369b5c8305983887a06"
+        }
+      ],
+      "crate_checksum": "fd4872650e70dc907dd4f7ebc449d7d657a0d2658e423b2e724970870bbbf75b"
+    },
+    {
+      "package": "mac",
+      "version": "0.1.1",
+      "license": "MIT/Apache-2.0",
+      "repository": "https://github.com/reem/rust-mac",
+      "commit": "66afc663b68a65633ea165c742b5a9c6734581c2",
+      "files": [
+        {
+          "path": "mac-0.1.1/SPDX-Apache-2.0.txt",
+          "source": "https://raw.githubusercontent.com/spdx/license-list-data/cc4fe1ac462bd3ad3c81a07234baf7d9541ee871/text/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
+          "origin": "canonical SPDX licence text, not an upstream copyright notice"
+        }
+      ],
+      "crate_checksum": "c41e0c4fef86961ac6d6f8a82609f55f31b05e4fce149ac5710e439df7619ba4",
+      "selected_license": "Apache-2.0",
+      "upstream_notice_missing": true,
+      "review": {
+        "date": "2026-12-06",
+        "owner": "project-maintainers",
+        "reason": "Published crate declares this licence but does not include a separate licence/notice file. Original crate manifest and authors are copied alongside the canonical text; no copyright holder or year is inferred.",
+        "declaration_source": "https://raw.githubusercontent.com/reem/rust-mac/66afc663b68a65633ea165c742b5a9c6734581c2/README.md"
+      }
+    },
+    {
+      "package": "profiling",
+      "version": "1.0.18",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/aclysma/profiling",
+      "commit": "8271551172eb6fa4cba47369aedd93790c623df9",
+      "files": [
+        {
+          "path": "profiling-1.0.18/LICENSE-MIT",
+          "source": "https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-MIT",
+          "sha256": "c8167fdeeed46d3f244d3f85c5bf998ce889343691c32be2c61a8bc4b5c08333"
+        },
+        {
+          "path": "profiling-1.0.18/LICENSE-APACHE",
+          "source": "https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-APACHE",
+          "sha256": "10d30a673cd5e9349bdc02aeb48f14b3386d27d0da32df8f0a555d4aa16aa551"
+        }
+      ],
+      "crate_checksum": "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
+    },
+    {
+      "package": "seahash",
+      "version": "4.1.0",
+      "license": "MIT",
+      "repository": "https://gitlab.redox-os.org/redox-os/seahash",
+      "commit": "94b632aeac099031c373599313d5b5f0acbbaec0",
+      "files": [
+        {
+          "path": "seahash-4.1.0/SPDX-MIT.txt",
+          "source": "https://raw.githubusercontent.com/spdx/license-list-data/cc4fe1ac462bd3ad3c81a07234baf7d9541ee871/text/MIT.txt",
+          "sha256": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5",
+          "origin": "canonical SPDX licence text, not an upstream copyright notice"
+        }
+      ],
+      "crate_checksum": "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b",
+      "selected_license": "MIT",
+      "upstream_notice_missing": true,
+      "review": {
+        "date": "2026-12-06",
+        "owner": "project-maintainers",
+        "reason": "Published crate declares this licence but does not include a separate licence/notice file. Original crate manifest and authors are copied alongside the canonical text; no copyright holder or year is inferred.",
+        "declaration_source": "https://docs.rs/crate/seahash/4.1.0/source/Cargo.toml"
+      }
+    },
+    {
+      "package": "stacksafe",
+      "version": "0.1.4",
+      "license": "Apache-2.0",
+      "repository": "https://github.com/fast/stacksafe",
+      "commit": "a5c029b7d3a5fe6771ecd79266b6e21313cfa174",
+      "files": [
+        {
+          "path": "stacksafe-0.1.4/LICENSE",
+          "source": "https://raw.githubusercontent.com/fast/stacksafe/a5c029b7d3a5fe6771ecd79266b6e21313cfa174/LICENSE",
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+        }
+      ],
+      "crate_checksum": "1d9c1172965d317e87ddb6d364a040d958b40a1db82b6ef97da26253a8b3d090"
+    },
+    {
+      "package": "svg_fmt",
+      "version": "0.4.5",
+      "license": "MIT/Apache-2.0",
+      "repository": "https://github.com/nical/rust_debug",
+      "commit": "93f414cd572b5c2781df93dbdc068ed13443d05a",
+      "files": [
+        {
+          "path": "svg_fmt-0.4.5/LICENSE",
+          "source": "https://raw.githubusercontent.com/nical/rust_debug/93f414cd572b5c2781df93dbdc068ed13443d05a/LICENSE",
+          "sha256": "7e98bed7f100747aaae7d82ab94fbe6b76fd6b84b09a3aaa413bff8196d0fbb1"
+        }
+      ],
+      "crate_checksum": "0193cc4331cfd2f3d2011ef287590868599a2f33c3e69bc22c1a3d3acf9e02fb"
+    },
+    {
+      "package": "taffy",
+      "version": "0.9.0",
+      "license": "MIT",
+      "repository": "https://github.com/DioxusLabs/taffy",
+      "commit": "599b1b7d7410d97e13bafc4c01fbe6d7a9cf060a",
+      "files": [
+        {
+          "path": "taffy-0.9.0/LICENSE.md",
+          "source": "https://raw.githubusercontent.com/DioxusLabs/taffy/599b1b7d7410d97e13bafc4c01fbe6d7a9cf060a/LICENSE.md",
+          "sha256": "a7083ef3dd41a65eeb2162c2c091b0082e2724fb4c6ed029b363c7840d244ecd"
+        }
+      ],
+      "crate_checksum": "a13e5d13f79d558b5d353a98072ca8ca0e99da429467804de959aa8c83c9a004"
+    },
+    {
+      "package": "zune-inflate",
+      "version": "0.2.54",
+      "license": "MIT OR Apache-2.0 OR Zlib",
+      "repository": "https://github.com/etemesi254/zune-image",
+      "commit": "69502ce83fdfecdd0beefd677e2abb3781b29d98",
+      "files": [
+        {
+          "path": "zune-inflate-0.2.54/LICENSE.md",
+          "source": "https://raw.githubusercontent.com/etemesi254/zune-image/69502ce83fdfecdd0beefd677e2abb3781b29d98/LICENSE.md",
+          "sha256": "e870d7fd7819a9f0453c62798cb52ae95d148a8c91dc2de1d983f997143c72de"
+        }
+      ],
+      "crate_checksum": "73ab332fe2f6680068f3582b16a24f90ad7096d5d39b974d1c0aff0125116f02"
+    }
+  ]
+}

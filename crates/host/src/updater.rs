@@ -230,6 +230,7 @@ fn backup_trusted() -> bool {
 
 /// Version kept for rollback, if a complete and trusted backup exists.
 pub fn rollback_version() -> Option<String> {
+    recover_backup_publication();
     let dir = rollback_dir();
     if !backup_trusted() {
         return None;
@@ -240,12 +241,48 @@ pub fn rollback_version() -> Option<String> {
     std::fs::read_to_string(dir.join("version.txt")).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
 }
 
+static BACKUP_PUBLICATION: Mutex<()> = Mutex::new(());
+
+fn recover_directory_swap(dir: &Path, valid: impl Fn(&Path) -> bool) -> Result<bool, String> {
+    if dir.exists() { return Ok(false); }
+    for name in ["rollback-previous", "rollback-preparing"] {
+        let candidate = dir.with_file_name(name);
+        if valid(&candidate) {
+            std::fs::rename(&candidate, dir).map_err(|e| e.to_string())?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn recover_backup_publication() {
+    let Ok(_publication) = BACKUP_PUBLICATION.try_lock() else { return };
+    let dir = rollback_dir();
+    let result = recover_directory_swap(&dir, |candidate| {
+        if !candidate.parent().is_some_and(is_path_protected) || !is_path_protected(candidate)
+            || !candidate.join("GrandHonor.exe").is_file() || !candidate.join("GrandHonor.Panel.exe").is_file() {
+            return false;
+        }
+        let version_file = candidate.join("version.txt");
+        if !std::fs::metadata(&version_file).is_ok_and(|m| m.len() <= 64) { return false; }
+        std::fs::read_to_string(version_file).is_ok_and(|version| registration::load(candidate, version.trim()).is_ok())
+    });
+    match result {
+        Ok(true) => crate::log::info("Recovered an interrupted rollback backup publication"),
+        Err(err) => crate::log::error(&format!("Rollback backup recovery deferred: {err}")),
+        _ => {},
+    }
+}
+
 /// Collect only owned, inactive update/rollback operations. Safe to call at host startup.
 pub fn cleanup_completed_staging() {
+    recover_backup_publication();
     staging::cleanup();
 }
 
 fn backup_current() -> Result<(), String> {
+    recover_backup_publication();
+    let _publication = BACKUP_PUBLICATION.lock().map_err(|_| "Rollback publication lock failed")?;
     let app = install_root();
     let dir = rollback_dir();
     let pending = dir.with_file_name("rollback-preparing");
@@ -439,7 +476,7 @@ fn restore_backup() -> Result<(), String> {
         return Err(grandhonor_core::locale::t("Сохранённая прошлая версия лежит в незащищённой папке, восстанавливать её нельзя", "The stored previous version is not in a protected folder; not restoring it", "保存的旧版本不在受保护的文件夹中，无法恢复").into());
     }
     let version = rollback_version().ok_or("The rollback copy is incomplete")?;
-    registration::validate(&dir, &version)?;
+    let registration = registration::load(&dir, &version)?;
     // A running executable (the browser may hold the panel as its settings link) cannot be
     // overwritten but can be renamed: move it aside first, then copy.
     for file in ["GrandHonor.Panel.exe", "GrandHonor.Video.exe"] {
@@ -449,7 +486,7 @@ fn restore_backup() -> Result<(), String> {
         }
     }
     copy_tree(&dir, &app, true).map_err(|e| format!("{} {e}", grandhonor_core::locale::t("Не удалось восстановить", "Could not restore", "无法恢复")))?;
-    registration::restore(&dir, &version)
+    registration::restore(registration, &version)
 }
 
 /// Helper entry: `--apply-update <setup>`.
@@ -546,6 +583,26 @@ mod tests {
     const BODY: &str = r#"{"tag_name":"v2.9.0","assets":[{"name":"GrandHonor-Setup-x64.exe","size":3913582,
         "digest":"sha256:16a1b30d36cebdc1001c922de1de41e0a77d2666be3d962a7aadb27680fedc90",
         "browser_download_url":"https://github.com/o/r/releases/download/v2.9.0/GrandHonor-Setup-x64.exe"}]}"#;
+
+    #[test]
+    fn backup_directory_swap_recovers_both_crash_windows() {
+        let root = std::env::temp_dir().join(format!("gh-backup-swap-{}-{}", std::process::id(), grandhonor_core::protocol::now_dotnet_ticks()));
+        std::fs::create_dir(&root).unwrap();
+        let dir = root.join("rollback");
+        let previous = root.join("rollback-previous");
+        let pending = root.join("rollback-preparing");
+        std::fs::create_dir(&previous).unwrap();
+        std::fs::write(previous.join("complete"), b"previous").unwrap();
+        std::fs::create_dir(&pending).unwrap();
+        std::fs::write(pending.join("complete"), b"pending").unwrap();
+        assert!(recover_directory_swap(&dir, |p| p.join("complete").is_file()).unwrap());
+        assert_eq!(std::fs::read(dir.join("complete")).unwrap(), b"previous");
+        assert!(!recover_directory_swap(&dir, |_| true).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(recover_directory_swap(&dir, |p| p.join("complete").is_file()).unwrap());
+        assert_eq!(std::fs::read(dir.join("complete")).unwrap(), b"pending");
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn parses_newer_release_and_requires_digest() {

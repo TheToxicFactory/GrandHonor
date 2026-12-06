@@ -28,7 +28,7 @@ fn window_hwnd(window: &Window) -> Option<isize> {
 }
 use serde::de::DeserializeOwned;
 use std::collections::{HashMap, HashSet, VecDeque};
-use grandhonor_core::ui_state::{assign_control_keys, command_key, resolve_command, place_at_edge, WorkArea, TaskbarEdge};
+use grandhonor_core::ui_state::{assign_control_keys, resolve_command, find_control, place_at_edge, WorkArea, TaskbarEdge};
 use std::io::{self, Write};
 use std::mem::size_of;
 use std::sync::Arc;
@@ -190,6 +190,9 @@ struct Panel {
     /// Position (0–1) of the slider knob while it is dragged, and the stop last sent.
     slider_drag: Option<f32>,
     slider_sent: Option<u32>,
+    /// Identities captured by the rendered slider that began this drag.
+    slider_keys: Vec<String>,
+    slider_owner: Option<String>,
     /// True while the pointer holds the knob; afterwards `slider_drag` keeps the released
     /// stop until the host's next snapshot shows it, so the knob does not jump back.
     slider_active: bool,
@@ -203,7 +206,7 @@ struct Panel {
 #[derive(Clone, Debug, PartialEq)]
 enum Pending {
     Command { key: String },
-    Stop { stop: usize, page: Vec<String> },
+    Stop { key: String, slider: String },
     Refresh,
 }
 
@@ -294,6 +297,8 @@ impl Panel {
             self.slider_active = false;
             self.slider_drag = None;
             self.slider_sent = None;
+            self.slider_keys.clear();
+            self.slider_owner = None;
             self.slider_bounds.set(None);
         }
     }
@@ -389,24 +394,48 @@ impl Panel {
     }
 
     fn slider_apply(&mut self, fraction: f32, cx: &mut Context<Self>) {
-        let count = self.slider_stops().len();
+        let count = self.slider_keys.len();
         let stop = slider_stop(fraction, count);
         if self.slider_sent != Some(stop as u32) {
             self.slider_sent = Some(stop as u32);
-            self.request_stop(stop, cx);
+            if let (Some(key), Some(slider)) = (self.slider_keys.get(stop).cloned(), self.slider_owner.clone()) {
+                self.request_stop(key, slider, cx);
+            }
         }
     }
 
-    /// Sends a slider stop now, or queues it (newest wins) while the host is busy; the stop is
-    /// looked up in the newest snapshot when it is sent.
-    fn request_stop(&mut self, stop: usize, cx: &mut Context<Self>) {
+    /// Coalesce only adjacent moves of the same slider; retain the value's semantic key.
+    fn request_stop(&mut self, key: String, slider: String, cx: &mut Context<Self>) {
         if self.busy || self.polling {
-            let pending = Pending::Stop { stop, page: self.path.clone() };
-            if matches!(self.pending_commands.back(), Some(Pending::Stop { page, .. }) if *page == self.path) {
+            if matches!(self.pending_commands.back(), Some(Pending::Stop { slider: previous, .. }) if *previous == slider) {
                 self.pending_commands.pop_back();
             }
-            self.pending_commands.push_back(pending);
-        } else if let Some(command) = self.slider_stops().get(stop).and_then(|item| item.command) {
+            self.pending_commands.push_back(Pending::Stop { key, slider });
+        } else {
+            self.request_by_key(&key, cx);
+        }
+    }
+
+    fn unavailable_action(&mut self, cx: &mut Context<Self>) {
+        self.notice = Some((t(
+            "Эта настройка больше недоступна. Действие не выполнено; проверьте текущее состояние.",
+            "This setting is no longer available. The action was not applied; review the current state.",
+            "此设置已不可用，操作未执行。请查看当前状态。",
+        ).into(), true));
+        cx.notify();
+    }
+
+    /// Every rendered callback captures this key. An old numerical command is never looked
+    /// up in a new snapshot, even if an event arrives before the next repaint.
+    fn request_by_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.disconnected { return; }
+        let Some(command) = self.snapshot.as_ref().and_then(|s| resolve_command(&s.items, key)) else {
+            self.unavailable_action(cx);
+            return;
+        };
+        if self.busy || self.polling {
+            self.pending_commands.push_back(Pending::Command { key: key.to_string() });
+        } else {
             self.request(command, cx);
         }
     }
@@ -418,7 +447,7 @@ impl Panel {
             return;
         }
         if let Some(fraction) = self.slider_drag {
-            let count = self.slider_stops().len();
+            let count = self.slider_keys.len();
             self.slider_drag = (count >= 2).then(|| slider_stop(fraction, count) as f32 / (count - 1) as f32);
             if self.slider_drag.is_some() {
                 self.slider_apply(fraction, cx);
@@ -440,8 +469,6 @@ impl Panel {
                     if !self.pending_commands.contains(&Pending::Refresh) {
                         self.pending_commands.push_back(Pending::Refresh);
                     }
-                } else if let Some(key) = self.snapshot.as_ref().and_then(|s| command_key(&s.items, command)) {
-                    self.pending_commands.push_back(Pending::Command { key });
                 }
             }
             return;
@@ -548,19 +575,9 @@ impl Panel {
     fn drain_pending(&mut self, cx: &mut Context<Self>) {
         while !self.busy && !self.polling && !self.disconnected {
             let Some(pending) = self.pending_commands.pop_front() else { break };
-            let command = match pending {
-                Pending::Refresh => Some(0),
-                Pending::Command { key } => self.snapshot.as_ref().and_then(|s| resolve_command(&s.items, &key)),
-                Pending::Stop { stop, page } => self.slider_stops_at(&page).get(stop).and_then(|item| item.command),
-            };
-            if let Some(command) = command { self.request(command, cx); }
-            else {
-                self.notice = Some((t(
-                    "Эта настройка больше недоступна. Ожидающее действие не выполнено; проверьте текущее состояние.",
-                    "This setting is no longer available. The queued action was not applied; review the current state.",
-                    "此设置已不可用，等待中的操作未执行。请查看当前状态。",
-                ).into(), true));
-                cx.notify();
+            match pending {
+                Pending::Refresh => self.request(0, cx),
+                Pending::Command { key } | Pending::Stop { key, .. } => self.request_by_key(&key, cx),
             }
         }
     }
@@ -582,18 +599,6 @@ impl Panel {
         selected
     }
 
-    fn slider_stops_at(&self, path: &[String]) -> &[ControlItem] {
-        let Some(snapshot) = &self.snapshot else { return &[] };
-        let mut items = snapshot.items.as_slice();
-        for name in path {
-            let Some(page) = find_page(items, name) else { return &[] };
-            items = page.children.as_deref().unwrap_or_default();
-        }
-        items.iter().find(|item| item.kind.as_deref() == Some("slider"))
-            .and_then(|slider| slider.children.as_deref()).unwrap_or_default()
-    }
-
-    fn slider_stops(&self) -> &[ControlItem] { self.slider_stops_at(&self.path) }
 
 }
 
@@ -669,7 +674,8 @@ fn exchange<T: DeserializeOwned>(request: &PanelRequest) -> io::Result<T> {
         writeln!(writer, "{encoded}")?;
         writer.flush()?;
         let mut response = String::new();
-        if io::BufRead::read_line(reader, &mut response)? == 0 {
+        if grandhonor_core::framing::read_bounded_line(reader, &mut response,
+            grandhonor_core::framing::MAX_PANEL_RESPONSE_BYTES)? == 0 {
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "GrandHonor closed the pipe"));
         }
         return serde_json::from_str(&response).map_err(io::Error::other);
@@ -680,7 +686,8 @@ fn exchange<T: DeserializeOwned>(request: &PanelRequest) -> io::Result<T> {
     drop(output);
 
     let mut response = String::new();
-    io::stdin().read_line(&mut response)?;
+    grandhonor_core::framing::read_bounded_line(&mut io::stdin().lock(), &mut response,
+        grandhonor_core::framing::MAX_PANEL_RESPONSE_BYTES)?;
     serde_json::from_str(&response).map_err(io::Error::other)
 }
 
@@ -1071,7 +1078,9 @@ fn control(
             cx.stop_propagation();
         })
         .on_key_down(move |ev: &KeyDownEvent, window, cx| {
-            if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+            // A held activation key must not satisfy a two-step confirmation or toggle
+            // a setting repeatedly while the host is preparing its next snapshot.
+            if !ev.is_held && matches!(ev.keystroke.key.as_str(), "enter" | "space") {
                 kb_action(window, cx);
                 cx.stop_propagation();
             }
@@ -1307,7 +1316,7 @@ impl Render for Panel {
             let badge = item.badge.clone();
             let tip = SharedString::from(item.text.clone());
             nav_list = nav_list.child(
-                control(("tab", index), palette, move |_, cx| {
+                control(SharedString::from(format!("tab:{}", item.key)), palette, move |_, cx| {
                     let _ = entity.update(cx, |p, cx| {
                         if p.path.first() != Some(&name) || p.path.len() > 1 {
                             p.tab_from = p.snapshot.as_ref().and_then(|s| {
@@ -1552,10 +1561,11 @@ impl Render for Panel {
         }
         if let Some(section) = self.selected() {
             if self.path.len() == 1 && section.kind.as_deref() == Some("battery") {
-                let pins: Vec<(String, u32, bool)> = section.children.iter().flatten()
+                let pins: Vec<Pin> = section.children.iter().flatten()
                     .filter(|item| item.kind.as_deref() == Some("metric-pins"))
                     .flat_map(|item| item.children.iter().flatten())
-                    .filter_map(|pin| pin.command.map(|command| (pin.text.clone(), command, pin.selected)))
+                    .filter(|pin| pin.command.is_some() && !pin.disabled)
+                    .map(|pin| (pin.text.clone(), pin.key.clone(), pin.selected))
                     .collect();
                 content = content.child(telemetry_overview(tel, self.disconnected, &pins, self.sensors_expanded, panel_entity.clone(), palette));
             }
@@ -1834,7 +1844,7 @@ fn render_switch(on: bool, animate: bool, id: SharedString, palette: Palette) ->
     div().flex().flex_none().items_center().gap(px(10.)).child(label).child(toggle).into_any_element()
 }
 
-fn render_row(item: &ControlItem, index: usize, prefix: &str, ctx: &Ctx, cx: &Context<Panel>) -> Stateful<Div> {
+fn render_row(item: &ControlItem, _index: usize, prefix: &str, ctx: &Ctx, cx: &Context<Panel>) -> Stateful<Div> {
     let palette = ctx.palette;
     let nested = item.children.is_some();
     let kind = item.kind.as_deref();
@@ -1842,7 +1852,8 @@ fn render_row(item: &ControlItem, index: usize, prefix: &str, ctx: &Ctx, cx: &Co
     let is_driver_update = kind == Some("driver-update");
     let is_danger = kind == Some("danger");
     let action = item.command;
-    let id = ("item", index);
+    let id = SharedString::from(format!("item:{}", item.key));
+    let action_key = item.key.clone();
     let key = item_key(prefix, item);
 
     let name = item.text.clone();
@@ -1859,8 +1870,8 @@ fn render_row(item: &ControlItem, index: usize, prefix: &str, ctx: &Ctx, cx: &Co
                     path.push(name.clone());
                     p.navigate(path);
                     cx.notify();
-                } else if let Some(cmd) = action {
-                    p.request(cmd, cx);
+                } else if action.is_some() {
+                    p.request_by_key(&action_key, cx);
                 }
             });
         })
@@ -1943,16 +1954,17 @@ fn render_row(item: &ControlItem, index: usize, prefix: &str, ctx: &Ctx, cx: &Co
         })
 }
 
-fn render_cta(item: &ControlItem, index: usize, ctx: &Ctx, cx: &Context<Panel>) -> Stateful<Div> {
+fn render_cta(item: &ControlItem, _index: usize, ctx: &Ctx, cx: &Context<Panel>) -> Stateful<Div> {
     let palette = ctx.palette;
     let action = item.command;
-    let id = ("cta", index);
+    let id = SharedString::from(format!("cta:{}", item.key));
+    let action_key = item.key.clone();
     let entity = cx.entity().downgrade();
     // Only the pressed button shows that it works; one without a command is unavailable.
     let running = action.is_some() && ctx.busy_command == action;
-    let button = if let Some(cmd) = action.filter(|_| !ctx.busy) {
+    let button = if action.is_some() && !ctx.busy {
         control(id, palette, move |_, cx| {
-            let _ = entity.update(cx, |p, cx| p.request(cmd, cx));
+            let _ = entity.update(cx, |p, cx| p.request_by_key(&action_key, cx));
         })
         .hover(|el| el.opacity(0.9))
     } else {
@@ -2080,12 +2092,13 @@ fn render_two_col_grid(
     for (row_idx, pair) in children.chunks(if ctx.compact { 1 } else { 2 }).enumerate() {
         let mut row = div().flex().gap_2();
         for (col_idx, child) in pair.iter().enumerate() {
-            let id = ("tile", base_idx * 100 + row_idx * 10 + col_idx);
+            let id = SharedString::from(format!("tile:{}", child.key));
+            let action_key = child.key.clone();
             let cmd = child.command;
             let entity = cx.entity().downgrade();
-            let card = if let Some(cmd_id) = cmd.filter(|_| !ctx.busy) {
+            let card = if cmd.is_some() && !ctx.busy {
                 control(id, palette, move |_, cx| {
-                    let _ = entity.update(cx, |p, cx| p.request(cmd_id, cx));
+                    let _ = entity.update(cx, |p, cx| p.request_by_key(&action_key, cx));
                 })
                 .hover(move |el| el.bg(rgba(palette.group_hover)))
             } else {
@@ -2180,18 +2193,19 @@ fn render_two_col_row(
     row
 }
 
-fn render_segment_bar(container: &ControlItem, base_idx: usize, ctx: &Ctx, cx: &Context<Panel>) -> Div {
+fn render_segment_bar(container: &ControlItem, _base_idx: usize, ctx: &Ctx, cx: &Context<Panel>) -> Div {
     let palette = ctx.palette;
     let children = container.children.as_deref().unwrap_or(&[]);
     if ctx.compact {
         let mut choices = div().flex().flex_col().gap_1().p(px(3.))
             .rounded(px(palette.radius)).bg(rgba(palette.seg_track));
-        for (index, child) in children.iter().enumerate() {
-            let id = ("seg", base_idx * 100 + index);
+        for child in children {
+            let id = SharedString::from(format!("seg:{}", child.key));
+            let action_key = child.key.clone();
             let entity = cx.entity().downgrade();
-            let button = if let Some(command) = child.command.filter(|_| !ctx.busy) {
+            let button = if child.command.is_some() && !ctx.busy {
                 control(id, palette, move |_, cx| {
-                    let _ = entity.update(cx, |p, cx| p.request(command, cx));
+                    let _ = entity.update(cx, |p, cx| p.request_by_key(&action_key, cx));
                 })
             } else { div().id(id) };
             choices = choices.child(button.min_h(px(34.)).px(px(8.)).py(px(6.))
@@ -2240,13 +2254,14 @@ fn render_segment_bar(container: &ControlItem, base_idx: usize, ctx: &Ctx, cx: &
         });
     }
 
-    for (idx, child) in children.iter().enumerate() {
-        let id = ("seg", base_idx * 100 + idx);
+    for child in children {
+        let id = SharedString::from(format!("seg:{}", child.key));
+        let action_key = child.key.clone();
         let entity = cx.entity().downgrade();
         let cmd = child.command;
-        let btn = if let Some(cmd_id) = cmd.filter(|_| !ctx.busy) {
+        let btn = if cmd.is_some() && !ctx.busy {
             control(id, palette, move |_, cx| {
-                let _ = entity.update(cx, |p, cx| p.request(cmd_id, cx));
+                let _ = entity.update(cx, |p, cx| p.request_by_key(&action_key, cx));
             })
             .when(!child.selected, |el| el.hover(move |el| el.bg(rgba(palette.hover))))
         } else {
@@ -2298,7 +2313,7 @@ fn slider_stop(fraction: f32, count: usize) -> usize {
 /// last child texts label the ends. Press anywhere on the track and drag: the knob follows the
 /// pointer and the stop under it is applied as it changes (the newest wins while the host is
 /// busy); on release the knob settles on the nearest stop. Left/Right arrows step when focused.
-fn render_slider(container: &ControlItem, base_idx: usize, ctx: &Ctx, cx: &Context<Panel>) -> Div {
+fn render_slider(container: &ControlItem, _base_idx: usize, ctx: &Ctx, cx: &Context<Panel>) -> Div {
     let palette = ctx.palette;
     let children = container.children.as_deref().unwrap_or(&[]);
     let count = children.len().max(2);
@@ -2309,6 +2324,11 @@ fn render_slider(container: &ControlItem, base_idx: usize, ctx: &Ctx, cx: &Conte
     let dot = if dragging { 10.0 } else { 12.0 };
     let enabled = !ctx.busy || dragging;
 
+    let owner = container.key.clone();
+    let mouse_owner = owner.clone();
+    let release_owner = owner.clone();
+    let keys: Vec<String> = children.iter().map(|item| item.key.clone()).collect();
+    let mouse_keys = keys.clone();
     let bounds_cell = ctx.slider_bounds.clone();
     let measure = gpui::canvas(move |bounds, _, _| bounds_cell.set(Some(bounds)), |_, _, _, _| {})
         .absolute()
@@ -2317,7 +2337,7 @@ fn render_slider(container: &ControlItem, base_idx: usize, ctx: &Ctx, cx: &Conte
         .top_0()
         .bottom_0();
     let track = div()
-        .id(("slider", base_idx))
+        .id(SharedString::from(format!("slider:{}", container.key)))
         .relative()
         .h(px(28.))
         .mx(px(9.))
@@ -2349,16 +2369,32 @@ fn render_slider(container: &ControlItem, base_idx: usize, ctx: &Ctx, cx: &Conte
             el.on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(move |panel, ev: &gpui::MouseDownEvent, _, cx| {
+                    if !panel.snapshot.as_ref().is_some_and(|s| find_control(&s.items, &mouse_owner)
+                        .is_some_and(|item| item.kind.as_deref() == Some("slider"))) {
+                        panel.unavailable_action(cx);
+                        return;
+                    }
+                    panel.slider_keys = mouse_keys.clone();
+                    panel.slider_owner = Some(mouse_owner.clone());
                     panel.slider_active = true;
                     panel.slider_sent = None;
                     panel.slider_move(ev.position.x, cx);
                 }),
             )
-            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|panel, _, _, cx| panel.slider_finish(cx)))
+            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(move |panel, _, _, cx| {
+                if panel.slider_owner.as_ref() == Some(&release_owner) { panel.slider_finish(cx); }
+            }))
             .on_key_down(cx.listener(move |panel, ev: &KeyDownEvent, _, cx| {
                 // Step from where the knob is now (a queued step counts), not the last snapshot.
-                let last = count - 1;
-                let here = panel.slider_drag.map_or(selected, |f| slider_stop(f, count));
+                let last = keys.len().saturating_sub(1);
+                if last == 0 { return; }
+                let current = panel.snapshot.as_ref().and_then(|s| find_control(&s.items, &owner))
+                    .and_then(|item| item.children.as_deref())
+                    .and_then(|items| items.iter().find(|item| item.selected))
+                    .and_then(|item| keys.iter().position(|key| *key == item.key)).unwrap_or(selected);
+                let here = if panel.slider_owner.as_ref() == Some(&owner) {
+                    panel.slider_drag.map_or(current, |f| slider_stop(f, keys.len()))
+                } else { current };
                 let next = match ev.keystroke.key.as_str() {
                     "left" | "down" => here.saturating_sub(1),
                     "right" | "up" => (here + 1).min(last),
@@ -2366,8 +2402,10 @@ fn render_slider(container: &ControlItem, base_idx: usize, ctx: &Ctx, cx: &Conte
                     "end" => last,
                     _ => return,
                 };
+                panel.slider_owner = Some(owner.clone());
+                panel.slider_keys = keys.clone();
                 panel.slider_drag = Some(next as f32 / last as f32);
-                panel.request_stop(next, cx);
+                panel.request_stop(keys[next].clone(), owner.clone(), cx);
                 cx.notify();
                 cx.stop_propagation();
             }))
@@ -2385,19 +2423,20 @@ fn render_slider(container: &ControlItem, base_idx: usize, ctx: &Ctx, cx: &Conte
         })
 }
 
-fn render_hour_grid(container: &ControlItem, base_idx: usize, ctx: &Ctx, cx: &Context<Panel>) -> Div {
+fn render_hour_grid(container: &ControlItem, _base_idx: usize, ctx: &Ctx, cx: &Context<Panel>) -> Div {
     let palette = ctx.palette;
     let children = container.children.as_deref().unwrap_or(&[]);
     let mut grid = div().flex().flex_col().gap_2();
-    for (row_idx, chunk) in children.chunks(4).enumerate() {
+    for chunk in children.chunks(4) {
         let mut row = div().flex().gap_2();
-        for (col_idx, child) in chunk.iter().enumerate() {
-            let id = ("hr", base_idx * 100 + row_idx * 10 + col_idx);
+        for child in chunk {
+            let id = SharedString::from(format!("hr:{}", child.key));
+            let action_key = child.key.clone();
             let cmd = child.command;
             let entity = cx.entity().downgrade();
-            let cell = if let Some(cmd_id) = cmd.filter(|_| !ctx.busy) {
+            let cell = if cmd.is_some() && !ctx.busy {
                 control(id, palette, move |_, cx| {
-                    let _ = entity.update(cx, |p, cx| p.request(cmd_id, cx));
+                    let _ = entity.update(cx, |p, cx| p.request_by_key(&action_key, cx));
                 })
                 .when(!child.selected, |el| el.hover(move |el| el.bg(rgba(palette.group_hover))))
             } else {
@@ -2461,7 +2500,7 @@ fn about_block(palette: Palette) -> Div {
 }
 
 /// A reading's tray state: (key from the host, command that toggles it, shown in the tray).
-type Pin = (String, u32, bool);
+type Pin = (String, String, bool);
 
 fn telemetry_overview(
     telemetry: &TelemetrySummary,
@@ -2519,23 +2558,34 @@ fn telemetry_overview(
     let rpm = t("об/мин", "rpm", "转/分");
     let w_unit = t("Вт", "W", "瓦");
 
-    let pin = |key: &str| pins.iter().find(|(name, _, _)| name == key).map(|(_, command, shown)| (*command, *shown));
+    let pin = |key: &str| pins.iter().find(|(name, _, _)| name == key).map(|(_, key, shown)| (key.clone(), *shown));
     let cell = |label: &str, value: Option<String>, unit: &str, note: Option<String>, key: Option<&str>| {
         let tile = telemetry_reading(label, value, unit, note, key.and_then(pin).is_some_and(|(_, shown)| shown), palette);
         match key.and_then(pin) {
             // The labelled button exposes pinning to mouse and keyboard users. Right-click
             // remains a shortcut; it is no longer the only way to discover the action.
-            Some((command, shown)) => {
+            Some((action_key, shown)) => {
+                let mouse_key = action_key.clone();
+                let context_key = action_key.clone();
                 let mouse_panel = panel.clone();
                 let button_panel = panel.clone();
+                let context_panel = panel.clone();
                 let name = label.to_string();
                 let tip = SharedString::from(format!("{name}: {}", if shown {
                     t("Убрать значок из трея", "Remove the tray icon", "从托盘移除图标")
                 } else { t("Показать значком в трее", "Show as a tray icon", "在托盘中显示图标") }));
                 tile.on_mouse_down(gpui::MouseButton::Right, move |_, _, cx| {
-                    let _ = mouse_panel.update(cx, |p, cx| p.request(command, cx));
+                    let _ = mouse_panel.update(cx, |p, cx| p.request_by_key(&mouse_key, cx));
                 }).child(control(SharedString::from(format!("pin:{}", key.unwrap_or_default())), palette, move |_, cx| {
-                    let _ = button_panel.update(cx, |p, cx| p.request(command, cx));
+                    let _ = button_panel.update(cx, |p, cx| p.request_by_key(&action_key, cx));
+                }).on_key_down(move |event: &KeyDownEvent, _, cx| {
+                    // Same shortcut as right-click while the labelled pin button is focused.
+                    if !event.is_held && (event.keystroke.key == "menu"
+                        || (event.keystroke.key == "f10" && event.keystroke.modifiers.shift))
+                    {
+                        let _ = context_panel.update(cx, |p, cx| p.request_by_key(&context_key, cx));
+                        cx.stop_propagation();
+                    }
                 }).flex().items_center().gap_1().mt_1().text_size(px(11.))
                     .text_color(rgba(palette.accent))
                     .tooltip(move |_, cx| cx.new(|_| HelpTip { text: tip.clone(), palette }).into())
@@ -3186,6 +3236,8 @@ fn main() {
                         framed_dark: None,
                         slider_drag: None,
                         slider_sent: None,
+                        slider_keys: Vec::new(),
+                        slider_owner: None,
                         slider_active: false,
                         slider_bounds: Default::default(),
                         scroll: HashMap::new(),

@@ -28,13 +28,15 @@ fn bump() -> u64 {
 
 /// The thresholds the firmware should have now: the hold while it is active, else the choice.
 pub fn effective(preferred: BatteryMode) -> BatteryMode {
-    if settings::full_charge_once() {
-        BatteryMode::Disabled
-    } else if settings::smart_charge_holding() {
-        HOLD_MODE
-    } else {
-        preferred
-    }
+    effective_mode(preferred, settings::smart_charge_holding(), settings::full_charge_state() == 1)
+}
+
+pub(super) fn without_once(preferred: BatteryMode) -> BatteryMode {
+    effective_mode(preferred, settings::smart_charge_holding(), false)
+}
+
+fn effective_mode(preferred: BatteryMode, holding: bool, once: bool) -> BatteryMode {
+    if once { BatteryMode::Disabled } else if holding { HOLD_MODE } else { preferred }
 }
 
 fn wants_hold(preferred: Option<BatteryMode>) -> bool {
@@ -71,9 +73,13 @@ pub fn on_source(on_ac: bool) {
             {
                 return;
             }
+            super::battery::with_policy(|| {
+            // Re-check under the same gate as manual and one-off charge changes.
+            if settings::full_charge_once() || !wants_hold(settings::preferred_battery_protection()) { return; }
             match set_battery_mode(HOLD_MODE) {
                 Ok(()) => {
                     settings::set_smart_charge_holding(true);
+                    settings::set_battery_protection(Some(HOLD_MODE));
                     crate::log::info("Smart charging: holding the battery at 70-90% after 3 h on the charger");
                     crate::osd::notify(
                         crate::osd::Icon::Battery,
@@ -85,6 +91,8 @@ pub fn on_source(on_ac: bool) {
                 }
                 Err(err) => crate::log::error_with("Smart charging could not set the hold", &err),
             }
+            crate::panel_host::invalidate_state();
+            });
             drop(guard);
         });
 }
@@ -92,22 +100,34 @@ pub fn on_source(on_ac: bool) {
 /// Ends a hold and puts the chosen mode back (charger removed, switch turned off).
 pub fn release() {
     bump();
-    if !settings::smart_charge_holding() {
-        return;
-    }
+    super::battery::with_policy(|| {
+    if !settings::smart_charge_holding() { return; }
     let preferred = settings::preferred_battery_protection().unwrap_or(BatteryMode::Disabled);
-    match set_battery_mode(preferred) {
+    // Turning off smart charging must not interrupt an active one-off full charge.
+    let target = effective_mode(preferred, false, settings::full_charge_state() == 1);
+    match set_battery_mode(target) {
         Ok(()) => {
             settings::set_smart_charge_holding(false);
+            settings::set_battery_protection(Some(target));
             crate::log::info("Smart charging: hold released");
         }
         Err(err) => crate::log::error_with("Smart charging could not restore the battery mode", &err),
     }
+    crate::panel_host::invalidate_state();
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_off_and_holding_have_explicit_priorities() {
+        assert_eq!(effective_mode(BatteryMode::Home, true, true), BatteryMode::Disabled);
+        assert_eq!(effective_mode(BatteryMode::Home, true, false), BatteryMode::Office);
+        assert_eq!(effective_mode(BatteryMode::Home, false, false), BatteryMode::Home);
+        assert_eq!(effective_mode(BatteryMode::Travel, false, true), BatteryMode::Disabled);
+    }
 
     #[test]
     fn only_full_charge_modes_are_held() {

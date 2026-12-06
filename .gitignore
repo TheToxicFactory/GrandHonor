@@ -5,12 +5,12 @@
 /obj/
 .vs/
 
-# Local only: notes for agents and developers, checks and tools (not published)
+# Local developer notes and generated QA output
 /AGENTS.md
 /CLAUDE.md
 /dev/
-/tests/
-/tools/
+/tests/output/
+/tools/qa/output/
 /.claude/
 
 # Local research output

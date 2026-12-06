@@ -11,8 +11,10 @@
 use crate::settings::{self, StoredValue};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
+use std::io::Read;
 
 const FORMAT: &str = "GrandHonor settings";
+const MAX_IMPORT_BYTES: usize = 1024 * 1024;
 
 pub fn backup_path() -> PathBuf {
     crate::log::log_path()
@@ -35,6 +37,13 @@ fn to_json() -> Value {
 }
 
 fn parse(text: &str) -> Result<Vec<(String, StoredValue)>, String> {
+    if text.len() > MAX_IMPORT_BYTES {
+        return Err(grandhonor_core::locale::t(
+            "Файл настроек превышает ограничение импорта 1 МиБ.",
+            "The settings file exceeds the 1 MiB import limit.",
+            "设置文件超过 1 MiB 的导入限制。",
+        ).into());
+    }
     let root: Value = serde_json::from_str(text).map_err(|e| format!("{}: {e}", grandhonor_core::locale::t("Это не файл настроек", "Not a settings file", "不是设置文件")))?;
     if root["format"].as_str() != Some(FORMAT) {
         return Err(grandhonor_core::locale::t("Это не экспорт настроек GrandHonor.", "This file is not a GrandHonor settings export.", "此文件不是 GrandHonor 设置导出。").into());
@@ -96,11 +105,18 @@ pub fn import_dialog() -> Result<bool, String> {
     else {
         return Ok(false);
     };
-    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let mut text = String::new();
+    std::fs::File::open(&path).map_err(|e| e.to_string())?
+        .take((MAX_IMPORT_BYTES + 1) as u64).read_to_string(&mut text).map_err(|e| e.to_string())?;
     let values = parse(&text)?;
     // Keep what was there before, in case the imported file was the wrong one.
-    let _ = write_file(&backup_path().with_file_name("settings-before-import.json"));
-    let written = settings::store_user_settings(&values);
+    write_file(&backup_path().with_file_name("settings-before-import.json"))
+        .map_err(|error| format!("{} {error}", grandhonor_core::locale::t(
+            "Не удалось сохранить исходные настройки перед импортом.",
+            "Could not save the original settings before import.",
+            "无法在导入前保存原设置。",
+        )))?;
+    let written = settings::store_user_settings(&values)?;
     crate::log::info(&format!("Imported {written} settings from {}", path.display()));
     Ok(true)
 }
@@ -119,5 +135,13 @@ mod tests {
         assert!(!values.iter().any(|(n, _)| n == "PerformanceModeActive" || n == "Bad-Name"));
         assert!(parse(r#"{"format":"other","settings":{"A":1}}"#).is_err());
         assert!(parse("not json").is_err());
+    }
+
+    #[test]
+    fn oversized_import_and_recovery_ownership_are_rejected() {
+        assert!(parse(&" ".repeat(MAX_IMPORT_BYTES + 1)).is_err());
+        let text = r#"{"format":"GrandHonor settings","settings":{"Language":"en","FullChargeOnce":2,"HdrRecoveryV1":"forged","CpuProfileOriginal":"forged","SaverRecoveryV1":"forged"}}"#;
+        let values = parse(text).unwrap();
+        assert_eq!(values, vec![("Language".into(), StoredValue::Text("en".into()))]);
     }
 }

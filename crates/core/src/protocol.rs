@@ -28,8 +28,7 @@ pub struct PanelRequest {
 
 impl PanelRequest {
     pub fn matches(&self, generation: u64, revision: u64) -> bool {
-        self.generation.is_none_or(|value| value == generation)
-            && self.revision.is_none_or(|value| value == revision)
+        self.generation == Some(generation) && self.revision == Some(revision)
     }
 }
 

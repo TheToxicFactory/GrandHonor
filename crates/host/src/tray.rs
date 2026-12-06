@@ -476,7 +476,15 @@ fn handle_oem_event(rt: &Arc<AppRuntime>, event: OemEvent) {
             cycle_profile(rt);
         }
         OemEvent::MicMutePressed => {
-            if let Some(muted) = rt.mic_mute.toggle() {
+            if let Some(result) = rt.mic_mute.toggle() {
+                if !result.complete() {
+                    let title = t("Не все микрофоны переключены · F7: повтор", "Some microphones failed · F7: retry", "部分麦克风未能切换 · F7 重试");
+                    let body = format!("{} {}", t("Нажмите F7, чтобы повторить.", "Press F7 to retry.", "按 F7 重试。"), result.failures.join("; "));
+                    if settings::osd_enabled() { crate::osd::show(Icon::Warning, title, None); }
+                    else { (rt.ctx.on_notify)(title, &body); }
+                    return;
+                }
+                let muted = result.muted;
                 let title = if muted {
                     t("Микрофон выключен", "Microphone is off", "麦克风已关闭")
                 } else {
@@ -582,7 +590,7 @@ fn show_quick_menu(rt: &Arc<AppRuntime>, hwnd: HWND) {
     allow_dark_menus();
     let profile = power::current_profile();
     let eye = settings::display_filter() != DisplayFilter::Off;
-    let muted = rt.mic_mute.is_muted() == Some(true);
+    let muted = rt.mic_mute.all_muted() == Some(true);
     let chosen = unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
         let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
@@ -916,6 +924,7 @@ fn shutdown_runtime(rt: &Arc<AppRuntime>) {
     cancel_wake_recovery(rt);
     crate::hw::power::begin_shutdown();
     crate::hw::thermal::stop();
+    crate::hw::battery_alerts::stop();
     crate::hw::saver::restore_on_exit();
     crate::hw::display_hdr::restore_on_exit();
     if let Ok(mut guard) = rt.oem_watcher.lock() {

@@ -168,7 +168,7 @@ pub fn chosen(ac: bool) -> Option<Profile> {
 struct ActiveScheme(GUID);
 
 /// Parses the `{:?}` form of a GUID ("381B4222-F694-41F0-9685-FF5BB260DF2E").
-fn parse_guid(text: &str) -> Option<GUID> {
+pub(super) fn parse_guid(text: &str) -> Option<GUID> {
     let hex: String = text.chars().filter(|c| *c != '-').collect();
     (hex.len() == 32).then(|| u128::from_str_radix(&hex, 16).ok()).flatten().map(GUID::from_u128)
 }

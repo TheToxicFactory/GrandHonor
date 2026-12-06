@@ -1,0 +1,451 @@
+{
+  "schemaVersion": 1,
+  "candidate": {
+    "commit": null,
+    "sha256": {},
+    "version": null
+  },
+  "environment": {
+    "date": null,
+    "osBuild": null,
+    "model": null,
+    "bios": null,
+    "drivers": {},
+    "monitors": [],
+    "powerSource": null
+  },
+  "cases": [
+    {
+      "id": "windows_install.clean_install",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "windows_install.portable_launch",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "windows_install.repair",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "windows_install.autostart_single_instance",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "windows_install.explorer_restart",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "windows_install.update_a_to_b",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "windows_install.automatic_rollback",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "windows_install.manual_rollback",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "windows_install.repair_after_rollback",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "windows_install.uninstall",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "windows_install.cancel",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "windows_install.disk_full",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "windows_install.partial_copy",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "windows_install.startup_failure",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "windows_install.staging_locked_cleanup",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "windows_ui.six_sections",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "windows_ui.nested_pages",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "windows_ui.loading_error_empty_disabled",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "windows_ui.keyboard",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "windows_ui.narrator",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "windows_ui.high_contrast",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "windows_ui.animations_off",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "windows_ui.three_languages_two_themes",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "windows_ui.high_dpi",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "windows_ui.mixed_dpi_rdp",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "windows_ui.top_bottom_side_taskbar",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "windows_ui.pinned_lifecycle",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "windows_ui.warm_hidden_exit",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "windows_ui.external_updates",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "honor.profiles_ac_dc_three_entrypoints",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "honor.power_scheme_switch",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "honor.app_night_manual",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "honor.saver_restore",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "honor.hdr_ownership",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "honor.charge_once_retry",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "honor.smart_charge",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "honor.screen_off_load",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "honor.suspend_automatic_user_resume",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "honor.crash_restart_uninstall",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "honor.microphone_hotplug_partial",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "honor.camera_fn_touchpad",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "measurement.resources_open_hidden_exited",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "measurement.repeated_open_cycles",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "measurement.repeated_saver_cycles",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "measurement.gpu_allocation",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "measurement.modern_standby_energy",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "measurement.sensor_accuracy",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    },
+    {
+      "id": "measurement.colorimeter",
+      "status": "not_run",
+      "observed": null,
+      "evidence": [],
+      "before": null,
+      "applied": null,
+      "restored": null
+    }
+  ]
+}

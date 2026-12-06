@@ -23,6 +23,20 @@ const MIN_SLEEP_SECS: u64 = 30 * 60;
 /// Months of capacity history kept (one value per month).
 const HISTORY_MONTHS: usize = 18;
 
+static STOPPED: AtomicBool = AtomicBool::new(false);
+static RETRYING: AtomicBool = AtomicBool::new(false);
+
+pub fn restore_pending() -> bool { settings::full_charge_state() == 2 }
+
+/// A panel retry joins the existing bounded worker instead of spawning competing restores.
+pub fn retry_pending() { if restore_pending() { retry_restore(); } }
+
+pub fn stop() {
+    STOPPED.store(true, Ordering::Release);
+    // Wait for an in-flight policy write before shutdown continues.
+    super::battery::with_policy(|| ());
+}
+
 static LAST_PERCENT: AtomicU8 = AtomicU8::new(u8::MAX);
 static LIMIT_SHOWN: AtomicBool = AtomicBool::new(false);
 static LOW_SHOWN: AtomicBool = AtomicBool::new(false);
@@ -55,7 +69,7 @@ fn crossed_down(before: u8, now: u8, at: u8) -> bool {
 pub fn on_power_status() {
     let Some((on_ac, percent)) = status() else { return };
     let before = LAST_PERCENT.swap(percent, Ordering::AcqRel);
-    if settings::full_charge_once() && (!on_ac || percent >= 100) {
+    if restore_pending() || settings::full_charge_once() && (!on_ac || percent >= 100) {
         end_full_charge(on_ac && percent >= 100);
     }
     if on_ac {
@@ -96,32 +110,71 @@ pub fn on_power_status() {
 
 /// Charges to 100 % once: lifts the limit until the battery is full or the charger is removed.
 pub fn start_full_charge() -> Result<(), String> {
-    match status() {
-        Some((true, _)) => {}
-        _ => return Err(t("Сначала подключите зарядку.", "Plug in the charger first.", "请先连接充电器。").to_string()),
-    }
-    set_battery_mode(BatteryMode::Disabled).map_err(|e| e.to_string())?;
-    settings::set_full_charge_once(true);
-    settings::set_battery_protection(Some(BatteryMode::Disabled));
-    crate::log::info("Full charge once: limit lifted until 100% or unplug");
-    Ok(())
+    let result = super::battery::with_policy(|| {
+        if STOPPED.load(Ordering::Acquire) { return Err("GrandHonor is stopping".into()); }
+        if !matches!(status(), Some((true, _))) {
+            return Err(t("Сначала подключите зарядку.", "Plug in the charger first.", "请先连接充电器。").into());
+        }
+        super::charge_policy::start_once(
+            |state| if settings::set_full_charge_state(state.code()) { Ok(()) } else { Err("Could not save one-off charge state".into()) },
+            || {
+                set_battery_mode(BatteryMode::Disabled).map_err(|e| e.to_string())?;
+                settings::set_battery_protection(Some(BatteryMode::Disabled));
+                Ok(())
+            })?;
+        crate::log::info("Full charge once: limit lifted until 100% or unplug");
+        Ok(())
+    });
+    crate::panel_host::invalidate_state();
+    if result.is_err() && restore_pending() { retry_restore(); }
+    result
 }
 
-/// Puts the chosen limit back after a one-off full charge.
+/// The stored pending state is committed before the EC command, and cleared only on success.
 pub fn end_full_charge(full: bool) {
-    if !settings::full_charge_once() {
-        return;
+    use super::charge_policy::{OnceState, restore_once};
+    let was_pending = restore_pending();
+    let result = super::battery::with_policy(|| {
+        if STOPPED.load(Ordering::Acquire) { return Ok(false); }
+        let state = OnceState::from_code(settings::full_charge_state());
+        restore_once(state,
+            |state| if settings::set_full_charge_state(state.code()) { Ok(()) } else { Err("Could not save charge recovery state".into()) },
+            || {
+                let preferred = settings::preferred_battery_protection().unwrap_or(BatteryMode::Disabled);
+                let mode = super::smart_charge::without_once(preferred);
+                set_battery_mode(mode).map_err(|e| e.to_string())?;
+                settings::set_battery_protection(Some(mode));
+                Ok(())
+            })
+    });
+    match result {
+        Ok(true) if full => crate::osd::notify(Icon::Battery, t("Батарея заряжена до 100%", "Battery charged to 100%", "电池已充至 100%")),
+        Err(err) => {
+            crate::log::error(&format!("Full charge once: restore pending: {err}"));
+            if !was_pending {
+                crate::osd::notify(Icon::Warning, t("Лимит заряда пока не восстановлен. Повторим попытку.", "Charge limit has not been restored. Will retry.", "充电限制尚未恢复，将重试。"));
+            }
+            retry_restore();
+        }
+        _ => {}
     }
-    settings::set_full_charge_once(false);
-    let preferred = settings::preferred_battery_protection().unwrap_or(BatteryMode::Disabled);
-    let mode = crate::hw::smart_charge::effective(preferred);
-    match set_battery_mode(mode) {
-        Ok(()) => settings::set_battery_protection(Some(mode)),
-        Err(err) => crate::log::error_with("Full charge once: could not restore the limit", &err),
-    }
-    if full {
-        crate::osd::notify(Icon::Battery, t("Батарея заряжена до 100%", "Battery charged to 100%", "电池已充至 100%"));
-    }
+    crate::panel_host::invalidate_state();
+}
+
+fn retry_restore() {
+    if STOPPED.load(Ordering::Acquire) || RETRYING.swap(true, Ordering::AcqRel) { return; }
+    if std::thread::Builder::new().name("charge-restore".into()).stack_size(128 * 1024).spawn(|| {
+        for seconds in [2, 5, 15] {
+            // Bounded retry, then retain the journal for a power event/startup/resume.
+            for _ in 0..seconds * 4 {
+                if STOPPED.load(Ordering::Acquire) { RETRYING.store(false, Ordering::Release); return; }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            if !restore_pending() { break; }
+            end_full_charge(false);
+        }
+        RETRYING.store(false, Ordering::Release);
+    }).is_err() { RETRYING.store(false, Ordering::Release); }
 }
 
 pub fn on_suspend() {
@@ -132,6 +185,7 @@ pub fn on_suspend() {
 
 /// After waking: how much charge the sleep cost, when the laptop slept on battery.
 pub fn on_resume() {
+    on_power_status();
     let Some((at, before, was_ac)) = SUSPENDED.lock().ok().and_then(|mut s| s.take()) else { return };
     let Some((on_ac, percent)) = status() else { return };
     let slept = now_secs().saturating_sub(at);

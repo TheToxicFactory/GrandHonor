@@ -3,16 +3,19 @@
 [README](../README.md) · [Guide](guide.md) · **FAQ** · [Русский](faq.ru.md) · [中文](faq.zh.md)
 
 ### Which laptops are supported?
-HONOR MagicBook models with HONOR's firmware interface. GrandHonor is tested on the MagicBook ZQC-P (Intel Core Ultra X7 358H, BIOS 1.12) with Windows 11. On another model the panel shows only what the firmware answers; please [report](https://github.com/TheToxicFactory/GrandHonor/issues/new/choose) what works.
+
+GrandHonor targets HONOR MagicBook models with HONOR's firmware interface and Windows 11 x64. The project previously reported testing on ZQC-P (Core Ultra X7 358H, BIOS 1.12). That does not automatically validate every feature or this candidate. See the [compatibility matrix](compatibility.md) and report the model, BIOS, Windows build and specific working or failing features.
 
 ### Can I uninstall HONOR PC Manager and the other HONOR apps?
 Yes: PC Manager, HONOR OSD and Magicore can all go. Keep the HONOR **drivers** in Device Manager — the camera driver, for example, provides the `F8` privacy switch. HONOR Share and multi-screen (part of Magicore) have no GrandHonor equivalent. While HONOR OSD is still installed, GrandHonor keeps it switched off so notices never appear twice; uninstalling GrandHonor turns it back on.
 
 ### Why does it need administrator rights? SmartScreen warns about the setup.
-The charge limits, keyboard backlight and fan readings are firmware settings that Windows only allows for administrators. The setup is not code-signed yet, so SmartScreen does not know it: choose **More info → Run anyway**, or build it from the source code. With **Smart App Control** turned on, Windows blocks unsigned programs without that button: GrandHonor can then only be built from source, or Smart App Control turned off in Windows Security → App & browser control (it cannot be turned back on without resetting Windows).
+
+Firmware controls require an elevated host; the panel runs with normal user rights. Check the signature status and hashes of the exact release you download. Unsigned builds may trigger SmartScreen or be blocked by Smart App Control. Building from source does not guarantee an exception to application-control policy. Microsoft’s current [Smart App Control FAQ](https://support.microsoft.com/en-gb/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions) says recent Windows updates can allow it to be enabled again without a clean installation; availability depends on the device. Disabling protection is not a required installation step.
 
 ### How much does it use?
-In the background only `GrandHonor.exe` runs, in Windows' efficiency mode, without the GPU, waiting for events. The open panel uses about 80–150 MB of memory and about 0.2 % of the CPU; once closed, it uses nothing.
+
+The resident `GrandHonor.exe` continues running when the panel closes. The panel first hides and can remain in memory for up to a minute to reopen quickly, then exits. Hidden is therefore different from exited. CPU/RAM/GPU usage depends on the page, sensors, device and driver; earlier unqualified numerical estimates have been removed. The [measurement procedure](testing.md#resource-and-energy-measurement) records open/hidden/exited states separately. Temperature regulation can continue with the screen off; suspend and user resume are separate events.
 
 ### Why is HONOR Performance unavailable in Performance?
 Performance and Maximum request the firmware's performance mode when Windows accepts Performance, the charger is connected, the battery has at least 20 % and HUNTER is off. Open **Power → Applied settings** to see which changes were applied.
@@ -33,10 +36,12 @@ Turn on **Touchpad → Media scrubbing** and choose **Nothing** for four-finger 
 Windows still receives the normal click or scroll. If it gets in the way, set that gesture to **Off** in the Touchpad tab.
 
 ### Why is a reading missing from the tray?
-Turn on the reading in **System → Tray readings** and check the Windows taskbar's hidden icons. Readings pause when the display turns off.
+
+Open **Power → All sensors** and use the sensor’s pin button or context menu. Tab and Enter/Space provide keyboard access. Also check the Windows taskbar’s hidden icons. Tray sensor sampling pauses when the display is off; the temperature regulator follows its separate sleep policy.
 
 ### Why does HWiNFO show a different "system power"?
-On the charger GrandHonor shows the power going **into the battery** (up to about 70 W while fast-charging), not what the whole laptop uses. On battery, **Draw** is the whole laptop and matches HWiNFO. The charger's USB-C power (for example 100 W = 20 V × 5 A) is shown under it.
+
+On AC, battery charging power describes energy going into the battery, not total wall power. On battery, discharge is the battery’s reported output, including the laptop’s load and conversion effects. USB-C adapter negotiation and CPU package counters describe other quantities. Different averaging periods and sensor definitions can produce different values; no exact agreement with another utility is promised. A dash means unavailable, not zero.
 
 ### "GitHub has paused checks from your address"
 GitHub allows 60 update checks an hour per internet address without an account; a VPN or a shared address can use them up. Wait the minutes shown, or download the setup from the [releases page](https://github.com/TheToxicFactory/GrandHonor/releases/latest).
@@ -61,3 +66,7 @@ On laptops where YOYO sends `F11`, its assignment also applies to regular `F11`,
 
 ### How do I report a problem?
 Open **Drivers → Device check → System report** — it copies the model, BIOS, Windows version and the event log — and paste it into a [new issue](https://github.com/TheToxicFactory/GrandHonor/issues/new/choose). The log file itself is `%LOCALAPPDATA%\GrandHonor\GrandHonor.log`.
+
+### A change or restoration is pending
+
+Open **Power → Applied settings** and review the reported resource/error. Reconnect the original device if it is missing, then use the offered retry. Restart recovery uses saved resource identities; it does not apply another monitor’s or power scheme’s baseline. A pending result is not confirmed success. Application rollback restores GrandHonor files and registration, not a BIOS or vendor driver update.

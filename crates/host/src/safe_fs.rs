@@ -9,6 +9,8 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
+use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH};
+use windows_core::HSTRING;
 
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
@@ -45,7 +47,8 @@ fn open_no_follow(path: &Path, append: bool) -> Result<fs::File, String> {
     options.open(path).map_err(|e| e.to_string())
 }
 
-/// Writes the whole file through a temporary file and a rename.
+/// Flushes the new file before publishing it, then requests a write-through rename.
+/// Recovery callers may perform their hardware effect only after this succeeds.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let dir = path.parent().ok_or(grandhonor_core::locale::t("Нет папки", "No folder", "没有文件夹"))?;
     prepare_dir(dir)?;
@@ -58,9 +61,11 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     }
     let mut file = open_no_follow(&tmp, false)?;
     file.write_all(bytes).map_err(|e| e.to_string())?;
+    file.sync_all().map_err(|e| e.to_string())?;
     drop(file);
     remove_link(path)?;
-    fs::rename(&tmp, path).map_err(|e| e.to_string())
+    unsafe { MoveFileExW(&HSTRING::from(tmp.as_os_str()), &HSTRING::from(path.as_os_str()),
+        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) }.map_err(|e| e.to_string())
 }
 
 /// Appends to a file, creating it when missing.

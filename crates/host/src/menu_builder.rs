@@ -24,6 +24,15 @@ use windows_core::HSTRING;
 
 pub type ActionFn = Box<dyn Fn() + Send + Sync>;
 
+// Identity includes the declaration site and parent rather than a menu ordinal. Text
+// distinguishes data-driven siblings; if it changes, an old callback is safely rejected.
+#[track_caller]
+fn control_key(parent: &str, text: &str, kind: Option<&str>) -> String {
+    let at = std::panic::Location::caller();
+    format!("{parent}/{}:{}:{}:{}:{}:{text}", at.file(), at.line(), at.column(),
+        kind.unwrap_or_default(), text.len())
+}
+
 pub struct MenuBuilder {
     items: Vec<ControlItem>,
     commands: Arc<Mutex<HashMap<u32, ActionFn>>>,
@@ -39,6 +48,7 @@ impl MenuBuilder {
         }
     }
 
+    #[track_caller]
     pub fn add_submenu_ex(
         &mut self,
         text: &str,
@@ -48,7 +58,7 @@ impl MenuBuilder {
     ) -> SubMenu<'_> {
         let idx = self.items.len();
         self.items.push(ControlItem {
-            key: String::new(),
+            key: control_key("", text, kind),
             text: text.to_string(),
             help: help.map(str::to_string),
             badge: badge.map(str::to_string),
@@ -65,6 +75,7 @@ impl MenuBuilder {
         }
     }
 
+    #[track_caller]
     pub fn add_submenu(&mut self, text: &str, help: Option<&str>, kind: Option<&str>) -> SubMenu<'_> {
         self.add_submenu_ex(text, help, None, kind)
     }
@@ -128,6 +139,15 @@ pub struct SubMenu<'a> {
 }
 
 impl<'a> SubMenu<'a> {
+    fn section_key(&self) -> String {
+        let heading = self.parent_item.children.iter().flatten().rev()
+            .find(|item| item.children.is_none() && item.command.is_none() && !item.disabled
+                && item.kind.is_none() && !item.text.is_empty())
+            .map_or("", |item| item.text.as_str());
+        format!("{}/section:{}:{heading}", self.parent_item.key, heading.len())
+    }
+
+    #[track_caller]
     pub fn add_submenu_ex(
         &mut self,
         text: &str,
@@ -135,10 +155,11 @@ impl<'a> SubMenu<'a> {
         badge: Option<&str>,
         kind: Option<&str>,
     ) -> SubMenu<'_> {
+        let key = control_key(&self.section_key(), text, kind);
         let children = self.parent_item.children.get_or_insert_with(Vec::new);
         let idx = children.len();
         children.push(ControlItem {
-            key: String::new(),
+            key,
             text: text.to_string(),
             help: help.map(str::to_string),
             badge: badge.map(str::to_string),
@@ -155,6 +176,7 @@ impl<'a> SubMenu<'a> {
         }
     }
 
+    #[track_caller]
     pub fn add_item(
         &mut self,
         text: &str,
@@ -166,6 +188,7 @@ impl<'a> SubMenu<'a> {
         self.add_command(text, action, help, None, enabled, selected);
     }
 
+    #[track_caller]
     pub fn add_command_ex(
         &mut self,
         text: &str,
@@ -194,9 +217,10 @@ impl<'a> SubMenu<'a> {
         } else {
             None
         };
+        let key = control_key(&self.section_key(), text, kind);
         let children = self.parent_item.children.get_or_insert_with(Vec::new);
         children.push(ControlItem {
-            key: String::new(),
+            key,
             text: text.to_string(),
             help: help.map(str::to_string),
             badge: badge.map(str::to_string),
@@ -208,6 +232,7 @@ impl<'a> SubMenu<'a> {
         });
     }
 
+    #[track_caller]
     pub fn add_command(
         &mut self,
         text: &str,
@@ -220,8 +245,17 @@ impl<'a> SubMenu<'a> {
         self.add_command_ex(text, action, help, None, kind, enabled, selected);
     }
 
+    #[track_caller]
     pub fn add_container(&mut self, text: &str, kind: &str) -> SubMenu<'_> {
         self.add_submenu_ex(text, None, None, Some(kind))
+    }
+
+    /// Data-driven controls with an empty or changing caption use their value as identity.
+    pub fn set_last_key(&mut self, value: &str) {
+        let key = format!("{}/value:{}:{value}", self.parent_item.key, value.len());
+        if let Some(item) = self.parent_item.children.as_mut().and_then(|items| items.last_mut()) {
+            item.key = key;
+        }
     }
 
     pub fn add_separator(&mut self) {
@@ -645,6 +679,9 @@ fn build_update_section(
             }),
             None, Some("card"), installed, false,
         );
+        // Arming changes the caption, but the same version keeps its keyboard focus.
+        // A newly available rollback version remains a different action.
+        menu.set_last_key(&format!("rollback:{previous}"));
     }
 }
 
@@ -846,7 +883,7 @@ fn build_power_profile_section(menu: &mut SubMenu<'_>) {
     );
     actual.add_item(source_label, None, false, false, None);
     if let Some(status) = applied {
-        actual.add_item(status.profile.label(), None, false, false, Some(status.reason.label()));
+        actual.add_item(&format!("{}: {}", t("Запрошенный профиль", "Requested profile", "请求的配置"), status.profile.label()), None, false, false, Some(status.reason.label()));
         actual.add_item(&status.detail(), None, false, false, None);
         if let Some(warning) = status.warning() {
             actual.add_command_ex(t("Применено не полностью", "Partially applied", "未完全应用"), None, Some(warning), None, Some("banner"), false, false);
@@ -854,7 +891,36 @@ fn build_power_profile_section(menu: &mut SubMenu<'_>) {
     } else {
         actual.add_item(t("Результат пока неизвестен", "Result not available yet", "暂无应用结果"), None, false, false, None);
     }
+    if crate::hw::battery_alerts::restore_pending() {
+        actual.add_command_ex(
+            t("Лимит заряда ожидает восстановления", "Charge limit restoration pending", "等待恢复充电限制"),
+            None,
+            Some(t("Прошивка пока не подтвердила обычный лимит. GrandHonor сохранит запрос и повторит его.",
+                "Firmware has not confirmed the normal limit. GrandHonor keeps the request and retries it.",
+                "固件尚未确认正常限制。GrandHonor 会保留请求并重试。")),
+            None, Some("banner"), false, false,
+        );
+        add_charge_recovery_action(&mut actual);
+    }
+    if let Some(message) = crate::hw::saver::recovery_status() {
+        actual.add_command_ex(
+            t("Настройки требуют внимания", "Settings need attention", "设置需要处理"),
+            None, Some(&message), None, Some("banner"), false, false,
+        );
+    }
 
+}
+
+fn add_charge_recovery_action(menu: &mut SubMenu<'_>) {
+    menu.add_command_ex(
+        t("Повторить восстановление лимита", "Retry charge limit restoration", "重试恢复充电限制"),
+        Some(Box::new(crate::hw::battery_alerts::retry_pending)),
+        Some(t("Повторить сохранённый запрос к прошивке. Статус изменится после подтверждения.",
+            "Retry the saved firmware request. The status changes after confirmation.",
+            "重试已保存的固件请求。确认后状态将更新。")),
+        None, Some("card"), true, false,
+    );
+    menu.set_last_key("charge-limit-recovery");
 }
 
 /// "цикл / цикла / циклов" by Russian plural rules (1 цикл, 2 цикла, 5 циклов, 11 циклов).
@@ -1056,7 +1122,9 @@ fn build_battery_section(menu: &mut SubMenu<'_>) {
     );
     let once = settings::full_charge_once();
     let limited = current.is_some_and(|m| m != BatteryMode::Disabled);
-    if once || limited {
+    if crate::hw::battery_alerts::restore_pending() {
+        add_charge_recovery_action(menu);
+    } else if once || limited {
         menu.add_command_ex(
             t("Зарядить до 100% один раз", "Charge to 100% once", "单次充满 100%"),
             Some(Box::new(move || {
@@ -1470,6 +1538,7 @@ fn build_hdr_section(menu: &mut SubMenu<'_>) {
                     })),
                     None, None, None, true, nearest == nits,
                 );
+                slider.set_last_key(&nits.to_string());
             }
         }
     }
@@ -1517,6 +1586,7 @@ fn build_oled_section(menu: &mut SubMenu<'_>, update_tray: Arc<dyn Fn() + Send +
                         show_error_box(t("Не удалось изменить яркость.", "Could not change brightness.", "无法更改亮度。"));
                     }
                 })), None, None, None, true, brightness == Some(value));
+                options.set_last_key(&value.to_string());
             }
         }
     }
@@ -1765,6 +1835,7 @@ fn build_display_filter_section(menu: &mut SubMenu<'_>) {
                 })),
                 None, None, None, true, warmth == step,
             );
+            slider.set_last_key(&step.to_string());
         }
     }
     build_eye_breaks_section(menu);
@@ -2262,7 +2333,7 @@ pub(crate) fn is_armed(key: &str) -> bool {
 /// Two-step confirmation for actions that are hard to undo: the first click arms the control
 /// (its label asks to click again), the second within 5 s runs it.
 pub(crate) fn confirmed(key: &str) -> bool {
-    let Ok(mut armed) = ARMED.lock() else { return true };
+    let Ok(mut armed) = ARMED.lock() else { return false };
     if armed.as_ref().is_some_and(|(k, at)| k == key && at.elapsed() < CONFIRM_WINDOW) {
         *armed = None;
         true
@@ -2511,5 +2582,64 @@ fn build_video_section(menu: &mut SubMenu<'_>) {
                 None, None, Some("pill"), true, selected == Some(i),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+    use grandhonor_core::ui_state::resolve_command;
+
+    fn menu(insert: bool) -> Vec<ControlItem> {
+        let mut builder = MenuBuilder::new();
+        let mut page = builder.add_submenu("Display", None, Some("display"));
+        if insert {
+            page.add_command("New action", Some(Box::new(|| {})), None, None, true, false);
+        }
+        // Both containers and their choices are created at the same declaration sites.
+        for heading in ["HDR", "Eye comfort"] {
+            page.add_item(heading, None, false, false, None);
+            let mut segment = page.add_container("", "segment");
+            segment.add_command("Off", Some(Box::new(|| {})), None, None, true, false);
+        }
+        let mut slider = page.add_container("", "slider");
+        for value in if insert { vec![5, 10, 20] } else { vec![10, 20] } {
+            slider.add_command("", Some(Box::new(|| {})), None, None, true, false);
+            slider.set_last_key(&value.to_string());
+        }
+        builder.items
+    }
+
+    #[test]
+    fn same_caption_in_distinct_sections_and_inserted_slider_values_keep_their_own_actions() {
+        let old = menu(false);
+        let new = menu(true);
+        let items = old[0].children.as_ref().unwrap();
+        let off_a = &items[1].children.as_ref().unwrap()[0];
+        let off_b = &items[3].children.as_ref().unwrap()[0];
+        assert_ne!(off_a.key, off_b.key);
+        assert_eq!(resolve_command(&new, &off_a.key), Some(2));
+        assert_eq!(resolve_command(&new, &off_b.key), Some(3));
+        let stop = &items[4].children.as_ref().unwrap()[1];
+        assert_eq!(stop.command, Some(4));
+        assert_eq!(resolve_command(&new, &stop.key), Some(6));
+    }
+
+    #[test]
+    fn confirmation_caption_keeps_identity_but_a_different_target_does_not() {
+        fn build(armed: bool, version: &str) -> Vec<ControlItem> {
+            let mut builder = MenuBuilder::new();
+            let mut page = builder.add_submenu("Settings", None, None);
+            page.add_command(if armed { "Click again to roll back" } else { "Roll back" },
+                Some(Box::new(|| {})), None, Some("card"), true, false);
+            page.set_last_key(&format!("rollback:{version}"));
+            builder.items
+        }
+        let before = build(false, "2.8.1");
+        let armed = build(true, "2.8.1");
+        let other_version = build(true, "2.8.2");
+        let key = &before[0].children.as_ref().unwrap()[0].key;
+        assert_eq!(resolve_command(&armed, key), Some(1));
+        assert_eq!(resolve_command(&other_version, key), None);
     }
 }

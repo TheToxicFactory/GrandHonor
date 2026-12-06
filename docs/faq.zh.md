@@ -3,16 +3,19 @@
 [README](../README.zh.md) · [指南](guide.zh.md) · **常见问题** · [English](faq.md) · [Русский](faq.ru.md)
 
 ### 支持哪些笔记本？
-带有荣耀固件接口的荣耀 MagicBook 机型。GrandHonor 已在 MagicBook ZQC-P（Intel Core Ultra X7 358H，BIOS 1.12）和 Windows 11 上测试。在其他机型上，面板只显示固件能响应的内容；欢迎[反馈](https://github.com/TheToxicFactory/GrandHonor/issues/new/choose)哪些功能可用。
+
+GrandHonor 面向具有荣耀固件接口的 MagicBook 和 Windows 11 x64。项目曾报告在 ZQC-P（Core Ultra X7 358H、BIOS 1.12）上测试，但这不代表所有功能或当前候选版本均已通过测试。请查看[兼容性矩阵](compatibility.md)，反馈时提供型号、BIOS、Windows 构建号和具体功能的结果。
 
 ### 可以卸载荣耀电脑管家和其他荣耀应用吗？
 可以：电脑管家、HONOR OSD 和 Magicore 都可以卸载。请保留设备管理器中的荣耀**驱动程序** —— 例如摄像头驱动提供了 `F8` 隐私开关。荣耀分享和多屏协同（Magicore 的一部分）在 GrandHonor 中没有对应功能。只要 HONOR OSD 仍已安装，GrandHonor 就会让它保持关闭，以免提示出现两次；卸载 GrandHonor 后它会重新启用。
 
 ### 为什么需要管理员权限？SmartScreen 对安装程序发出警告。
-充电上限、键盘背光和风扇读数都是固件设置，Windows 只允许管理员更改。安装程序尚未进行代码签名，因此 SmartScreen 不认识它：选择**更多信息 → 仍要运行**，或从源代码自行构建。如果开启了**智能应用控制**，Windows 会直接阻止未签名的程序且不提供该按钮：此时只能从源代码构建 GrandHonor，或在 Windows 安全中心 → 应用和浏览器控制中关闭智能应用控制（不重置 Windows 就无法重新开启）。
+
+固件控制需要提升权限的后台程序；面板使用普通用户权限。请检查所下载版本的签名状态和哈希值。未签名版本可能触发 SmartScreen 或被智能应用控制阻止，自行构建也不保证能绕过应用控制策略。微软当前的[智能应用控制 FAQ](https://support.microsoft.com/en-gb/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions)说明，近期 Windows 更新可允许在不重新安装系统的情况下再次启用，具体取决于设备。关闭保护不是安装 GrandHonor 的必需步骤。
 
 ### 它占用多少资源？
-后台只运行 `GrandHonor.exe`，处于 Windows 效率模式，不使用 GPU，只等待事件。打开面板时约占用 80–150 MB 内存和约 0.2 % 的 CPU；关闭后不占用任何资源。
+
+关闭面板后，`GrandHonor.exe` 仍在后台运行。面板先隐藏，并可能在内存中保留最多一分钟以便快速重新打开，然后退出。因此，隐藏与退出是不同状态。CPU、内存和 GPU 占用取决于页面、传感器、设备和驱动；已删除没有测量条件的旧数值。[测量方法](testing.md#resource-and-energy-measurement)分别记录打开、隐藏与退出。仅关闭屏幕时，温度调节仍可运行；系统睡眠和用户唤醒单独处理。
 
 ### 为什么在性能模式下 HONOR 高性能不可用？
 当 Windows 接受性能模式、已连接充电器、电量至少为 20 % 且 HUNTER 已关闭时，性能和极致会请求固件的高性能模式。打开**电源 → 已应用的设置**查看哪些更改已生效。
@@ -33,10 +36,12 @@ HDR 开启时色彩滤镜会暂停。外接显示器处于活动状态时，内�
 Windows 仍会收到正常的点击或滚动。如果造成干扰，请在触控板选项卡中将该手势设为**关**。
 
 ### 为什么托盘中缺少某个读数？
-在**系统 → 托盘读数**中开启该读数，并检查 Windows 任务栏的隐藏图标。屏幕关闭时读数会暂停。
+
+打开**电源 → 全部传感器**，使用读数的固定按钮或上下文菜单，也可通过 Tab 和 Enter/Space 操作。请同时检查 Windows 任务栏的隐藏图标。关闭屏幕后，托盘读数采样暂停；温度调节有独立的睡眠策略。
 
 ### 为什么 HWiNFO 显示的“系统功率”不同？
-连接充电器时，GrandHonor 显示的是**进入电池**的功率（快充时最高约 70 W），而不是整台笔记本的用电量。使用电池时，**耗电**是整台笔记本的功率，与 HWiNFO 一致。充电器的 USB-C 功率（例如 100 W = 20 V × 5 A）显示在其下方。
+
+接通电源时，电池充电功率表示进入电池的功率，不是插座的整机功率。电池供电时，放电读数是电池报告的输出，包含整机负载及转换损耗。USB-C 协商功率和处理器封装计数器描述不同的量。采样周期和定义不同会导致数值不同，不保证与其他工具完全一致。短横线表示数据不可用，而不是零。
 
 ### “GitHub 已暂停来自您地址的检查”
 未登录账户时，GitHub 每个网络地址每小时允许 60 次更新检查；VPN 或共享地址可能会用完次数。请等待显示的分钟数，或从[发布页面](https://github.com/TheToxicFactory/GrandHonor/releases/latest)下载安装程序。
@@ -61,3 +66,7 @@ GrandHonor 2.5.2 及更早版本在退出时可能会卡住。单击**取消**�
 
 ### 如何报告问题？
 打开**驱动 → 设备检查 → 系统报告** —— 它会复制型号、BIOS、Windows 版本和事件日志 —— 然后粘贴到[新问题](https://github.com/TheToxicFactory/GrandHonor/issues/new/choose)中。日志文件本身位于 `%LOCALAPPDATA%\GrandHonor\GrandHonor.log`。
+
+### 更改或恢复尚未完成
+
+打开**电源 → 已应用的设置**查看资源和错误。如果原设备已断开，请重新连接后使用提供的重试。启动恢复使用已保存的资源标识，不会把一个显示器或电源计划的原值写入另一个对象。待恢复不是已确认成功。应用回退只恢复 GrandHonor 文件和注册信息，不会回退 BIOS 或单独安装的驱动。

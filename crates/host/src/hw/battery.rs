@@ -12,7 +12,16 @@ const SET_THRESHOLDS_COMMAND: u64 = 0x0000_1003;
 const CHECK_DELAY: Duration = Duration::from_secs(3);
 const CHECK_COUNT: usize = 3;
 
+static POLICY: Mutex<()> = Mutex::new(());
+static COMMANDS: Mutex<()> = Mutex::new(());
+
+pub(super) fn with_policy<T>(operation: impl FnOnce() -> T) -> T {
+    let _policy = POLICY.lock().unwrap_or_else(|e| e.into_inner());
+    operation()
+}
+
 pub fn set_battery_mode(mode: BatteryMode) -> Result<(), WmiError> {
+    let _commands = COMMANDS.lock().unwrap_or_else(|e| e.into_inner());
     let _com = ComGuard::mta();
     let (start, end) = mode.thresholds();
     let mut session = super::wmi::HonorWmiSession::new();
@@ -23,17 +32,28 @@ pub fn set_battery_mode(mode: BatteryMode) -> Result<(), WmiError> {
     }
     let cmd = SET_THRESHOLDS_COMMAND | ((start as u64) << 16) | ((end as u64) << 24);
     session.call(cmd)?;
-    Ok(())
+    // An EC acknowledgement alone is not the applied range. A short settling window
+    // handles firmware that updates its readback just after acknowledging the write.
+    for attempt in 0..3 {
+        if let Ok(actual) = session.call(0x0000_1103)
+            && actual.get(1) == Some(&start) && actual.get(2) == Some(&end)
+        { return Ok(()); }
+        if attempt < 2 { thread::sleep(Duration::from_millis(100)); }
+    }
+    Err(WmiError::Unavailable("Firmware did not confirm the requested charge thresholds".into()))
 }
 
 pub fn apply_battery_mode_and_save(mode: BatteryMode) -> Result<(), WmiError> {
+    with_policy(|| {
     set_battery_mode(mode)?;
     settings::set_battery_protection(Some(mode));
     settings::set_preferred_battery_protection(Some(mode));
     // A choice made by hand ends a smart-charging hold.
     settings::set_smart_charge_holding(false);
     settings::set_full_charge_once(false);
+    crate::panel_host::invalidate_state();
     Ok(())
+    })
 }
 
 pub struct BatteryProtectionService {
@@ -106,10 +126,16 @@ impl BatteryProtectionService {
                 "Charge thresholds were lost after resume, restoring {}",
                 preferred.as_str()
             ));
-            match set_battery_mode(preferred) {
-                Ok(()) => settings::set_battery_protection(Some(preferred)),
-                Err(err) => crate::log::error_with("Charge limit restore after resume failed", &err),
-            }
+            with_policy(|| {
+                if settings::preferred_battery_protection().map(super::smart_charge::effective) != Some(preferred)
+                    || self.disposed.load(Ordering::Acquire)
+                    || self.generation.load(Ordering::Acquire) != wake_gen_id { return; }
+                match set_battery_mode(preferred) {
+                    Ok(()) => settings::set_battery_protection(Some(preferred)),
+                    Err(err) => crate::log::error_with("Charge limit restore after resume failed", &err),
+                }
+                crate::panel_host::invalidate_state();
+            });
         }
     }
 

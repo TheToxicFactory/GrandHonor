@@ -370,11 +370,17 @@ pub fn build_telemetry(include_power_watts: bool) -> (String, TelemetrySummary) 
         None => "—".to_string(),
     };
 
-    let charge_label = match slow.and_then(|s| Some((s.charge_start?, s.charge_end?))) {
+    let mut charge_label = match slow.and_then(|s| Some((s.charge_start?, s.charge_end?))) {
         Some((start, end)) => format!("{start}–{end}%"),
         // No fresh firmware reading: a dash, never the saved choice in its place.
         None => "—".to_string(),
     };
+
+    if super::battery_alerts::restore_pending() {
+        charge_label.push_str(t(" · восстановление ожидается", " · restore pending", " · 待恢复"));
+    } else if settings::full_charge_once() {
+        charge_label.push_str(t(" · один раз", " · once", " · 单次"));
+    }
 
     let power_watts = if include_power_watts {
         read_battery_power_watts()

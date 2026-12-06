@@ -1,0 +1,106 @@
+{
+  "schema": 1,
+  "cargo_audit_version": "0.23.0",
+  "reviewed": "2026-12-06",
+  "informational_exceptions": [
+    {
+      "advisory": "RUSTSEC-2025-0052",
+      "package": "async-std",
+      "version": "1.13.2",
+      "owner": "project-maintainers",
+      "expires": "2027-01-05",
+      "reason": "Reviewed unmaintained dependency in the locked GPUI/platform graph. Track a compatible upstream migration; this exception does not waive vulnerabilities or other versions.",
+      "source": "https://rustsec.org/advisories/RUSTSEC-2025-0052.html"
+    },
+    {
+      "advisory": "RUSTSEC-2024-0384",
+      "package": "instant",
+      "version": "0.1.13",
+      "owner": "project-maintainers",
+      "expires": "2027-01-05",
+      "reason": "Reviewed unmaintained dependency in the locked GPUI/platform graph. Track a compatible upstream migration; this exception does not waive vulnerabilities or other versions.",
+      "source": "https://rustsec.org/advisories/RUSTSEC-2024-0384.html"
+    },
+    {
+      "advisory": "RUSTSEC-2024-0436",
+      "package": "paste",
+      "version": "1.0.15",
+      "owner": "project-maintainers",
+      "expires": "2027-01-05",
+      "reason": "Reviewed unmaintained dependency in the locked GPUI/platform graph. Track a compatible upstream migration; this exception does not waive vulnerabilities or other versions.",
+      "source": "https://rustsec.org/advisories/RUSTSEC-2024-0436.html"
+    },
+    {
+      "advisory": "RUSTSEC-2026-0441",
+      "package": "pin-utils",
+      "version": "0.1.1",
+      "owner": "project-maintainers",
+      "expires": "2027-01-05",
+      "reason": "Reviewed unmaintained dependency in the locked GPUI/platform graph. Track a compatible upstream migration; this exception does not waive vulnerabilities or other versions.",
+      "source": "https://rustsec.org/advisories/RUSTSEC-2026-0441.html"
+    },
+    {
+      "advisory": "RUSTSEC-2026-0173",
+      "package": "proc-macro-error2",
+      "version": "2.0.1",
+      "owner": "project-maintainers",
+      "expires": "2027-01-05",
+      "reason": "Reviewed unmaintained dependency in the locked GPUI/platform graph. Track a compatible upstream migration; this exception does not waive vulnerabilities or other versions.",
+      "source": "https://rustsec.org/advisories/RUSTSEC-2026-0173.html"
+    },
+    {
+      "advisory": "RUSTSEC-2025-0134",
+      "package": "rustls-pemfile",
+      "version": "2.2.0",
+      "owner": "project-maintainers",
+      "expires": "2027-01-05",
+      "reason": "Reviewed unmaintained dependency in the locked GPUI/platform graph. Track a compatible upstream migration; this exception does not waive vulnerabilities or other versions.",
+      "source": "https://rustsec.org/advisories/RUSTSEC-2025-0134.html"
+    },
+    {
+      "advisory": "RUSTSEC-2026-0206",
+      "package": "rustybuzz",
+      "version": "0.20.1",
+      "owner": "project-maintainers",
+      "expires": "2027-01-05",
+      "reason": "Reviewed unmaintained dependency in the locked GPUI/platform graph. Track a compatible upstream migration; this exception does not waive vulnerabilities or other versions.",
+      "source": "https://rustsec.org/advisories/RUSTSEC-2026-0206.html"
+    },
+    {
+      "advisory": "RUSTSEC-2026-0192",
+      "package": "ttf-parser",
+      "version": "0.25.1",
+      "owner": "project-maintainers",
+      "expires": "2027-01-05",
+      "reason": "Reviewed unmaintained dependency in the locked GPUI/platform graph. Track a compatible upstream migration; this exception does not waive vulnerabilities or other versions.",
+      "source": "https://rustsec.org/advisories/RUSTSEC-2026-0192.html"
+    },
+    {
+      "advisory": "RUSTSEC-2026-0371",
+      "package": "zbus_names",
+      "version": "4.3.5",
+      "owner": "project-maintainers",
+      "expires": "2027-01-05",
+      "reason": "Reviewed unmaintained dependency in the locked GPUI/platform graph. Track a compatible upstream migration; this exception does not waive vulnerabilities or other versions.",
+      "source": "https://rustsec.org/advisories/RUSTSEC-2026-0371.html"
+    },
+    {
+      "advisory": "RUSTSEC-2026-0370",
+      "package": "zvariant",
+      "version": "5.15.1",
+      "owner": "project-maintainers",
+      "expires": "2027-01-05",
+      "reason": "Reviewed unmaintained dependency in the locked GPUI/platform graph. Track a compatible upstream migration; this exception does not waive vulnerabilities or other versions.",
+      "source": "https://rustsec.org/advisories/RUSTSEC-2026-0370.html"
+    },
+    {
+      "advisory": "RUSTSEC-2026-0372",
+      "package": "zvariant_derive",
+      "version": "5.15.1",
+      "owner": "project-maintainers",
+      "expires": "2027-01-05",
+      "reason": "Reviewed unmaintained dependency in the locked GPUI/platform graph. Track a compatible upstream migration; this exception does not waive vulnerabilities or other versions.",
+      "source": "https://rustsec.org/advisories/RUSTSEC-2026-0372.html"
+    }
+  ]
+}

@@ -212,7 +212,7 @@ fn scheme() -> Option<GUID> {
     }
 }
 
-fn read_timeout(scheme: &GUID, ac: bool) -> Option<u32> {
+pub(super) fn read_timeout(scheme: &GUID, ac: bool) -> Option<u32> {
     let mut seconds = 0;
     let code = unsafe {
         if ac {
@@ -230,32 +230,38 @@ pub fn display_timeouts() -> Option<(Option<u32>, Option<u32>)> {
 }
 
 pub fn set_display_timeout(ac: bool, seconds: u32) -> bool {
-    super::power::with_power_scheme_write(|| set_timeout_on_active_scheme(ac, seconds))
+    super::power::with_power_scheme_write(|| {
+        scheme().is_some_and(|target| write_timeout(&target, ac, seconds))
+    })
 }
 
-fn set_timeout_on_active_scheme(ac: bool, seconds: u32) -> bool {
-    let Some(active) = scheme() else { return false };
-    let Some(original) = read_timeout(&active, ac) else { return false };
+/// A saved original belongs to this GUID and source, even if another scheme is now active.
+pub(super) fn set_timeout_for_scheme(target: &GUID, ac: bool, seconds: u32) -> bool {
+    super::power::with_power_scheme_write(|| write_timeout(target, ac, seconds))
+}
+
+fn write_timeout(target: &GUID, ac: bool, seconds: u32) -> bool {
+    let Some(original) = read_timeout(target, ac) else { return false };
     if original == seconds {
         return true;
     }
     let write = |value| unsafe {
         if ac {
-            PowerWriteACValueIndex(None, &active, Some(&VIDEO_SUBGROUP), Some(&VIDEO_IDLE), value).is_ok()
+            PowerWriteACValueIndex(None, target, Some(&VIDEO_SUBGROUP), Some(&VIDEO_IDLE), value).is_ok()
         } else {
-            PowerWriteDCValueIndex(None, &active, Some(&VIDEO_SUBGROUP), Some(&VIDEO_IDLE), value) == 0
+            PowerWriteDCValueIndex(None, target, Some(&VIDEO_SUBGROUP), Some(&VIDEO_IDLE), value) == 0
         }
     };
     if !write(seconds) {
         return false;
     }
-    if scheme() != Some(active)
-        || unsafe { PowerSetActiveScheme(None, Some(&active)) }.is_err()
-        || read_timeout(&active, ac) != Some(seconds)
+    // Applying a saved value to an inactive plan must never switch the user's active plan.
+    if (scheme() == Some(*target) && unsafe { PowerSetActiveScheme(None, Some(target)) }.is_err())
+        || read_timeout(target, ac) != Some(seconds)
     {
         let _ = write(original);
-        if scheme() == Some(active) {
-            let _ = unsafe { PowerSetActiveScheme(None, Some(&active)) };
+        if scheme() == Some(*target) {
+            let _ = unsafe { PowerSetActiveScheme(None, Some(target)) };
         }
         return false;
     }

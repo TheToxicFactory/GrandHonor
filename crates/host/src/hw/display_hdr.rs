@@ -119,7 +119,25 @@ pub fn policy() -> Policy {
 
 use super::hdr_policy::{Owned, State as Scenario};
 
+static INVALID_RECOVERY: AtomicBool = AtomicBool::new(false);
+static RECOVERY_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn recovery_status() -> Option<String> {
+    RECOVERY_ERROR.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn recovery_error(error: Option<String>) {
+    let mut slot = RECOVERY_ERROR.lock().unwrap_or_else(|e| e.into_inner());
+    if *slot != error {
+        *slot = error;
+        crate::panel_host::invalidate_state();
+    }
+}
+
 fn save_owned(owned: Option<&Owned>) -> Result<(), String> {
+    if INVALID_RECOVERY.load(Ordering::Acquire) {
+        return Err("HDR recovery journal is unreadable; originals were preserved".into());
+    }
     let value = owned.map(|o| crate::settings::StoredValue::Text(serde_json::json!({
         "monitor": o.monitor, "before": o.before, "applied": o.applied, "previous": o.previous,
     }).to_string()));
@@ -127,17 +145,30 @@ fn save_owned(owned: Option<&Owned>) -> Result<(), String> {
     else { Err(t("Не удалось сохранить состояние восстановления HDR.", "Could not save HDR recovery state.", "无法保存 HDR 恢复状态。").into()) }
 }
 
-fn load_owned() -> Option<Owned> {
-    let settings::StoredValue::Text(text) = settings::store::get("HdrRecoveryV1")? else { return None };
-    if text.len() > 8192 { return None; }
-    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-    Some(Owned { monitor: v["monitor"].as_str()?.to_owned(), before: v["before"].as_bool()?,
-        applied: v["applied"].as_bool()?, previous: v["previous"].as_bool() })
+fn load_owned() -> Result<Option<Owned>, String> {
+    let Some(value) = settings::store::get("HdrRecoveryV1") else { return Ok(None) };
+    let parse = || -> Option<Owned> {
+        let settings::StoredValue::Text(text) = value else { return None };
+        if text.len() > 8192 { return None; }
+        let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+        let monitor = v["monitor"].as_str()?;
+        if monitor.is_empty() || monitor.len() > 2048 || monitor.contains('\0') { return None; }
+        if !v["previous"].is_null() && !v["previous"].is_boolean() { return None; }
+        Some(Owned { monitor: monitor.to_owned(), before: v["before"].as_bool()?,
+            applied: v["applied"].as_bool()?, previous: v["previous"].as_bool() })
+    };
+    parse().map(Some).ok_or("HDR recovery journal is unreadable; originals were preserved".into())
 }
 
 fn scenario() -> &'static Mutex<Scenario> {
     static STATE: OnceLock<Mutex<Scenario>> = OnceLock::new();
-    STATE.get_or_init(|| Mutex::new(Scenario { owned: load_owned(), ..Default::default() }))
+    STATE.get_or_init(|| {
+        let owned = match load_owned() {
+            Ok(owned) => owned,
+            Err(err) => { INVALID_RECOVERY.store(true, Ordering::Release); recovery_error(Some(err)); None }
+        };
+        Mutex::new(Scenario { owned, ..Default::default() })
+    })
 }
 
 static PROGRAM_RUNNING: AtomicBool = AtomicBool::new(false);
@@ -155,6 +186,9 @@ fn requested_scenario() -> Option<Policy> {
 pub fn set_manual(enabled: bool) -> Result<(), String> {
     let path = display::built_in_path().ok_or_else(unavailable)?;
     let mut scenario = scenario().lock().map_err(|_| unavailable())?;
+    if scenario.owned.as_ref().is_some_and(|owned| display::monitor_path(&path).as_ref() != Some(&owned.monitor)) {
+        return Err("HDR recovery is waiting for the saved display".into());
+    }
     // Persist the user's explicit ownership before any hardware write, so a crash cannot
     // later restore an automated baseline over that request.
     save_owned(None)?;
@@ -162,6 +196,7 @@ pub fn set_manual(enabled: bool) -> Result<(), String> {
     scenario.requested = requested_scenario().map(|p| p as u32);
     scenario.manual = true;
     set_state(&path, enabled)?;
+    recovery_error(None);
     crate::panel_host::invalidate_state();
     Ok(())
 }
@@ -172,8 +207,9 @@ pub fn set_saver(enabled: bool) -> Result<(), String> {
 }
 
 /// Called before applying any profiles at startup and by uninstall recovery.
-pub fn recover_at_start() {
-    if let Err(err) = reconcile_with_saver(None, Some(false)) { crate::log::error(&err); }
+pub fn recover_at_start() -> bool {
+    if let Err(err) = reconcile_with_saver(None, Some(false)) { crate::log::error(&err); return false; }
+    !INVALID_RECOVERY.load(Ordering::Acquire) && scenario().lock().is_ok_and(|state| state.owned.is_none())
 }
 
 
@@ -240,15 +276,24 @@ fn reconcile(requested: Option<Policy>) -> Result<(), String> {
 
 fn reconcile_with_saver(requested: Option<Policy>, saver: Option<bool>) -> Result<(), String> {
     let mut scenario = scenario().lock().map_err(|_| unavailable())?;
+    if INVALID_RECOVERY.load(Ordering::Acquire) {
+        return Err("HDR recovery journal is unreadable; originals were preserved".into());
+    }
     let stopped = STOPPED.load(Ordering::Acquire);
     let requested = requested.filter(|_| !stopped).map(|p| p as u32);
     let saver = !stopped && saver.unwrap_or(scenario.saver);
-    let Some(path) = display::built_in_path() else { return Ok(()) };
-    let Some(monitor) = display::monitor_path(&path) else { return Ok(()) };
-    let Some(state) = query(&path).filter(|state| state.supported) else { return Ok(()) };
-    let result = scenario.reconcile(requested, saver, &monitor, state.enabled,
-        |enabled| set_state(&path, enabled), save_owned);
-    crate::panel_host::invalidate_state();
+    let result = (|| {
+        let unavailable = || if scenario.owned.is_some() {
+            Err("HDR recovery is waiting for the saved display".into())
+        } else { Ok(()) };
+        let Some(path) = display::built_in_path() else { return unavailable() };
+        let Some(monitor) = display::monitor_path(&path) else { return unavailable() };
+        let Some(state) = query(&path).filter(|state| state.supported) else { return unavailable() };
+        if scenario.owned.as_ref().is_some_and(|owned| owned.monitor != monitor) { return unavailable(); }
+        scenario.reconcile(requested, saver, &monitor, state.enabled,
+            |enabled| { set_state(&path, enabled)?; crate::panel_host::invalidate_state(); Ok(()) }, save_owned)
+    })();
+    recovery_error(result.as_ref().err().cloned());
     result
 }
 

@@ -2,6 +2,8 @@
 //! The newer uninstaller stays in place; it already recognises the protected rollback copy.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -16,6 +18,7 @@ use windows_core::{HSTRING, PWSTR};
 
 const APP_REG: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\GrandHonor_is1";
 pub(super) const SNAPSHOT_FILE: &str = "rollback-registration.json";
+const MAX_SNAPSHOT_BYTES: usize = 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 struct RegistryValue {
@@ -25,7 +28,7 @@ struct RegistryValue {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Snapshot {
+pub(super) struct Snapshot {
     schema: u32,
     version: String,
     registry: Vec<RegistryValue>,
@@ -166,47 +169,114 @@ pub(super) fn save(backup: &Path, version: &str) -> Result<(), String> {
         programs_shortcut: read_shortcut(&paths[0])?,
         desktop_shortcut: read_shortcut(&paths[1])?,
     };
+    validate_snapshot(&snapshot, version)?;
     let bytes = serde_json::to_vec(&snapshot).map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_SNAPSHOT_BYTES {
+        return Err("Rollback registration is too large".into());
+    }
     crate::safe_fs::write_atomic(&backup.join(SNAPSHOT_FILE), &bytes)
 }
 
-pub(super) fn validate(backup: &Path, version: &str) -> Result<(), String> {
-    if !valid_version(version) {
-        return Err("Invalid rollback version".into());
+fn validate_snapshot(snapshot: &Snapshot, version: &str) -> Result<(), String> {
+    if !valid_version(version)
+        || snapshot.schema != 1
+        || snapshot.version != version
+        || snapshot.registry.len() > 256
+    {
+        return Err("Rollback registration does not match the stored version".into());
     }
-    let path = backup.join(SNAPSHOT_FILE);
-    if path.exists() {
-        let snapshot: Snapshot =
-            serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?;
-        if snapshot.schema != 1 || snapshot.version != version || snapshot.registry.len() > 256 {
-            return Err("Rollback registration does not match the stored version".into());
+    let mut names = HashSet::new();
+    for value in &snapshot.registry {
+        if value.name.contains('\0')
+            || value.name.encode_utf16().count() > 16383
+            || !names.insert(value.name.to_lowercase())
+            || value.data.len() > 65536
+        {
+            return Err("Invalid or duplicated rollback registry value".into());
         }
-        let expected: Vec<u8> = version
-            .encode_utf16()
-            .chain([0])
-            .flat_map(u16::to_le_bytes)
-            .collect();
-        if !snapshot.registry.iter().any(|v| {
-            v.name.eq_ignore_ascii_case("DisplayVersion") && v.kind == 1 && v.data == expected
-        }) {
-            return Err("Rollback registration has an inconsistent DisplayVersion".into());
+        let valid = match value.kind {
+            0 | 3 | 8 | 9 | 10 => true, // none/binary/resource data
+            4 | 5 => value.data.len() == 4,
+            11 => value.data.len() == 8,
+            1 | 2 | 7 => {
+                let ending = if value.kind == 7 { 4 } else { 2 };
+                value.data.len() >= ending
+                    && value.data.len() % 2 == 0
+                    && value.data[value.data.len() - ending..]
+                        .iter()
+                        .all(|b| *b == 0)
+                    && String::from_utf16(
+                        &value
+                            .data
+                            .chunks_exact(2)
+                            .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                            .collect::<Vec<_>>(),
+                    )
+                    .is_ok()
+            }
+            _ => false,
+        };
+        if !valid {
+            return Err(format!("Invalid rollback registry data: {}", value.name));
+        }
+    }
+    let expected: Vec<u8> = version
+        .encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    if !snapshot
+        .registry
+        .iter()
+        .any(|v| v.name.eq_ignore_ascii_case("DisplayVersion") && v.kind == 1 && v.data == expected)
+    {
+        return Err("Rollback registration has an inconsistent DisplayVersion".into());
+    }
+    let link_clsid = [
+        0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x46,
+    ];
+    for data in [&snapshot.programs_shortcut, &snapshot.desktop_shortcut]
+        .into_iter()
+        .flatten()
+    {
+        if data.len() < 76
+            || data.len() > 65536
+            || data[..4] != [0x4c, 0, 0, 0]
+            || data[4..20] != link_clsid
+        {
+            return Err("Invalid rollback shortcut data".into());
         }
     }
     Ok(())
 }
 
-pub(super) fn restore(backup: &Path, version: &str) -> Result<(), String> {
+/// Parse and validate everything before any installed file changes. None is a legacy backup.
+pub(super) fn load(backup: &Path, version: &str) -> Result<Option<Snapshot>, String> {
+    if !valid_version(version) {
+        return Err("Invalid rollback version".into());
+    }
+    let file = match std::fs::File::open(backup.join(SNAPSHOT_FILE)) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.to_string()),
+    };
+    let mut bytes = Vec::new();
+    file.take((MAX_SNAPSHOT_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_SNAPSHOT_BYTES {
+        return Err("Rollback registration is too large".into());
+    }
+    let snapshot: Snapshot = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    validate_snapshot(&snapshot, version)?;
+    Ok(Some(snapshot))
+}
+
+pub(super) fn restore(snapshot: Option<Snapshot>, version: &str) -> Result<(), String> {
     let current_version = crate::settings::read_hklm_string(APP_REG, "DisplayVersion");
     let paths = shortcut_paths(version)?;
-    let snapshot_path = backup.join(SNAPSHOT_FILE);
-    if snapshot_path.exists() {
-        let snapshot: Snapshot =
-            serde_json::from_slice(&std::fs::read(&snapshot_path).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?;
-        if snapshot.schema != 1 || snapshot.version != version || snapshot.registry.len() > 256 {
-            return Err("Rollback registration does not match the stored version".into());
-        }
+    if let Some(snapshot) = snapshot {
         let key = open_registration(true)?;
         // The snapshot is inside the same protected backup as the executables. Restore all
         // values, including EstimatedSize and dates, but never arbitrary registry paths.
@@ -320,7 +390,7 @@ mod tests {
             serde_json::to_vec(&snapshot).unwrap(),
         )
         .unwrap();
-        assert!(validate(&dir, "2.8.2").is_err());
+        assert!(load(&dir, "2.8.2").is_err());
         snapshot.registry.push(RegistryValue {
             name: "DisplayVersion".into(),
             kind: 1,
@@ -335,8 +405,45 @@ mod tests {
             serde_json::to_vec(&snapshot).unwrap(),
         )
         .unwrap();
-        assert!(validate(&dir, "2.8.2").is_ok());
-        assert!(validate(&dir, "2.9.0").is_err());
+        assert!(load(&dir, "2.8.2").is_ok());
+        assert!(load(&dir, "2.9.0").is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn oversized_and_malformed_snapshot_fails_before_restore() {
+        let dir = std::env::temp_dir().join(format!(
+            "gh-registration-bound-{}-{}",
+            std::process::id(),
+            grandhonor_core::protocol::now_dotnet_ticks()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join(SNAPSHOT_FILE), vec![b' '; MAX_SNAPSHOT_BYTES + 1]).unwrap();
+        assert!(load(&dir, "2.8.2").is_err());
+        let mut snapshot = Snapshot {
+            schema: 1,
+            version: "2.8.2".into(),
+            registry: vec![RegistryValue {
+                name: "DisplayVersion".into(),
+                kind: 1,
+                data: "2.8.2"
+                    .encode_utf16()
+                    .chain([0])
+                    .flat_map(u16::to_le_bytes)
+                    .collect(),
+            }],
+            programs_shortcut: None,
+            desktop_shortcut: None,
+        };
+        assert!(validate_snapshot(&snapshot, "2.8.2").is_ok());
+        snapshot.registry.push(RegistryValue {
+            name: "Size".into(),
+            kind: 4,
+            data: vec![1],
+        });
+        assert!(validate_snapshot(&snapshot, "2.8.2").is_err());
+        snapshot.registry.pop();
+        snapshot.programs_shortcut = Some(vec![0; 76]);
+        assert!(validate_snapshot(&snapshot, "2.8.2").is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

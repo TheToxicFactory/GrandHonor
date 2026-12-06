@@ -6,6 +6,8 @@ on:
     tags: ['v*']
   pull_request:
     branches: [main]
+  schedule:
+    - cron: '23 6 * * 1'
   workflow_dispatch:
     inputs:
       experimental_video:
@@ -13,52 +15,122 @@ on:
         type: boolean
         default: false
 
-# Read-only by default; only the release job may write.
+# PR and push builds of the same branch share a group. Tagged releases are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 permissions:
   contents: read
 
 jobs:
+  dependency-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install pinned Rust and auditor
+        run: |
+          rustup toolchain install
+          audit_version=$(python3 -c 'import json; print(json.load(open("tools/release/dependency-policy.json"))["cargo_audit_version"])')
+          cargo install cargo-audit --version "$audit_version" --locked
+      - name: Audit the exact lockfile
+        run: python3 tools/release/audit.py --output obj/release/audit
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: GrandHonor-dependency-audit
+          path: obj/release/audit/
+          if-no-files-found: warn
   windows:
+    if: github.event_name != 'schedule'
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install Rust
+      - name: Install pinned Rust
+        run: rustup toolchain install
+      - name: Parse all tracked PowerShell scripts
         run: |
-          # The version pinned in rust-toolchain.toml.
-          rustup toolchain install
-      - name: Build
+          $failed = $false
+          foreach ($file in (git ls-files '*.ps1')) {
+            $tokens = $null; $parseErrors = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $file), [ref]$tokens, [ref]$parseErrors)
+            if ($parseErrors) { $parseErrors | Format-List; $failed = $true }
+          }
+          if ($failed) { throw 'PowerShell syntax validation failed.' }
+      - name: Test release policy and fixture logic
+        run: |
+          python -m unittest discover -s tools/release -p test_release.py
+          if ($LASTEXITCODE -ne 0) { throw 'Release policy tests failed.' }
+          ./tools/release/test-release.ps1
+          python tools/qa/panel_fixture.py --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'Panel fixture tests failed.' }
+      - name: Check resource collector on its own PowerShell process
+        run: ./tools/qa/measure_resources.ps1 -TargetProcessId $PID -Scenario ci-script-selfcheck -DurationSeconds 2 -OutputDirectory obj/qa/resources-selfcheck
+      - name: Build one x64 payload and ZIP
         run: ./build.ps1
-      - name: Test
-        run: cargo test -p grandhonor-core -p grandhonor-panel -p grandhonor --locked
+      - name: Run core, panel and host tests
+        run: cargo test -p grandhonor-core -p grandhonor-panel -p grandhonor --locked --target x86_64-pc-windows-msvc
+      - name: Native panel smoke with synthetic state
+        run: ./tools/qa/panel_smoke.ps1 -PanelPath dist/GrandHonor/GrandHonor.Panel.exe -OutputDirectory obj/qa/panel
       - name: Install Inno Setup
         run: |
           $setup = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.1-x64.exe'
           Invoke-WebRequest https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe -OutFile $setup
-          if ((Get-FileHash -LiteralPath $setup).Hash -ne '8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0') {
-            throw 'Inno Setup checksum mismatch.'
-          }
+          if ((Get-FileHash -LiteralPath $setup).Hash -ne '8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0') { throw 'Inno Setup checksum mismatch.' }
           $install = Start-Process $setup -ArgumentList '/VERYSILENT /CURRENTUSER /SUPPRESSMSGBOXES /NORESTART' -WindowStyle Hidden -Wait -PassThru
           if ($install.ExitCode -ne 0) { throw "Inno Setup returned $($install.ExitCode)." }
-      - name: Build installer
-        run: ./installer/build.ps1
+      - name: Build Setup from the same payload
+        run: ./installer/build.ps1 -PayloadDirectory dist/GrandHonor
+      - name: Disposable install, repair and uninstall smoke
+        run: ./tools/qa/lifecycle_smoke.ps1 -SetupPath dist/GrandHonor-Setup-x64.exe -PayloadDirectory dist/GrandHonor -OutputDirectory obj/qa/lifecycle
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: GrandHonor-build
+          path: dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: GrandHonor-QA
+          path: obj/qa/
+          if-no-files-found: warn
+  finalize:
+    needs: [windows, dependency-audit]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: GrandHonor-build
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: GrandHonor-dependency-audit
+          path: obj/release/audit
+      - name: Verify payload, ZIP and audit before hashing final release files
+        run: python3 tools/release/finalize.py --root . --dist dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: GrandHonor-win-x64
           path: |
             dist/GrandHonor-Setup-x64.exe
             dist/GrandHonor-win-x64.zip
+            dist/GrandHonor-sbom.cdx.json
+            dist/dependency-audit.json
+            dist/release-provenance.json
+            dist/SHA256SUMS.txt
           if-no-files-found: error
   experimental-video:
     if: github.event_name == 'workflow_dispatch' && inputs.experimental_video
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install Rust
+      - name: Install pinned Rust
         run: rustup toolchain install
       - name: Compile experimental video only
         run: cargo check -p grandhonor-video --locked --target x86_64-pc-windows-msvc
   release:
-    needs: windows
+    needs: finalize
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-2025
     permissions:
@@ -69,30 +141,7 @@ jobs:
         with:
           name: GrandHonor-win-x64
           path: dist
-      - name: Publish GitHub Release
+      - name: Publish or verify immutable release assets
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          $tag = $env:GITHUB_REF_NAME
-          $version = [regex]::Match((Get-Content -Raw Cargo.toml), '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
-          if (!$version -or $tag -ne "v$version") { throw "Version tag does not match Cargo.toml." }
-          $existing = gh release view $tag --json assets 2>$null
-          if ($LASTEXITCODE -eq 0) {
-            $published = ($existing | ConvertFrom-Json).assets.name
-            foreach ($file in 'GrandHonor-Setup-x64.exe', 'GrandHonor-win-x64.zip') {
-              if ($file -notin $published) { throw "Existing release is missing $file." }
-            }
-          } else {
-            # Only this version's changes: the first section of RELEASE_NOTES.md, which must be
-            # headed "# GrandHonor <version>"; earlier versions stay out of the release text.
-            $lines = Get-Content RELEASE_NOTES.md -Encoding UTF8
-            if ($lines[0] -ne "# GrandHonor $version") { throw "RELEASE_NOTES.md does not start with # GrandHonor $version." }
-            $end = 1
-            while ($end -lt $lines.Count -and $lines[$end] -notmatch '^#{1,2} ') { $end++ }
-            $notes = Join-Path $env:RUNNER_TEMP 'release-notes.md'
-            [IO.File]::WriteAllText($notes, (($lines[1..($end - 1)] -join "`n").Trim() + "`n"), [Text.UTF8Encoding]::new($false))
-            gh release create $tag dist\GrandHonor-Setup-x64.exe dist\GrandHonor-win-x64.zip `
-              --title "GrandHonor $tag" `
-              --notes-file $notes
-          }
-          if ($LASTEXITCODE -ne 0) { throw "Release publication failed ($LASTEXITCODE)." }
+        run: ./tools/release/publish.ps1

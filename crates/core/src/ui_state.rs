@@ -1,7 +1,6 @@
 //! Pure panel state/geometry contracts, shared by host and renderer and tested without Windows.
 
 use crate::protocol::ControlItem;
-use std::collections::HashMap;
 
 /// Assign semantic keys after building a menu. Named ancestors and headings identify the
 /// section, while a slider's numeric stop identifies its otherwise empty-labelled action.
@@ -9,7 +8,6 @@ use std::collections::HashMap;
 pub fn assign_control_keys(items: &mut [ControlItem]) {
     fn walk(items: &mut [ControlItem], prefix: &str) {
         let mut heading = String::new();
-        let mut occurrences: HashMap<String, usize> = HashMap::new();
         for (index, item) in items.iter_mut().enumerate() {
             let kind = item.kind.as_deref().unwrap_or("");
             if item.children.is_none() && item.command.is_none() && !item.disabled
@@ -26,9 +24,10 @@ pub fn assign_control_keys(items: &mut [ControlItem]) {
             } else {
                 format!("{kind}:{}", item.text)
             };
-            let occurrence = occurrences.entry(identity.clone()).or_default();
-            let key = format!("{prefix}/{}:{identity}#{occurrence}", identity.len());
-            *occurrence += 1;
+            // A section belongs to the identity of every action, not only blank containers.
+            // Indistinguishable siblings intentionally retain the same key: resolution below
+            // refuses ambiguity instead of mapping a newly inserted sibling onto an old key.
+            let key = format!("{prefix}/{}:{heading}/{}:{identity}", heading.len(), identity.len());
             // Explicit keys, when supplied by a specialized control, take precedence.
             if item.key.is_empty() {
                 item.key = key;
@@ -54,15 +53,29 @@ pub fn command_key(items: &[ControlItem], command: u32) -> Option<String> {
 }
 
 pub fn resolve_command(items: &[ControlItem], key: &str) -> Option<u32> {
-    for item in items {
-        if item.key == key {
-            return item.command;
-        }
-        if let Some(command) = item.children.as_deref().and_then(|children| resolve_command(children, key)) {
-            return Some(command);
+    let item = find_control(items, key)?;
+    (!item.disabled).then_some(item.command).flatten()
+}
+
+/// A key must name exactly one enabled path. Disabled ancestors and duplicate identities
+/// cannot authorize commands even if a stale renderer still has their old callback.
+pub fn find_control<'a>(items: &'a [ControlItem], key: &str) -> Option<&'a ControlItem> {
+    fn walk<'a>(items: &'a [ControlItem], key: &str, disabled: bool,
+                found: &mut Option<&'a ControlItem>, count: &mut usize) {
+        for item in items {
+            let disabled = disabled || item.disabled;
+            if item.key == key {
+                *count += 1;
+                if !disabled { *found = Some(item); }
+            }
+            if let Some(children) = &item.children { walk(children, key, disabled, found, count); }
         }
     }
-    None
+    let mut found = None;
+    let mut count = 0;
+    if key.is_empty() { return None; }
+    walk(items, key, false, &mut found, &mut count);
+    (count == 1).then_some(found).flatten()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,11 +166,44 @@ mod tests {
     }
 
     #[test]
+    fn stale_render_key_survives_renumbering_but_never_selects_disabled_or_ambiguous_actions() {
+        let mut old = vec![item("Audio", None, None, None), item("Check", None, Some(1), None),
+            item("Display", None, None, None), item("Check", None, Some(2), None)];
+        assign_control_keys(&mut old);
+        let captured = command_key(&old, 2).unwrap();
+        let mut new = vec![item("New section", None, None, None), item("Check", None, Some(2), None)];
+        new.extend(old.clone());
+        for item in &mut new[2..] { if let Some(id) = &mut item.command { *id += 10; } }
+        assign_control_keys(&mut new);
+        assert_eq!(resolve_command(&new, &captured), Some(12));
+        new.last_mut().unwrap().disabled = true;
+        assert_eq!(resolve_command(&new, &captured), None);
+        new.last_mut().unwrap().disabled = false;
+        new.push(new.last().unwrap().clone());
+        assert_eq!(resolve_command(&new, &captured), None);
+        let mut parent = item("Locked", None, None, Some(old));
+        parent.disabled = true;
+        assert_eq!(resolve_command(&[parent], &captured), None);
+    }
+
+    #[test]
+    fn indistinguishable_inserted_sibling_is_rejected_instead_of_retargeting() {
+        let mut old = vec![item("Run", None, Some(1), None)];
+        assign_control_keys(&mut old);
+        let captured = old[0].key.clone();
+        let mut new = vec![item("Run", None, Some(2), None), item("Run", None, Some(3), None)];
+        assign_control_keys(&mut new);
+        assert_eq!(resolve_command(&new, &captured), None);
+    }
+
+    #[test]
     fn stale_generation_or_revision_never_matches_an_action_table() {
         let request = PanelRequest { command: 4, generation: Some(7), revision: Some(12), telemetry: false };
         assert!(request.matches(7, 12));
         assert!(!request.matches(8, 12));
         assert!(!request.matches(7, 13));
+        assert!(!PanelRequest { generation: None, ..request.clone() }.matches(7, 12));
+        assert!(!PanelRequest { revision: None, ..request.clone() }.matches(7, 12));
         let json = serde_json::to_string(&request).unwrap();
         let parsed: PanelRequest = serde_json::from_str(&json).unwrap();
         assert!(parsed.matches(7, 12));

@@ -3,7 +3,8 @@ use crate::menu_builder::{ActionFn, HostContext, build_panel_snapshot};
 use grandhonor_core::locale::t;
 use grandhonor_core::protocol::{PANEL_TELEMETRY_COMMAND, PANEL_UPDATE_COMMAND, PanelRequest, PanelState, PanelUpdate};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, Write};
+use grandhonor_core::framing::{read_bounded_line, MAX_PANEL_REQUEST_BYTES, MAX_PANEL_RESPONSE_BYTES};
 use std::os::windows::fs::OpenOptionsExt;
 use crate::panel_launch::PanelProcess;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -238,10 +239,10 @@ fn serve_ipc(
 
     while !disposed.load(Ordering::Acquire) {
         line.clear();
-        let Ok(n) = reader.read_line(&mut line) else { break };
+        let Ok(n) = read_bounded_line(&mut reader, &mut line, MAX_PANEL_REQUEST_BYTES) else { break };
         if n == 0 { break; }
-        // Legacy numeric fixtures/clients are still accepted. Production panels send the
-        // generation/revision so a stale numeric id can never execute a different action.
+        // Legacy numeric read-only requests remain accepted. Every mutating action must
+        // identify its generation/revision, including requests from older clients.
         let request = match line.trim().parse::<u32>() {
             Ok(command) => PanelRequest { command, ..Default::default() },
             Err(_) => match serde_json::from_str::<PanelRequest>(&line) {
@@ -289,6 +290,10 @@ fn serve_ipc(
             break;
         };
         json.push(b'\n');
+        if json.len() > MAX_PANEL_RESPONSE_BYTES {
+            crate::log::error("Panel snapshot exceeds the protocol size limit");
+            break;
+        }
         if stdin.write_all(&json).is_err() || stdin.flush().is_err() {
             break;
         }
