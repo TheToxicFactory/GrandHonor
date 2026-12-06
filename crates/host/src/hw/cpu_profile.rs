@@ -10,6 +10,7 @@
 //! they come back when both sources are set to "Keep", or on uninstall.
 
 use crate::settings;
+use std::sync::Mutex;
 use windows::Win32::Foundation::{HLOCAL, LocalFree};
 use windows::Win32::System::Power::{
     PowerGetActiveScheme, PowerReadACValueIndex, PowerReadDCValueIndex, PowerSetActiveScheme,
@@ -109,7 +110,12 @@ static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn set_thermal_limit_on_scheme(percent: u32, ac: bool, profile: Profile, scheme: GUID) -> bool {
     let profiles = if ac { [Some(Some(profile)), None] } else { [None, Some(Some(profile))] };
-    apply_to_scheme(profiles, Some(ActiveScheme(scheme)), percent)
+    apply_to_scheme(profiles, Some(ActiveScheme(scheme)), percent, true)
+}
+
+pub fn apply_profile_on_scheme(percent: u32, ac: bool, profile: Profile, scheme: GUID) -> bool {
+    let profiles = if ac { [Some(Some(profile)), None] } else { [None, Some(Some(profile))] };
+    apply_to_scheme(profiles, Some(ActiveScheme(scheme)), percent, false)
 }
 
 const MAX_STATE: GUID = GUID::from_u128(0xbc5038f7_23e0_4960_96da_33abaf5935ec);
@@ -249,19 +255,24 @@ const ORDER_254: [GUID; 8] = [
 fn decode(text: &str) -> Option<(String, Vec<(Option<u32>, Option<u32>)>)> {
     let (scheme, list) = text.split_once('|')?;
     parse_guid(scheme)?;
-    let pair = |p: &str| {
-        let (a, d) = p.split_once(',').unwrap_or(("-", "-"));
-        (a.parse().ok(), d.parse().ok())
+    let value = |p: &str| if p == "-" { Some(None) } else { p.parse().ok().map(Some) };
+    let pair = |p: &str| -> Option<(Option<u32>, Option<u32>)> {
+        let (a, d) = p.split_once(',')?;
+        Some((value(a)?, value(d)?))
     };
     let items: Vec<&str> = list.split(';').collect();
     let values = if items.iter().all(|i| i.contains('=')) {
-        let keyed: Vec<(GUID, (Option<u32>, Option<u32>))> =
-            items.iter().filter_map(|i| i.split_once('=')).filter_map(|(g, v)| Some((parse_guid(g)?, pair(v)))).collect();
+        let keyed: Vec<(GUID, (Option<u32>, Option<u32>))> = items.iter().map(|item| {
+            let (g, v) = item.split_once('=')?;
+            let guid = parse_guid(g)?;
+            ROWS.iter().any(|row| row.setting == guid).then_some((guid, pair(v)?))
+        }).collect::<Option<_>>()?;
+        if keyed.iter().enumerate().any(|(i, (g, _))| keyed[..i].iter().any(|(other, _)| g == other)) { return None; }
         ROWS.iter().map(|row| keyed.iter().find(|(g, _)| *g == row.setting).map_or((None, None), |(_, v)| *v)).collect()
     } else if items.len() == ORDER_254.len() {
         // 2.5.4 wrote the values by position in its own row order, fixed here so a later
         // change of `ROWS` cannot shift them.
-        let old: Vec<(GUID, (Option<u32>, Option<u32>))> = ORDER_254.iter().zip(&items).map(|(g, i)| (*g, pair(i))).collect();
+        let old: Vec<(GUID, (Option<u32>, Option<u32>))> = ORDER_254.iter().zip(&items).map(|(g, i)| Some((*g, pair(i)?))).collect::<Option<_>>()?;
         ROWS.iter().map(|row| old.iter().find(|(g, _)| *g == row.setting).map_or((None, None), |(_, v)| *v)).collect()
     } else {
         return None;
@@ -273,18 +284,16 @@ fn decode(text: &str) -> Option<(String, Vec<(Option<u32>, Option<u32>)>)> {
 /// never loses the values of the one written before. Entries are joined with '/'.
 type Saved = Vec<(String, Vec<(Option<u32>, Option<u32>)>)>;
 
-fn load_saved() -> Saved {
-    settings::cpu_profile_original().map_or_else(Vec::new, |t| {
-        t.split('/')
-            .filter_map(|entry| {
-                let parsed = decode(entry);
-                if parsed.is_none() {
-                    crate::log::error(&format!("Processor profile: saved scheme values not readable, dropped: {entry}"));
-                }
-                parsed
-            })
-            .collect()
-    })
+fn load_saved() -> Result<Saved, String> {
+    let stored = settings::store::get_checked("CpuProfileOriginal")?;
+    match stored {
+        None => Ok(Vec::new()),
+        Some(settings::StoredValue::Text(text)) if text.len() <= 1024 * 1024 => {
+            if text.is_empty() { return Ok(Vec::new()); }
+            text.split('/').map(|entry| decode(entry).ok_or_else(|| "CPU original journal is unreadable; records were preserved".to_owned())).collect()
+        }
+        _ => Err("CPU original journal is unreadable; records were preserved".into()),
+    }
 }
 
 fn store_saved(saved: &Saved) -> bool {
@@ -298,27 +307,177 @@ fn store_saved(saved: &Saved) -> bool {
     settings::set_cpu_profile_original(Some(&text.join("/")))
 }
 
-/// Puts back every saved scheme's own values (each written by its GUID, active or not).
-fn restore_all(mut saved: Saved) -> bool {
+use super::cpu_ownership::{Entry as OwnedEntry, Key as OwnedKey, Owned, Restore};
+
+static RECOVERY_ERROR: Mutex<Option<String>> = Mutex::new(None);
+static LEGACY_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn recovery_status() -> Option<String> { RECOVERY_ERROR.lock().unwrap_or_else(|e| e.into_inner()).clone() }
+pub fn legacy_recovery_pending() -> bool {
+    LEGACY_PENDING.load(std::sync::atomic::Ordering::Acquire) || super::cpu_limit::legacy_recovery_pending()
+}
+
+fn update_legacy_status(saved: &Saved, owned: &Owned) {
+    let pending = saved.iter().any(|(scheme, values)| {
+        parse_guid(scheme).is_some_and(|guid| ROWS.iter().zip(values).any(|(row, (ac, dc))| {
+            [(true, ac), (false, dc)].into_iter().any(|(source, value)| {
+                value.is_some() && owned.get(&owned_key(&guid, &row.setting, source)).is_none()
+            })
+        }))
+    });
+    LEGACY_PENDING.store(pending, std::sync::atomic::Ordering::Release);
+    let mut messages: Vec<String> = recovery_status().unwrap_or_default().split("; ")
+        .filter(|s| !s.is_empty() && !s.starts_with("Legacy CPU originals")).map(str::to_owned).collect();
+    if pending { messages.push("Legacy CPU originals have no last-written ownership; current values were preserved".into()); }
+    report_recovery((!messages.is_empty()).then(|| messages.join("; ")));
+}
+
+/// A metadata-only startup scan makes unresolved legacy recovery visible in the normal
+/// host, including Keep settings and inactive plans. It never writes a Windows power value.
+pub fn scan_legacy_recovery() {
     let _writes = WRITES.lock().unwrap_or_else(|e| e.into_inner());
-    let active = ActiveScheme::get();
-    saved.retain(|(guid, values)| {
-        let Some(scheme) = ActiveScheme::open(guid) else { return true };
-        let mut restored = true;
-        for (row, (ac, dc)) in ROWS.iter().zip(values) {
-            for (on_ac, original) in [(true, ac), (false, dc)] {
-                if let Some(value) = original {
-                    restored &= write_and_verify(&scheme, &row.setting, on_ac, *value);
+    match (load_saved(), load_owned()) {
+        (Ok(saved), Ok(owned)) => update_legacy_status(&saved, &owned),
+        (Err(err), _) | (_, Err(err)) => report_recovery(Some(err)),
+    }
+    let _ = super::cpu_limit::restore_original();
+}
+fn report_recovery(error: Option<String>) {
+    let mut slot = RECOVERY_ERROR.lock().unwrap_or_else(|e| e.into_inner());
+    if *slot != error {
+        if let Some(err) = &error { crate::log::error(err); }
+        *slot = error;
+        crate::panel_host::invalidate_state();
+    }
+}
+fn owned_key(scheme: &GUID, setting: &GUID, ac: bool) -> OwnedKey {
+    OwnedKey { scheme: format!("{scheme:?}"), setting: format!("{setting:?}"), ac }
+}
+fn load_owned() -> Result<Owned, String> {
+    let stored = settings::store::get_checked("CpuProfileOwnedV1")?;
+    let Some(value) = stored else { return Ok(Owned::default()) };
+    let settings::StoredValue::Text(text) = value else { return Err("CPU ownership journal is unreadable".into()) };
+    if text.len() > 1024 * 1024 { return Err("CPU ownership journal is too large".into()); }
+    let owned: Owned = serde_json::from_str(&text).map_err(|_| "CPU ownership journal is unreadable")?;
+    if owned.version != 1 || owned.entries.len() > 4096 { return Err("CPU ownership journal version or size is invalid".into()); }
+    let mut keys = std::collections::BTreeSet::new();
+    for entry in &owned.entries {
+        if parse_guid(&entry.key.scheme).is_none()
+            || !parse_guid(&entry.key.setting).is_some_and(|id| ROWS.iter().any(|row| row.setting == id))
+            || !keys.insert((&entry.key.scheme, &entry.key.setting, entry.key.ac))
+        { return Err("CPU ownership journal contains an invalid or duplicate setting".into()); }
+    }
+    Ok(owned)
+}
+fn store_owned(owned: &Owned) -> bool {
+    let value = if owned.entries.is_empty() { None } else {
+        let Ok(text) = serde_json::to_string(owned) else { return false };
+        Some(settings::StoredValue::Text(text))
+    };
+    settings::store::set("CpuProfileOwnedV1", value)
+}
+
+fn has_original(saved: &Saved, key: &OwnedKey) -> bool {
+    let Some(index) = parse_guid(&key.setting).and_then(|id| ROWS.iter().position(|row| row.setting == id)) else { return false };
+    saved.iter().find(|(scheme, _)| scheme == &key.scheme).and_then(|(_, values)| values.get(index))
+        .is_some_and(|(ac, dc)| if key.ac { ac.is_some() } else { dc.is_some() })
+}
+
+/// Explicit migration only: preserve current Windows settings and archive old records which
+/// cannot prove ownership. The caller must present this as a separate confirmed user action.
+/// Active, prepared and released records in CpuProfileOwnedV1 are never removed here.
+pub fn acknowledge_legacy_recovery() -> Result<(), String> {
+    super::power::with_power_scheme_write(|| {
+        let _writes = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+        let mut saved = load_saved()?;
+        let owned = load_owned()?;
+        let mut legacy = Vec::new();
+        for (scheme, values) in &mut saved {
+            let guid = parse_guid(scheme).ok_or("Invalid legacy CPU scheme")?;
+            for (row, (ac, dc)) in ROWS.iter().zip(values.iter_mut()) {
+                for (on_ac, original) in [(true, ac), (false, dc)] {
+                    let Some(value) = *original else { continue };
+                    let key = owned_key(&guid, &row.setting, on_ac);
+                    if owned.get(&key).is_none() {
+                        legacy.push(serde_json::json!({"scheme": scheme, "setting": key.setting, "ac": on_ac, "original": value}));
+                        *original = None;
+                    }
                 }
             }
         }
-        if active.as_ref().is_some_and(|a| a.0 == scheme.0) {
-            restored &= scheme.commit();
+        let caps: Vec<_> = ["CpuCapOriginalAc", "CpuCapOriginalDc"].into_iter().filter_map(|name| {
+            settings::store::get(name).map(|value| (name, value))
+        }).collect();
+        if legacy.is_empty() && caps.is_empty() { return Err("No legacy CPU recovery records need acknowledgement".into()); }
+        let caps_json: Vec<_> = caps.iter().map(|(name, value)| {
+            let value = match value { settings::StoredValue::Dword(n) => serde_json::json!(n), settings::StoredValue::Text(s) => serde_json::json!(s) };
+            serde_json::json!({"name": name, "value": value})
+        }).collect();
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_millis();
+        // This sibling folder survives an uninstall which deletes GrandHonor's settings.
+        let backup = crate::known_dirs::roaming_app_data().join("GrandHonor Recovery").join(format!("legacy-cpu-{stamp}-{}.json", std::process::id()));
+        let bytes = serde_json::to_vec_pretty(&serde_json::json!({
+            "format": "GrandHonor legacy CPU recovery", "version": 1,
+            "decision": "keep current settings; discard only unowned legacy recovery",
+            "cpu_originals": legacy, "old_cap_originals": caps_json,
+        })).map_err(|e| e.to_string())?;
+        crate::safe_fs::write_atomic(&backup, &bytes)?;
+        crate::log::info(&format!("Legacy recovery diagnostic copy: {}", backup.display()));
+        saved.retain(|(_, values)| values.iter().any(|(a, d)| a.is_some() || d.is_some()));
+        if !store_saved(&saved) { return Err("Diagnostic copy saved, but legacy CPU records could not be cleared".into()); }
+        for (name, _) in caps {
+            if !settings::store::set(name, None) { return Err(format!("Diagnostic copy saved, but {name} could not be cleared")); }
         }
-        !restored
-    });
-    let stored = store_saved(&saved);
-    stored && saved.is_empty()
+        update_legacy_status(&saved, &owned);
+        let _ = super::cpu_limit::restore_original();
+        crate::panel_host::invalidate_state();
+        Ok(())
+    })
+}
+
+/// Restore only confirmed/prepared values this version owns. Old backups without ownership
+/// remain available but cannot justify overwriting a value that may have been edited outside.
+fn restore_all() -> bool {
+    let _writes = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let mut saved = match load_saved() { Ok(saved) => saved, Err(err) => { report_recovery(Some(err)); return false; } };
+    let mut owned = match load_owned() {
+        Ok(owned) => owned,
+        Err(err) => { report_recovery(Some(err)); return false; }
+    };
+    let mut errors = Vec::new();
+    let mut legacy_pending = false;
+    for (guid, values) in &mut saved {
+        let Some(scheme) = ActiveScheme::open(guid) else { errors.push("Saved CPU power scheme is unavailable"); continue };
+        for (row, (ac, dc)) in ROWS.iter().zip(values.iter_mut()) {
+            for (on_ac, original) in [(true, ac), (false, dc)] {
+                let Some(value) = *original else { continue };
+                let key = owned_key(&scheme.0, &row.setting, on_ac);
+                let Some(current) = scheme.read(&row.setting, on_ac) else { errors.push("Saved CPU setting is unavailable"); continue };
+                match owned.restoration(&key, current, value) {
+                    Restore::Write => {
+                        if !write_and_verify(&scheme, &row.setting, on_ac, value) || !scheme.commit() {
+                            errors.push("A CPU original could not be restored"); continue;
+                        }
+                    }
+                    Restore::AlreadyOriginal | Restore::Foreign => {},
+                    Restore::LegacyUnknown => { legacy_pending = true; errors.push("Legacy CPU originals have no last-written ownership; current values were preserved"); continue; }
+                }
+                owned.release(&key, value);
+                *original = None;
+            }
+        }
+    }
+    saved.retain(|(_, values)| values.iter().any(|(a, d)| a.is_some() || d.is_some()));
+    if owned.entries.iter().any(|entry| !entry.released && !has_original(&saved, &entry.key)) {
+        errors.push("CPU ownership has no matching original; recovery state was retained");
+    }
+    // A durable release marker covers the gap between the two independent setting writes.
+    // If originals cannot be cleared, the next run still recognizes a resolved foreign edit.
+    let committed = owned.finish_release(store_owned, || store_saved(&saved), |key| has_original(&saved, key));
+    LEGACY_PENDING.store(legacy_pending, std::sync::atomic::Ordering::Release);
+    if !committed { errors.push("Could not save CPU recovery state"); }
+    errors.sort_unstable(); errors.dedup();
+    report_recovery((!errors.is_empty()).then(|| errors.join("; ")));
+    committed && saved.is_empty() && owned.entries.is_empty()
 }
 
 fn write_and_verify(scheme: &ActiveScheme, setting: &GUID, ac: bool, value: u32) -> bool {
@@ -333,27 +492,23 @@ fn write_and_verify(scheme: &ActiveScheme, setting: &GUID, ac: bool, value: u32)
 pub fn apply() -> bool {
     let (ac, dc) = (chosen(true), chosen(false));
     if ac.is_none() && dc.is_none() {
-        return restore_all(load_saved());
+        return restore_all();
     }
-    apply_to_scheme([Some(ac), Some(dc)], None, 0)
-}
-
-pub fn apply_for_source(ac: bool, profile: Profile) -> bool {
-    if ac {
-        apply_to_scheme([Some(Some(profile)), None], None, 0)
-    } else {
-        apply_to_scheme([None, Some(Some(profile))], None, 0)
-    }
+    apply_to_scheme([Some(ac), Some(dc)], None, 0, false)
 }
 
 pub fn active_scheme_id() -> Option<GUID> {
     ActiveScheme::get().map(|scheme| scheme.0)
 }
 
-fn apply_to_scheme(profiles: [Option<Option<Profile>>; 2], scheme: Option<ActiveScheme>, limit: u32) -> bool {
+fn apply_to_scheme(profiles: [Option<Option<Profile>>; 2], scheme: Option<ActiveScheme>, limit: u32, thermal_only: bool) -> bool {
     let _writes = WRITES.lock().unwrap_or_else(|e| e.into_inner());
     let Some(scheme) = scheme.or_else(ActiveScheme::get) else { return false };
-    let mut saved = load_saved();
+    let mut owned = match load_owned() {
+        Ok(owned) => owned,
+        Err(err) => { report_recovery(Some(err)); return false; }
+    };
+    let mut saved = match load_saved() { Ok(saved) => saved, Err(err) => { report_recovery(Some(err)); return false; } };
     let key = format!("{:?}", scheme.guid());
     let originals = match saved.iter_mut().find(|(g, _)| *g == key) {
         // Settings added by a newer version have no saved original yet: read them now.
@@ -361,6 +516,18 @@ fn apply_to_scheme(profiles: [Option<Option<Profile>>; 2], scheme: Option<Active
             for (row, slot) in ROWS.iter().zip(values.iter_mut()) {
                 if slot.0.is_none() && slot.1.is_none() {
                     *slot = (scheme.read(&row.setting, true), scheme.read(&row.setting, false));
+                    for (ac, value) in [(true, slot.0), (false, slot.1)] {
+                        if let Some(value) = value { owned.release(&owned_key(&scheme.0, &row.setting, ac), value); }
+                    }
+                }
+                // Starting new ownership after Keep, or upgrading legacy backups: capture
+                // the current value, never assume that the old backup is still ours.
+                if !thermal_only {
+                    for (i, original) in [&mut slot.0, &mut slot.1].into_iter().enumerate() {
+                        if profiles[i].is_some_and(|p| p.is_some())
+                            && owned.get(&owned_key(&scheme.0, &row.setting, i == 0)).is_none_or(|entry| entry.released)
+                        { *original = scheme.read(&row.setting, i == 0); }
+                    }
                 }
             }
             values.clone()
@@ -370,6 +537,13 @@ fn apply_to_scheme(profiles: [Option<Option<Profile>>; 2], scheme: Option<Active
             if values.iter().all(|(a, d)| a.is_none() && d.is_none()) {
                 return false;
             }
+            // Both sources are captured, but untouched values are explicitly unowned.
+            // They are new snapshots, not legacy records requiring user acknowledgement.
+            for (row, (ac, dc)) in ROWS.iter().zip(&values) {
+                for (source, value) in [(true, ac), (false, dc)] {
+                    if let Some(value) = value { owned.release(&owned_key(&scheme.0, &row.setting, source), *value); }
+                }
+            }
             saved.push((key, values.clone()));
             values
         }
@@ -378,51 +552,93 @@ fn apply_to_scheme(profiles: [Option<Option<Profile>>; 2], scheme: Option<Active
     if !store_saved(&saved) {
         return false;
     }
-    let mut changed = Vec::new();
+    struct Write { key: OwnedKey, setting: GUID, ac: bool, before: u32, target: u32, prior: Option<OwnedEntry>, restoring: bool }
+    let mut changed = Vec::<Write>::new();
     let mut ok = [false; 2];
-    let mut failed = false;
+    let mut foreign_thermal = false;
     for (row, (orig_ac, orig_dc)) in ROWS.iter().zip(&originals) {
+        if thermal_only && !matches!(row.setting, MAX_STATE | BOOST_MODE) { continue; }
         for (index, original) in [orig_ac, orig_dc].into_iter().enumerate() {
             let (Some(profile), Some(original)) = (profiles[index], original) else { continue };
             let ac = index == 0;
             let value = profile.map_or(*original, |p| row.value_with_limit(p, ac, limit));
-            let Some(before) = scheme.read(&row.setting, ac) else {
-                failed = true;
-                break;
-            };
+            let Some(before) = scheme.read(&row.setting, ac) else { return false };
+            let key = owned_key(&scheme.0, &row.setting, ac);
+            let prior = owned.get(&key).cloned();
             ok[index] = true;
-            if before != value {
-                changed.push((&row.setting, ac, before));
-                if !write_and_verify(&scheme, &row.setting, ac, value) {
-                    failed = true;
-                    break;
+            if thermal_only && !prior.as_ref().is_some_and(|entry| entry.owns(before))
+                && !profile.is_some_and(|p| row.value(p, ac) == before)
+            {
+                foreign_thermal = true;
+                continue;
+            }
+            if profile.is_none() {
+                match owned.restoration(&key, before, value) {
+                    Restore::Foreign | Restore::AlreadyOriginal => { owned.release(&key, before); continue; }
+                    Restore::LegacyUnknown => {
+                        LEGACY_PENDING.store(true, std::sync::atomic::Ordering::Release);
+                        report_recovery(Some("Legacy CPU originals have no last-written ownership; current values were preserved".into()));
+                        return false;
+                    }
+                    Restore::Write => {},
                 }
             }
-        }
-        if failed {
-            break;
+            if before != value {
+                // Prepare the entire batch before any writes. After a crash either this
+                // target or an actually owned predecessor may be restored, never a foreign value.
+                owned.prepare(key.clone(), before, value);
+                changed.push(Write { key, setting: row.setting, ac, before, target: value, prior, restoring: profile.is_none() });
+            } else if owned.get(&key).is_some_and(|entry| entry.applied == before) {
+                // A previous final journal commit failed, but current readback confirms it.
+                owned.confirm(&key);
+            } else if !thermal_only && profile.is_some() && owned.get(&key).is_none() {
+                // This new snapshot did not need a hardware write. It must not later be
+                // mistaken for a legacy backup with missing ownership metadata.
+                owned.release(&key, before);
+            }
         }
     }
     let supported = profiles.into_iter().enumerate().all(|(i, p)| p.is_none() || ok[i]);
-    if !failed && supported && (changed.is_empty() || scheme.commit()) {
-        return true;
+    if !supported || foreign_thermal && limit != 0 || !store_owned(&owned) { return false; }
+    let mut failed = false;
+    for write in &changed {
+        if !write_and_verify(&scheme, &write.setting, write.ac, write.target) { failed = true; break; }
     }
-    for (setting, ac, before) in &changed {
-        if !write_and_verify(&scheme, setting, *ac, *before) {
-            crate::log::error(&format!("Could not roll back processor setting {setting:?}"));
+    if !failed && (changed.is_empty() || scheme.commit()) {
+        for write in &changed {
+            if write.restoring { owned.release(&write.key, write.target); } else { owned.confirm(&write.key); }
+        }
+        if store_owned(&owned) { report_recovery(None); update_legacy_status(&saved, &owned); return !foreign_thermal; }
+        // Prepared ownership on disk still covers the applied state, but it is not a
+        // confirmed success to callers until its final commit can be completed.
+        report_recovery(Some("Could not confirm CPU ownership on disk".into()));
+        return false;
+    }
+    for write in &changed {
+        let current = scheme.read(&write.setting, write.ac);
+        if current == Some(write.before)
+            || current == Some(write.target) && write_and_verify(&scheme, &write.setting, write.ac, write.before)
+        {
+            owned.set(&write.key, write.prior.clone());
+        } else if current.is_some_and(|value| value != write.target) {
+            // Another writer won the race: preserve it instead of rolling it back.
+            owned.release(&write.key, current.unwrap());
+        } else {
+            crate::log::error(&format!("Could not roll back processor setting {:?}", write.setting));
         }
     }
     if !changed.is_empty() && !scheme.commit() {
         crate::log::error("Could not reactivate the power scheme after processor profile rollback");
     }
+    let _ = store_owned(&owned);
     false
 }
 
 /// Uninstall: put each scheme's own values back. Keep failed entries so it can be retried.
-pub fn restore_original() {
-    if !restore_all(load_saved()) {
-        crate::log::error("Could not restore all original processor settings");
-    }
+pub fn restore_original() -> bool {
+    let restored = restore_all();
+    if !restored { crate::log::error("Could not restore all original processor settings"); }
+    restored
 }
 
 #[cfg(test)]

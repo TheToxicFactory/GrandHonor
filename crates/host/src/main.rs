@@ -277,12 +277,16 @@ fn main() -> ExitCode {
         CliAction::InstallPrivilegedTasks => run_action(false, scheduler::ensure_registered),
         // Also called by setup, possibly silent: errors go to the log, never to a message box.
         CliAction::UninstallPrivilegedTasks => run_action(false, || {
+            let _ = settings::store::all();
+            if let Some(error) = settings::store::last_error() { return Err(error); }
             updater::cleanup_completed_staging();
-            let recovered = hw::saver::recover_pending();
+            let mut recovered = hw::saver::recover_pending();
+            if settings::full_charge_once() { hw::battery_alerts::end_full_charge(false); }
+            recovered &= !settings::full_charge_once();
             // Never leave a capped processor behind after removal.
-            hw::cpu_limit::restore_original();
+            recovered &= hw::cpu_limit::restore_original();
             // Give the power scheme its own processor values back.
-            hw::cpu_profile::restore_original();
+            recovered &= hw::cpu_profile::restore_original();
             // Give HONOR its own on-screen display back if GrandHonor had replaced it.
             if hw::honor_osd::replaced() {
                 let _ = hw::honor_osd::set_replaced(false);
@@ -400,6 +404,7 @@ fn run_single_instance(open_panel: bool) -> i32 {
     }
 
     updater::cleanup_completed_staging();
+    hw::cpu_profile::scan_legacy_recovery();
     let _ = hw::saver::recover_pending();
     tray::run_tray_loop(event, open_panel)
 }

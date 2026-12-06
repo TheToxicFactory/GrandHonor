@@ -9,10 +9,14 @@ $dist = $context.Dist
 $provenance = Get-Content -Raw -LiteralPath (Join-Path $dist 'release-provenance.json') | ConvertFrom-Json
 if ($provenance.source_commit -ne $context.Commit -or $provenance.version -ne $context.Version) { throw 'Release provenance does not match this checkout.' }
 $files = @('GrandHonor-Setup-x64.exe', 'GrandHonor-win-x64.zip', 'GrandHonor-sbom.cdx.json', 'dependency-audit.json', 'release-provenance.json', 'SHA256SUMS.txt')
+$seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 foreach ($line in (Get-Content -LiteralPath (Join-Path $dist 'SHA256SUMS.txt'))) {
     if ($line -notmatch '^([0-9a-f]{64})  ([A-Za-z0-9._-]+)$') { throw 'Invalid checksum manifest.' }
-    if ((Get-FileHash -LiteralPath (Join-Path $dist $Matches[2]) -Algorithm SHA256).Hash -ne $Matches[1]) { throw "Artifact hash mismatch: $($Matches[2])" }
+    $name = $Matches[2]; $expectedHash = $Matches[1]
+    if ($name -cnotin $files[0..4] -or !$seen.Add($name)) { throw 'Checksum manifest contains an unexpected or duplicate artifact.' }
+    if ((Get-FileHash -LiteralPath (Join-Path $dist $name) -Algorithm SHA256).Hash -ne $expectedHash) { throw "Artifact hash mismatch: $name" }
 }
+if ($seen.Count -ne 5) { throw 'Checksum manifest omits a required release artifact.' }
 $response = (& gh api "repos/$($env:GITHUB_REPOSITORY)/releases/tags/$tag" --include 2>&1 | Out-String).Replace("`r`n", "`n")
 $apiExit = $LASTEXITCODE
 if ($response -notmatch '(?m)^HTTP/\S+\s+(\d{3})') { throw 'Release lookup returned no HTTP status; publication stopped.' }

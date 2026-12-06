@@ -50,13 +50,14 @@ def run(output):
     report = json.loads(result.stdout)
     if not report.get('database', {}).get('last-commit'):
         raise RuntimeError('cargo-audit did not identify its advisory database revision')
-    today = datetime.now(timezone.utc).date()
+    checked_at = datetime.now(timezone.utc)
+    today = checked_at.date()
     blocked, accepted = evaluate(report, policy, today)
     if result.returncode and not blocked:
         raise RuntimeError('cargo-audit failed without a classified advisory; refusing an ambiguous pass')
     commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     summary = {
-        'schema': 1, 'checked_date_utc': today.isoformat(), 'source_commit': commit,
+        'schema': 1, 'checked_date_utc': today.isoformat(), 'checked_at_utc': checked_at.isoformat(), 'source_commit': commit,
         'cargo_audit_version': expected, 'database': report['database'],
         'lock_sha256': hashlib.sha256((ROOT / 'Cargo.lock').read_bytes()).hexdigest(),
         'policy_sha256': hashlib.sha256(policy_path.read_bytes()).hexdigest(),

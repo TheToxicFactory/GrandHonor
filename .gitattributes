@@ -1,0 +1,3 @@
+# Preserve the exact upstream bytes referenced by the licence provenance manifest.
+# Windows core.autocrlf must not rewrite these pinned inputs during checkout.
+tools/release/upstream-licenses/** -text

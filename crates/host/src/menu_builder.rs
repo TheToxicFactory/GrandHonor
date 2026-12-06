@@ -907,8 +907,43 @@ fn build_power_profile_section(menu: &mut SubMenu<'_>) {
             t("Настройки требуют внимания", "Settings need attention", "设置需要处理"),
             None, Some(&message), None, Some("banner"), false, false,
         );
+        actual.add_command_ex(
+            t("Повторить применение настроек", "Retry requested settings", "重试应用所选设置"),
+            Some(Box::new(crate::hw::saver::retry_pending)),
+            Some(t("Повторить текущий запрос для процессора, Saver и HDR. Незавершённое восстановление останется в журнале.",
+                "Retry the current CPU, Saver and HDR request. Unfinished restoration stays in the recovery journal.",
+                "重试当前的处理器、Saver 和 HDR 请求。未完成的恢复会保留在日志中。")),
+            None, Some("card"), true, false,
+        );
+        actual.set_last_key("settings-recovery");
     }
-
+    if crate::hw::cpu_profile::legacy_recovery_pending() {
+        const ACKNOWLEDGE: &str = "legacy-cpu-recovery";
+        actual.add_command_ex(
+            if is_armed(ACKNOWLEDGE) {
+                t("Нажмите ещё раз: удалить старые записи восстановления",
+                    "Click again to discard legacy recovery records", "再次点击以删除旧版恢复记录")
+            } else {
+                t("Оставить текущие настройки и удалить старые записи восстановления",
+                    "Keep current settings and discard legacy recovery", "保留当前设置并删除旧版恢复记录")
+            },
+            Some(Box::new(|| {
+                if !confirmed(ACKNOWLEDGE) { return; }
+                match crate::hw::cpu_profile::acknowledge_legacy_recovery() {
+                    Ok(()) => show_info_box(t(
+                        "Текущие настройки оставлены без изменений. Старые записи сохранены в резервной копии и удалены из очереди восстановления.",
+                        "Current settings were kept. Legacy records were backed up and removed from pending recovery.",
+                        "当前设置已保留。旧版记录已备份，并从待恢复列表中移除。")),
+                    Err(err) => show_error_box(&err),
+                }
+            })),
+            Some(t("У старых записей нет данных, позволяющих безопасно восстановить параметры. Сначала будет создана резервная копия. Новые записи и текущие параметры оборудования останутся без изменений.",
+                "Legacy records lack the information needed for safe restoration. A backup is saved first. New recovery records and current hardware settings are kept.",
+                "旧版记录缺少安全恢复所需的信息。将先保存备份。新的恢复记录和当前硬件设置均会保留。")),
+            None, Some("card"), true, false,
+        );
+        actual.set_last_key(ACKNOWLEDGE);
+    }
 }
 
 fn add_charge_recovery_action(menu: &mut SubMenu<'_>) {

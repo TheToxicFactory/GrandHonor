@@ -12,6 +12,7 @@ pub mod com;
 pub mod cpu_limit;
 pub mod cpu_power;
 pub mod cpu_profile;
+mod cpu_ownership;
 pub mod display;
 pub mod device_check;
 pub mod devices;

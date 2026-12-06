@@ -70,7 +70,8 @@ change must not be overwritten merely because a saved baseline exists. Never app
 scheme A's baseline to scheme B, or a disconnected monitor's baseline to another
 monitor. Keep pending work if the original device is unavailable.
 
-Stopping is ordered: reject new policy work, quiesce/join writers, then restore.
+Stopping rejects new policy work and serializes final restoration with the last
+writer. For worker-owned restoration, join returns only after that final work finishes.
 Logging an error does not clear a recovery record. Startup and uninstall recovery
 must run before preferences are reapplied or recovery data is discarded. This is a
 contract for each affected module, not a second universal policy engine.
@@ -80,9 +81,25 @@ contract for each affected module, not a second universal policy engine.
 `thermal_worker` is a pure worker lifecycle with one write gate. A target contains
 scheme GUID, AC/DC, profile and temperature ceiling. Changing the target increments
 the revision. A sensor result from an earlier revision is discarded. Profile writes
-and thermal adjustments share serialization; `stop` wakes and joins the worker
-before its final restore. Tests control the interleaving around sensor reads and
+and thermal adjustments share serialization; `stop` wakes the worker and joins it
+after the worker's final restore, so no later write can follow a successful return.
+Tests control the interleaving around sensor reads and
 effect calls, including a failed final restore.
+
+Processor ownership records retain both the intended value and the predecessor of
+an interrupted write. Restoration compares the current value with that ownership,
+preserving a later external edit. A released marker survives the interval between
+clearing separate ownership/original records. Thermal ticks change only the two
+settings they own, not every processor row. Failed initial applies are retried by
+the existing two-second worker even when the CPU is cool.
+
+Legacy cap backups lack a scheme identity; older profile backups also lack reliable
+last-applied ownership. They cannot authorize a blind restore into today's scheme.
+They remain visible until the user either resolves them or explicitly chooses to
+keep current settings. The latter saves a diagnostic copy under
+`%APPDATA%\\GrandHonor Recovery` before clearing only the unowned legacy records.
+It performs no CPU writes and does not clear newly owned recovery records. A failed
+save/clear remains an error; uninstall cannot silently discard unresolved recovery.
 
 The two-second regulator continues while only the display is off, because background
 work can still heat the processor. Suspend pauses it. User/display resume restarts

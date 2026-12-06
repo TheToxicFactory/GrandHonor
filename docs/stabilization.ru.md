@@ -28,7 +28,7 @@
 | ID | Выполненное изменение | Проверка и оставшаяся граница |
 |---|---|---|
 | GH-01 | EOCD/ZIP64 проверяет минимальную длину, комментарий, диапазоны, переполнения, число дисков и бюджет записей | Core regressions: короткие/усечённые архивы, ложный footer, ZIP64 sentinel/overflow, traversal; реальный import включён в Windows acceptance |
-| GH-02 | Один владелец thermal worker, ревизия цели, сериализация с профилем, stop/join до final restore | Детерминированные гонки в production worker; аппаратный stop/apply/restore — QA-03 |
+| GH-02 | Один владелец thermal worker, ревизия цели, сериализация с профилем; final restore внутри worker до завершения join | Детерминированные гонки в production worker; аппаратный stop/apply/restore — QA-03 |
 | GH-03 | Saver HDR отделён от ручного выбора; baseline и промежуточное состояние сохраняются до эффекта | Переходы Manual/AC/Programs/Saver, отказ/повтор и смена monitor identity; реальный HDR — QA-03 |
 | GH-04 | Saver хранит GUID схемы, AC/DC и идентификаторы устройств | Pure journal сценарии разных ресурсов и схем; реальная смена схем — QA-03 |
 | GH-05 | Разовая зарядка: idle/charging/restore pending; предпочитаемый лимит без one-off override; ограниченные повторы | Отказ EC и persistence не теряют намерение; реальная прошивка — QA-03 |
@@ -51,13 +51,13 @@
 
 | ID | Реализация / решение | Приёмка |
 |---|---|---|
-| AR-01 | Контракт resource→baseline→own applied/previous→confirmation→pending restore; durable writes до effects | Saver/HDR/charge реализованы; CPU last-applied/legacy handling проходит завершающий review |
+| AR-01 | Контракт resource→baseline→own applied/previous→confirmation→pending restore; durable writes до effects | Saver/HDR/charge/CPU реализованы; last-applied, interrupted-write и released markers проверены pure tests; legacy требует явного решения |
 | AR-02 | Ручной профиль внутри app/night — временный override до окончания сценария/смены питания; baseline сохраняется | Код и en/ru/zh guide согласованы; пользовательский переход на устройстве |
 | AR-03 | Screen-off продолжает thermal; suspend ставит паузу; пользовательское пробуждение возобновляет, automatic wake — нет | Lifecycle tests; расход Modern Standby ещё не измерен |
 | AR-04 | Выделены pure thermal/HDR/charge/Saver policy, UI identity/geometry, registration/staging/installer ownership | Адресное разделение по затронутым обязанностям; без массового несвязанного переезда |
 | UX-01 | Процент батареи, питание и режим заряда не вытесняются мощностью адаптера | Synthetic UI + реальная charge policy acceptance |
 | UX-02 | Закрепляемая панель, обнаруживаемое действие, фокус существующего окна | Windows focus/close/warm lifecycle matrix |
-| UX-03 | «Применённые параметры»: запрос, подтверждение, ошибки/ожидание и безопасный повтор | UI wiring завершается вместе с recovery API; реальные отказы — QA-03 |
+| UX-03 | «Применённые параметры»: запрос, подтверждение, ошибки/ожидание и безопасный повтор | UI подключён к безопасному current-intent retry; legacy acknowledgement сохраняет копию; реальные отказы — QA-03 |
 | UX-04 | Компактная навигация с названиями/подсказками; узкие controls перестраиваются | Языки/темы/keyboard в QA-02 |
 | UX-05 | OSD учитывает верхний/нижний/боковой край taskbar и work area | Geometry tests; внешний монитор и реальная верхняя taskbar — QA-02/03 |
 
@@ -78,13 +78,13 @@
 
 | ID | Сделано в этой работе | Что ещё не доказано |
 |---|---|---|
-| QA-01 | Required Windows host tests; installer descendant/pipe/filesystem tests; disposable clean install/repair/uninstall harness с hashes/registry/shortcut/settings | Полный A/B update/auto/manual rollback, cancel/disk-full/partial copy, Explorer/autostart в Windows 11 VM |
+| QA-01 | Required Windows host tests; installer descendant/pipe/filesystem tests; disposable clean install/repair/uninstall harness с hashes/registry/shortcut/settings и отказом удаления при unresolved legacy recovery | Полный A/B update/auto/manual rollback, cancel/disk-full/partial copy, Explorer/autostart в Windows 11 VM |
 | QA-02 | Real Panel.exe + явно synthetic provider, six-tab capture/IPC/close runner | Финальный GUI run, визуальный просмотр; Narrator/high contrast/языки/DPI на Windows 11 |
 | QA-03 | Полная матрица оборудования, before/applied/restored record | **Внешнее условие:** физический HONOR с EC, дисплеем, аудио и периферией |
 | QA-04 | Read-only PID-bound CPU/RAM/handles/threads collector, CSV/JSON; методика open/hidden/exited/cycles | Реальные числа exact candidate, GPU allocation и Modern Standby/energy на ноутбуке |
 | QA-05 | Целевой review IPC, paths/downloads/staging/rollback; bounded frames/import, negative tests | Не является полным pentest; дополнительные Windows reparse/TOCTOU cases перечислены |
 | QA-06 | Разделены физические величины/доступность; математика цветового преобразования тестируется отдельно | **Внешнее условие:** реальные sensors/driver и колориметр для заявлений о точности |
-| EXP-01 | Старый video crate исключён из default build/payload; RAII закрывает VPL initialization failures | Compile-check экспериментального crate; глобальные VSR/VFI/NPU не объявляются новой функцией |
+| EXP-01 | Старый video crate исключён из default build/payload; RAII закрывает VPL initialization failures | Windows-target compile-check успешно выполнен; глобальные VSR/VFI/NPU не объявляются новой функцией |
 
 ## Решения, которые нельзя скрыть отметкой «готово»
 

@@ -140,7 +140,7 @@ mod tests {
     #[test]
     fn oversized_import_and_recovery_ownership_are_rejected() {
         assert!(parse(&" ".repeat(MAX_IMPORT_BYTES + 1)).is_err());
-        let text = r#"{"format":"GrandHonor settings","settings":{"Language":"en","FullChargeOnce":2,"HdrRecoveryV1":"forged","CpuProfileOriginal":"forged","SaverRecoveryV1":"forged"}}"#;
+        let text = r#"{"format":"GrandHonor settings","settings":{"Language":"en","FullChargeOnce":2,"HdrRecoveryV1":"forged","CpuProfileOriginal":"forged","SaverRecoveryV1":"forged","fullchargeonce":2,"cpuprofileownedv1":"forged","SAVERRECOVERYV1":"forged"}}"#;
         let values = parse(text).unwrap();
         assert_eq!(values, vec![("Language".into(), StoredValue::Text("en".into()))]);
     }

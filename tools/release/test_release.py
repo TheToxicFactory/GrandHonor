@@ -1,5 +1,5 @@
 """Regression tests for the release gates; no installer, network or hardware calls."""
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -63,6 +63,9 @@ class FinalizationTests(unittest.TestCase):
             payload.mkdir(parents=True)
             (root / 'Cargo.toml').write_text('[workspace.package]\nversion = "1.2.3"\n')
             (root / 'Cargo.lock').write_text('test lock')
+            policy_path = root / 'tools/release/dependency-policy.json'
+            policy_path.parent.mkdir(parents=True)
+            policy_path.write_text('{}')
             (root / 'rust-toolchain.toml').write_text('[toolchain]\nchannel="1.100.0"\n')
             # Minimal non-executable PE header, used only to exercise architecture parsing.
             pe = bytearray(256)
@@ -76,7 +79,11 @@ class FinalizationTests(unittest.TestCase):
             (payload / 'payload-manifest.json').write_text(json.dumps(manifest))
             audit_dir = root / 'obj/release/audit'
             audit_dir.mkdir(parents=True)
-            (audit_dir / 'dependency-audit.json').write_text(json.dumps({'policy_passed': True, 'lock_sha256': finalize.sha(root / 'Cargo.lock')}))
+            audit_result = {'policy_passed': True, 'lock_sha256': finalize.sha(root / 'Cargo.lock'),
+                            'source_commit': 'abc', 'policy_sha256': finalize.sha(policy_path),
+                            'checked_at_utc': datetime.now(timezone.utc).isoformat(), 'accepted_informational_warnings': []}
+            audit_path = audit_dir / 'dependency-audit.json'
+            audit_path.write_text(json.dumps(audit_result))
             def write_zip(tamper=False):
                 with zipfile.ZipFile(dist / 'GrandHonor-win-x64.zip', 'w') as archive:
                     for p in payload.iterdir():
@@ -89,6 +96,16 @@ class FinalizationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'ZIP and Setup payload differ'):
                     finalize.finalize(root, dist)
                 write_zip()
+                audit_result['checked_at_utc'] = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+                audit_path.write_text(json.dumps(audit_result))
+                with self.assertRaisesRegex(ValueError, 'not fresh'):
+                    finalize.finalize(root, dist)
+                audit_result['checked_at_utc'] = datetime.now(timezone.utc).isoformat()
+                audit_path.write_text(json.dumps(audit_result))
+                policy_path.write_text('{"changed":true}')
+                with self.assertRaisesRegex(ValueError, 'different source commit or policy'):
+                    finalize.finalize(root, dist)
+                policy_path.write_text('{}')
                 (root / 'Cargo.lock').write_text('different lock')
                 with self.assertRaisesRegex(ValueError, 'different lockfile'):
                     finalize.finalize(root, dist)

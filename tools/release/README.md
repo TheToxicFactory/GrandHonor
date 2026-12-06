@@ -7,7 +7,7 @@ Run the PowerShell entry points with **PowerShell 7**, Python 3.11+, the reposit
 - `./build.ps1`: compiles `x86_64-pc-windows-msvc`, prepares `dist/GrandHonor`, creates `dist/GrandHonor-win-x64.zip`.
 - `./installer/build.ps1 -PayloadDirectory dist/GrandHonor`: verifies and reuses that payload. Omitting `-PayloadDirectory` prepares it with the same builder. `-OutputDirectory` changes only the Setup output directory.
 - `cargo install cargo-audit --version 0.23.0 --locked`, then `python tools/release/audit.py --output obj/release/audit`: produces raw audit JSON and the release policy result.
-- `./tools/release/finalize.ps1`: verifies the current committed source identity, x64 PE files, matching ZIP/payload and passing lockfile audit. Writes `dist/release-provenance.json`, `dist/SHA256SUMS.txt`, `dist/GrandHonor-sbom.cdx.json`, and `dist/dependency-audit.json`.
+- `./tools/release/finalize.ps1`: verifies the current committed source identity, x64 PE files, matching ZIP/payload and passing lockfile audit. The audit must match this commit/policy, be at most 24 hours old, and have no exceptions that expired after it ran. Writes `dist/release-provenance.json`, `dist/SHA256SUMS.txt`, `dist/GrandHonor-sbom.cdx.json`, and `dist/dependency-audit.json`.
 - `./tools/release/build-release.ps1`: performs audit, ZIP, Setup, and finalization in that order. Source changes must be committed before finalization. It does not publish.
 
 The host and panel resource versions and the host application manifest are generated from `CARGO_PKG_VERSION` by `resource.rs`. A single payload supplies both ZIP and Setup. `payload-manifest.json` records its files, source commit, target and signing configuration; reuse fails on changed, missing or additional files.

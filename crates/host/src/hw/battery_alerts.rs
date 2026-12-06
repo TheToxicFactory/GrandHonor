@@ -67,7 +67,11 @@ fn crossed_down(before: u8, now: u8, at: u8) -> bool {
 
 /// Called for every power status broadcast (charger change and each percent change).
 pub fn on_power_status() {
-    let Some((on_ac, percent)) = status() else { return };
+    let Some((on_ac, percent)) = status() else {
+        // A saved restore does not depend on Windows knowing the battery percentage.
+        if restore_pending() { end_full_charge(false); }
+        return;
+    };
     let before = LAST_PERCENT.swap(percent, Ordering::AcqRel);
     if restore_pending() || settings::full_charge_once() && (!on_ac || percent >= 100) {
         end_full_charge(on_ac && percent >= 100);

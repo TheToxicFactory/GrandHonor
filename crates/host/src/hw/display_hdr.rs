@@ -146,7 +146,8 @@ fn save_owned(owned: Option<&Owned>) -> Result<(), String> {
 }
 
 fn load_owned() -> Result<Option<Owned>, String> {
-    let Some(value) = settings::store::get("HdrRecoveryV1") else { return Ok(None) };
+    let stored = settings::store::get_checked("HdrRecoveryV1")?;
+    let Some(value) = stored else { return Ok(None) };
     let parse = || -> Option<Owned> {
         let settings::StoredValue::Text(text) = value else { return None };
         if text.len() > 8192 { return None; }

@@ -1,8 +1,7 @@
 use crate::drivers::trust::compute_sha256_hex;
-use crate::menu_builder::{ActionFn, HostContext, build_panel_snapshot};
+use crate::menu_builder::{HostContext, build_panel_snapshot};
 use grandhonor_core::locale::t;
-use grandhonor_core::protocol::{PANEL_TELEMETRY_COMMAND, PANEL_UPDATE_COMMAND, PanelRequest, PanelState, PanelUpdate};
-use std::collections::HashMap;
+use grandhonor_core::protocol::{PANEL_TELEMETRY_COMMAND, PANEL_UPDATE_COMMAND, PanelRequest, PanelUpdate};
 use std::io::{BufReader, Write};
 use grandhonor_core::framing::{read_bounded_line, MAX_PANEL_REQUEST_BYTES, MAX_PANEL_RESPONSE_BYTES};
 use std::os::windows::fs::OpenOptionsExt;

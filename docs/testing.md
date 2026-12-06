@@ -96,6 +96,13 @@ settings and owned staging before and after each transition.
 | Cleanup retry / locked helper | Retry marker retained; active or unclaimed handoff not deleted by age |
 | Damaged driver ZIP | Error without host crash or writes outside destination |
 
+The disposable lifecycle script also seeds one clearly synthetic legacy CPU cap
+record after repair. That format has no saved scheme identity, so its CPU recovery
+performs no write. The real uninstall helper must return failure, and Setup must
+retain the executable, registration, preferences and record. Only the test's own
+fixture key is removed before the normal uninstall case. Standard uninstall cleanup
+still calls Windows APIs; this is a disposable VM test, not firmware validation.
+
 Unit tests for metadata and filesystem behavior cover controlled faults. They do
 not replace an entire A/B/repair/uninstall run. Do not mark the matrix complete
 because Inno Setup compiled successfully.
@@ -142,6 +149,12 @@ Run comparable captures after warmup: host only, panel open, pinned, hidden at
 one peak is not a leak, but unexplained monotonic handle/private-memory growth is a
 reason to investigate. The collector itself adds a small measurement cost. Its
 CI self-check validates the script, not GrandHonor's resource use.
+
+The panel smoke also collects five seconds of actual process CPU, memory, handles
+and threads for each synthetic page, alongside the panel's SHA-256. These short
+Windows runner samples are useful baseline evidence for that binary; they do not
+measure the resident host, establish leak freedom or predict laptop battery life.
+Use `-ResourceSampleSeconds` for a longer panel observation and retain the CSVs.
 
 GPU allocation, battery energy and Modern Standby require separate Windows tools
 and a physical device. Record the power source, brightness, refresh, network state,

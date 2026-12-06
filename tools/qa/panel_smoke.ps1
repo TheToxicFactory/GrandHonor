@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory = $true)][string]$PanelPath,
     [string]$OutputDirectory = 'obj/qa/panel',
     [ValidateRange(5, 120)][int]$TimeoutSeconds = 35,
+    [ValidateRange(1, 120)][int]$ResourceSampleSeconds = 5,
     [string[]]$Tabs = @('battery', 'display', 'keyboard', 'touchpad', 'drivers', 'settings')
 )
 # Real GPUI window, synthetic provider only. Never starts the elevated host or touches hardware.
@@ -18,6 +19,7 @@ $summary = [ordered]@{
     schemaVersion = 1
     fixture = $true
     panel = $panelFile
+    panelSha256 = (Get-FileHash -LiteralPath $panelFile -Algorithm SHA256).Hash.ToLowerInvariant()
     scope = 'Real GPUI process/window with synthetic data; no host, firmware, Win11-specific or Narrator verification'
     reviewRequired = 'Screenshots require human visual review; color sampling only rejects blank frames'
     os = [System.Environment]::OSVersion.VersionString
@@ -82,7 +84,7 @@ public static class GrandHonorPanelSmoke {
 
     foreach ($tab in $Tabs) {
         if ($tab -notin @('battery', 'display', 'keyboard', 'touchpad', 'drivers', 'settings')) { throw "Unknown fixture tab: $tab" }
-        $case = [ordered]@{ tab = $tab; status = 'running'; fixture = $true; panelPid = $null; requests = 0; externalChange = $false; capture = $null; close = 'not-started'; error = $null }
+        $case = [ordered]@{ tab = $tab; status = 'running'; fixture = $true; panelPid = $null; requests = 0; externalChange = $false; capture = $null; resources = $null; close = 'not-started'; error = $null }
         $fixtureProcess = $null
         $panelProcess = $null
         $panelHwnd = [IntPtr]::Zero
@@ -149,6 +151,13 @@ public static class GrandHonorPanelSmoke {
                     throw 'Capture is blank or uniform; GPU/desktop rendering could not be verified. The PNG is retained as evidence.'
                 }
             } finally { $graphics.Dispose(); $bitmap.Dispose() }
+            # Read-only samples of this exact real panel process. The fixture and a
+            # virtual runner do not establish host cost, laptop energy or leak freedom.
+            $resourcePath = Join-Path $outputPath "resources-$tab"
+            & (Join-Path $PSScriptRoot 'measure_resources.ps1') -TargetProcessId $health.panelPid -Scenario "synthetic-panel-open-$tab" -DurationSeconds $ResourceSampleSeconds -OutputDirectory $resourcePath | Out-Host
+            $resourceSummary = Get-Content -Raw -LiteralPath (Join-Path $resourcePath 'summary.json') | ConvertFrom-Json
+            if ($resourceSummary.processes.Count -ne 1 -or $resourceSummary.processes[0].ObservedExit) { throw 'The panel exited during its resource sample.' }
+            $case.resources = [ordered]@{ summary = (Join-Path $resourcePath 'summary.json'); samples = (Join-Path $resourcePath 'samples.csv'); durationSeconds = $resourceSummary.durationSeconds }
             $case.status = 'passed'
         } catch {
             if ($case.status -ne 'blocked') { $case.status = 'failed' }

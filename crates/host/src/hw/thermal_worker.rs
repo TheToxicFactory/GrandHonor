@@ -17,6 +17,7 @@ pub(super) struct Target {
 pub(super) trait Effects {
     fn temperature(&mut self) -> Option<i32>;
     fn apply(&mut self, target: Target, limit: u32) -> bool;
+    fn profile(&mut self, target: Target, limit: u32) -> bool { self.apply(target, limit) }
 }
 
 #[derive(Default)]
@@ -26,6 +27,8 @@ struct State {
     paused: bool,
     stopping: bool,
     limit: u32,
+    applied: bool,
+    cap_pending: bool,
     cool_ticks: u32,
     restore: Vec<Target>,
 }
@@ -53,7 +56,7 @@ impl Worker {
         if state.target != Some(target) {
             if let Some(old) = state.target
                 && (old.scheme != target.scheme || old.ac != target.ac)
-                && state.limit != 0 && !apply(old, 0)
+                && (state.limit != 0 || state.cap_pending) && !apply(old, 0)
             {
                 state.restore.push(old);
             }
@@ -64,8 +67,10 @@ impl Worker {
             state.target = Some(target);
             state.limit = 0;
             state.cool_ticks = 0;
+            state.cap_pending = false;
         }
         let ok = apply(target, state.limit);
+        state.applied = ok;
         cv.notify_all();
         ok
     }
@@ -126,12 +131,19 @@ fn run(shared: Arc<(Mutex<State>, Condvar)>, mut effects: impl Effects, interval
         let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
         if state.stopping || state.paused || state.revision != revision { continue; }
         state.restore.retain(|target| !effects.apply(*target, 0));
-        let Some(temp) = temperature else { continue };
+        if !state.applied {
+            state.applied = effects.profile(target, state.limit);
+            if !state.applied { continue; }
+        }
         let limit = state.limit;
-        let next = next_limit(limit, &mut state.cool_ticks, temp, target.cap);
-        if next != limit && effects.apply(target, next) {
-            // A failed write is retried; it never becomes the assumed applied value.
-            state.limit = next;
+        let next = temperature.map_or(limit, |temp| next_limit(limit, &mut state.cool_ticks, temp, target.cap));
+        if next != limit || state.cap_pending {
+            state.cap_pending = !effects.apply(target, next);
+            if !state.cap_pending {
+                // A failed write is retried even if the next sample is cool/unavailable;
+                // it never becomes the assumed applied value.
+                state.limit = next;
+            }
         }
     }
 }
@@ -203,5 +215,57 @@ mod tests {
         assert_eq!(next_limit(90, &mut ticks, 55, 70), 90);
         assert_eq!(next_limit(90, &mut ticks, 55, 70), 90);
         assert_eq!(next_limit(90, &mut ticks, 55, 70), 0);
+    }
+
+    #[test]
+    fn failed_initial_profile_retries_without_a_hot_temperature() {
+        struct Retry { done: mpsc::Sender<u32> }
+        impl Effects for Retry {
+            fn temperature(&mut self) -> Option<i32> { None }
+            fn apply(&mut self, _: Target, limit: u32) -> bool { let _ = self.done.send(limit); true }
+        }
+        let (done, wait) = mpsc::channel();
+        let worker = Worker::start(move || Retry { done }, Duration::from_millis(1)).unwrap();
+        assert!(!worker.update(TARGET, |_, _| false));
+        assert_eq!(wait.recv_timeout(Duration::from_secs(2)).unwrap(), 0);
+        assert!(worker.state.0.lock().unwrap().applied);
+        assert!(worker.stop());
+    }
+
+    #[test]
+    fn failed_cap_is_reconciled_after_the_cpu_cools() {
+        struct Retry { hot: bool, failed: bool, done: mpsc::Sender<u32> }
+        impl Effects for Retry {
+            fn temperature(&mut self) -> Option<i32> { let value = if self.hot { 80 } else { 40 }; self.hot = false; Some(value) }
+            fn apply(&mut self, _: Target, limit: u32) -> bool {
+                if !self.failed { self.failed = true; return false; }
+                let _ = self.done.send(limit); true
+            }
+        }
+        let (done, wait) = mpsc::channel();
+        let worker = Worker::start(move || Retry { hot: true, failed: false, done }, Duration::from_millis(1)).unwrap();
+        assert!(worker.update(TARGET, |_, _| true));
+        assert_eq!(wait.recv_timeout(Duration::from_secs(2)).unwrap(), 0);
+        assert!(worker.stop());
+    }
+
+    #[test]
+    fn source_switch_keeps_cleanup_of_a_failed_unconfirmed_cap() {
+        struct Fail { attempted: mpsc::Sender<()> }
+        impl Effects for Fail {
+            fn temperature(&mut self) -> Option<i32> { Some(80) }
+            fn apply(&mut self, _: Target, _: u32) -> bool { let _ = self.attempted.send(()); false }
+        }
+        let (attempted, wait) = mpsc::channel();
+        let worker = Worker::start(move || Fail { attempted }, Duration::from_millis(1)).unwrap();
+        assert!(worker.update(TARGET, |_, _| true));
+        wait.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.pause(true);
+        let other = Target { ac: false, ..TARGET };
+        let mut writes = Vec::new();
+        assert!(worker.update(other, |target, limit| { writes.push((target, limit)); target == other }));
+        assert_eq!(writes, vec![(TARGET, 0), (other, 0)]);
+        assert_eq!(worker.state.0.lock().unwrap().restore, vec![TARGET]);
+        assert!(!worker.stop());
     }
 }

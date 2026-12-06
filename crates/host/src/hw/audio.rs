@@ -31,6 +31,7 @@ pub fn step_output_volume(up: bool) -> bool {
 #[implement(IAudioEndpointVolumeCallback)]
 struct VolumeCallback {
     led_state: Arc<AtomicI32>,
+    led_gate: Arc<Mutex<()>>,
     disposed: Arc<AtomicBool>,
     last_default_mute: AtomicI32,
 }
@@ -44,10 +45,12 @@ impl IAudioEndpointVolumeCallback_Impl for VolumeCallback_Impl {
         if self.last_default_mute.swap(muted, Ordering::AcqRel) == muted { return Ok(()); }
         let state_ref = self.led_state.clone();
         let disposed = self.disposed.clone();
+        let led_gate = self.led_gate.clone();
         // A notification describes one endpoint, not all microphones. Never light the
         // privacy LED from the default endpoint alone after a partial mute failure.
         thread::spawn(move || {
             let _com = ComGuard::mta();
+            let _led = led_gate.lock().unwrap_or_else(|e| e.into_inner());
             let all = unsafe { CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER) }
                 .ok().and_then(|e| capture_all_muted(&e));
             if !disposed.load(Ordering::Acquire) {
@@ -71,6 +74,7 @@ struct AudioState {
 pub struct MicMuteService {
     gate: Mutex<AudioState>,
     led_state: Arc<AtomicI32>,
+    led_gate: Arc<Mutex<()>>,
     disposed: Arc<AtomicBool>,
 }
 
@@ -86,12 +90,18 @@ impl MicMuteService {
                 pending_mute: None,
             }),
             led_state: Arc::new(AtomicI32::new(-1)),
+            led_gate: Arc::new(Mutex::new(())),
             disposed: Arc::new(AtomicBool::new(false)),
         }
     }
 
     pub fn sync(&self) {
-        let all = self.all_muted();
+        let _com = ComGuard::mta();
+        let mut state = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        if self.disposed.load(Ordering::Acquire) { return; }
+        let _ = self.resolve(&mut state);
+        let _led = self.led_gate.lock().unwrap_or_else(|e| e.into_inner());
+        let all = state.enumerator.as_ref().and_then(capture_all_muted);
         update_led(&self.led_state, all == Some(true), true);
         crate::panel_host::invalidate_state();
     }
@@ -101,16 +111,20 @@ impl MicMuteService {
         let mut state = self.gate.lock().ok()?;
         if self.disposed.load(Ordering::Acquire) { return None; }
         let _ = self.resolve(&mut state);
+        let _led = self.led_gate.lock().unwrap_or_else(|e| e.into_inner());
         let Some(enumerator) = state.enumerator.as_ref() else {
             update_led(&self.led_state, false, false);
             return Some(collect_mute_results(true, [("Microphone enumeration".into(), Err("Audio service is unavailable".into()))]));
         };
         // Retry mute after a partial failure instead of unmuting the already-muted default.
         let target = state.pending_mute.unwrap_or_else(|| capture_all_muted(enumerator) != Some(true));
-        let result = set_all_capture_mute(enumerator, target);
-        let all = capture_all_muted(enumerator);
+        let mut result = set_all_capture_mute(enumerator, target);
+        let confirmed = capture_all_matching(enumerator, target);
+        if result.complete() && confirmed != Some(true) {
+            result.failures.push("Could not confirm all microphones after the change".into());
+        }
         state.pending_mute = (!result.complete()).then_some(target);
-        update_led(&self.led_state, result.complete() && all == Some(true), false);
+        update_led(&self.led_state, result.complete() && target, false);
         crate::log::info(&format!("Microphone target mute={target}: {} confirmed, {} failed: {}",
             result.changed, result.failures.len(), result.failures.join("; ")));
         crate::panel_host::invalidate_state();
@@ -201,6 +215,7 @@ impl MicMuteService {
 
         let callback: IAudioEndpointVolumeCallback = VolumeCallback {
             led_state: self.led_state.clone(),
+            led_gate: self.led_gate.clone(),
             disposed: self.disposed.clone(),
             last_default_mute: AtomicI32::new(unsafe { volume.GetMute() }.map_or(-1, |v| i32::from(v.as_bool()))),
         }
@@ -248,6 +263,10 @@ fn collect_mute_results(muted: bool, results: impl IntoIterator<Item = (String, 
 }
 
 fn capture_all_muted(enumerator: &IMMDeviceEnumerator) -> Option<bool> {
+    capture_all_matching(enumerator, true)
+}
+
+fn capture_all_matching(enumerator: &IMMDeviceEnumerator, requested: bool) -> Option<bool> {
     unsafe {
         let devices = enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE).ok()?;
         let count = devices.GetCount().ok()?;
@@ -256,7 +275,7 @@ fn capture_all_muted(enumerator: &IMMDeviceEnumerator) -> Option<bool> {
         for i in 0..count {
             let device = devices.Item(i).ok()?;
             let volume = device.Activate::<IAudioEndpointVolume>(CLSCTX_INPROC_SERVER, None).ok()?;
-            all &= volume.GetMute().ok()?.as_bool();
+            all &= volume.GetMute().ok()?.as_bool() == requested;
         }
         Some(all)
     }

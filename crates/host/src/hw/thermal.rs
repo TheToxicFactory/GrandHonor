@@ -16,8 +16,15 @@ pub fn cap_celsius(profile: Profile) -> i32 {
 fn apply(target: Target, limit: u32) -> bool {
     let Some(profile) = Profile::from_code(target.profile) else { return false };
     let ok = cpu_profile::set_thermal_limit_on_scheme(limit, target.ac, profile, windows_core::GUID::from_u128(target.scheme));
-    if !ok { crate::log::error("Temperature cap: the power scheme refused the requested limit"); }
-    crate::panel_host::invalidate_state();
+    super::power::cpu_application_result(profile, target.ac, windows_core::GUID::from_u128(target.scheme), ok);
+    ok
+}
+
+fn apply_full(target: Target, limit: u32) -> bool {
+    let Some(profile) = Profile::from_code(target.profile) else { return false };
+    let scheme = windows_core::GUID::from_u128(target.scheme);
+    let ok = cpu_profile::apply_profile_on_scheme(limit, target.ac, profile, scheme);
+    super::power::cpu_application_result(profile, target.ac, scheme, ok);
     ok
 }
 
@@ -31,6 +38,7 @@ impl Effects for WindowsEffects {
         super::sensors::tray_readings()[0]
     }
     fn apply(&mut self, target: Target, limit: u32) -> bool { apply(target, limit) }
+    fn profile(&mut self, target: Target, limit: u32) -> bool { apply_full(target, limit) }
 }
 
 /// The profile write and target transition share the regulator's write gate.
@@ -46,8 +54,8 @@ pub fn apply_profile(profile: Profile, ac: bool) -> bool {
     }
     let target = Target { profile: profile as u32, ac, scheme: scheme.to_u128(), cap: cap_celsius(profile) };
     match slot.as_ref() {
-        Some(worker) => worker.update(target, apply),
-        None => apply(target, 0),
+        Some(worker) => worker.update(target, |selected, limit| if selected == target { apply_full(selected, limit) } else { apply(selected, limit) }),
+        None => apply_full(target, 0),
     }
 }
 

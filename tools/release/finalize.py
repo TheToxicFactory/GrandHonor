@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify the final payload/ZIP/audit, then write immutable release provenance and hashes."""
 import argparse
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -25,6 +26,8 @@ def finalize(root, dist):
         raise ValueError('Payload source, version or target differs from the checked-out release')
     if manifest.get('dirty', True):
         raise ValueError('Commit source changes before finalising a publishable release')
+    if not {'GrandHonor.exe', 'GrandHonor.Panel.exe', 'SBOM.cdx.json'} <= manifest['files'].keys():
+        raise ValueError('Payload manifest does not include every required release component')
     for name, expected in manifest['files'].items():
         path = (payload / name).resolve()
         if not path.is_relative_to(payload.resolve()) or sha(path) != expected.lower():
@@ -48,6 +51,14 @@ def finalize(root, dist):
     audit = json.loads(audit_source.read_text(encoding='utf-8'))
     if not audit['policy_passed'] or audit['lock_sha256'] != sha(root / 'Cargo.lock'):
         raise ValueError('Dependency audit is missing, failed or belongs to a different lockfile')
+    if audit.get('source_commit') != commit or audit.get('policy_sha256') != sha(root / 'tools/release/dependency-policy.json'):
+        raise ValueError('Dependency audit belongs to a different source commit or policy')
+    now = datetime.now(timezone.utc)
+    checked_at = datetime.fromisoformat(audit['checked_at_utc'])
+    if checked_at.tzinfo is None or not timedelta(0) <= now - checked_at <= timedelta(hours=24):
+        raise ValueError('Dependency audit is not fresh; run audit.py again before finalizing')
+    if any(date.fromisoformat(entry['expires']) < now.date() for entry in audit['accepted_informational_warnings']):
+        raise ValueError('A dependency audit exception expired before finalization')
     shutil.copyfile(audit_source, dist / 'dependency-audit.json')
     shutil.copyfile(payload / 'SBOM.cdx.json', dist / 'GrandHonor-sbom.cdx.json')
     names = ['GrandHonor-Setup-x64.exe', 'GrandHonor-win-x64.zip', 'GrandHonor-sbom.cdx.json', 'dependency-audit.json']

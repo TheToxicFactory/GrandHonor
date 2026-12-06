@@ -467,7 +467,7 @@ fn handle_oem_event(rt: &Arc<AppRuntime>, event: OemEvent) {
         OemEvent::RefreshRateKey => {
             let rt2 = rt.clone();
             thread::spawn(move || match crate::hw::display::toggle_refresh_rate() {
-                Some(hz) => notice(&rt2, Icon::Display, &format!("{hz} {}", t("Гц", "Hz", "赫兹")), None),
+                Some(hz) => { crate::panel_host::invalidate_state(); notice(&rt2, Icon::Display, &format!("{hz} {}", t("Гц", "Hz", "赫兹")), None); }
                 None => crate::log::info("Refresh-rate key: the display offers a single rate"),
             });
         }
@@ -1043,6 +1043,7 @@ unsafe extern "system" fn wnd_proc(
         }
         windows::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE => {
             crate::hw::display::topology_changed();
+            crate::panel_host::invalidate_state();
             crate::hw::display_hdr::topology_changed();
             if crate::hw::hdr_tone::enabled() {
                 std::thread::spawn(crate::hw::hdr_tone::sync);

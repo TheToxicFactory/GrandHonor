@@ -47,7 +47,7 @@ $report = [ordered]@{
     schemaVersion = 1; status = 'running'; version = $version
     setupSha256 = (Get-FileHash -LiteralPath $setupFile -Algorithm SHA256).Hash.ToLowerInvariant()
     os = [Environment]::OSVersion.VersionString
-    scope = 'Disposable Windows clean install, missing-file repair, payload/registration/shortcut checks and uninstall with settings preserved. Resident host and autostart are not launched.'
+    scope = 'Disposable Windows clean install, missing-file repair, payload/registration/shortcut checks, refusal to uninstall with unresolved legacy recovery, and successful uninstall with settings preserved. Resident host and autostart are not launched.'
     notCovered = @('A/B application update and rollback', 'startup failure', 'cancel', 'disk-full', 'partial copy', 'Explorer restart', 'firmware', 'physical Windows 11 acceptance')
     cases = @(); error = $null
 }
@@ -58,7 +58,7 @@ function Save-Report {
     $report.cases = @($cases.ToArray())
     $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $outputPath 'result.json') -Encoding utf8
 }
-function Invoke-Installer([string]$Executable, [string[]]$Arguments, [string]$Stage) {
+function Invoke-Installer([string]$Executable, [string[]]$Arguments, [string]$Stage, [switch]$ExpectFailure) {
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = $Executable
     $start.UseShellExecute = $false
@@ -69,7 +69,9 @@ function Invoke-Installer([string]$Executable, [string[]]$Arguments, [string]$St
     try {
         if (-not $process.WaitForExit(120000)) { throw "$Stage timed out; logs retained. No process was force-terminated." }
         $script:activeInstallerPid = $null
-        if ($process.ExitCode -ne 0) { throw "$Stage returned $($process.ExitCode)." }
+        $script:lastInstallerExitCode = $process.ExitCode
+        if ($ExpectFailure -and $process.ExitCode -eq 0) { throw "$Stage unexpectedly succeeded." }
+        if (-not $ExpectFailure -and $process.ExitCode -ne 0) { throw "$Stage returned $($process.ExitCode)." }
     } finally { $process.Dispose() }
 }
 function Assert-Settings {
@@ -104,6 +106,20 @@ try {
     Remove-Item -LiteralPath (Join-Path $installRoot 'GrandHonor.Panel.exe')
     Invoke-Installer $setupFile ($commonArguments + "/LOG=$(Join-Path $outputPath 'repair.log')") 'missing-file repair'
     Assert-Installed 'repair_missing_panel'
+    # This legacy format has no scheme identity. Production code deliberately performs
+    # no CPU write for it; it must retain the record and refuse destructive uninstall.
+    $settings = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+    $settings.settings | Add-Member -NotePropertyName 'CpuCapOriginalAc' -NotePropertyValue 90
+    $settings | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $settingsPath -Encoding utf8
+    Invoke-Installer (Join-Path $installRoot 'unins000.exe') @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$(Join-Path $outputPath 'uninstall-blocked.log')") 'uninstall with unresolved legacy recovery' -ExpectFailure
+    $settings = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+    if ($settings.settings.CpuCapOriginalAc -ne 90) { throw 'Refused uninstall lost its recovery record.' }
+    Assert-Installed 'uninstall_refused_with_recovery_preserved'
+    if (-not (Test-Path -LiteralPath (Join-Path $installRoot 'unins000.exe'))) { throw 'Refused uninstall removed its retry path.' }
+    $report.refusedUninstallExitCode = $script:lastInstallerExitCode
+    # Remove only this test's artificial legacy value, then exercise normal uninstall.
+    $settings.settings.PSObject.Properties.Remove('CpuCapOriginalAc')
+    $settings | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $settingsPath -Encoding utf8
     Invoke-Installer (Join-Path $installRoot 'unins000.exe') @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$(Join-Path $outputPath 'uninstall.log')") 'uninstall'
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
     $ownedExecutables = @('GrandHonor.exe', 'GrandHonor.Panel.exe', 'unins000.exe')

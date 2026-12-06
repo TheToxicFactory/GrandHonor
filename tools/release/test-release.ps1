@@ -26,6 +26,9 @@ try {
     $rejected = $false
     try { Invoke-Checked $python @('-c', 'raise SystemExit(7)') } catch { $rejected = $true }
     if (!$rejected) { throw 'Native command failure was ignored.' }
+    # GitHub's pwsh wrapper propagates LASTEXITCODE; the deliberate failure above
+    # was handled by this test, so do not report it as the script's result.
+    $global:LASTEXITCODE = 0
     Write-Host 'Release PowerShell contracts passed.'
 } finally {
     if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Recurse -Force }

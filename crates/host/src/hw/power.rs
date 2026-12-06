@@ -420,9 +420,9 @@ pub(super) fn if_legacy<R>(action: impl FnOnce() -> R) -> Option<R> {
 
 pub fn restore_legacy_cpu_at_start() {
     let _ = if_legacy(|| {
-        if super::cpu_profile::chosen(true).is_some() || super::cpu_profile::chosen(false).is_some() {
-            let _ = super::cpu_profile::apply();
-        }
+        // Keep/Keep may still owe a failed original restoration from a previous run.
+        // An empty journal has no hardware effect; unknown legacy ownership is preserved.
+        let _ = super::cpu_profile::apply();
     });
 }
 
@@ -467,6 +467,18 @@ pub fn applied() -> Option<Applied> {
     last.windows = windows_mode_for_source(ac);
     last.cpu &= last.scheme == super::cpu_profile::active_scheme_id();
     Some(last)
+}
+
+/// A regulator retry may succeed after run_profile returned. Publish only to the same
+/// profile/source/scheme; this callback never takes CONTROL under the thermal write gate.
+pub(super) fn cpu_application_result(profile: Profile, ac: bool, scheme: GUID, ok: bool) {
+    let mut applied = APPLIED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(last) = applied.as_mut()
+        && last.profile == profile && last.ac == ac && last.scheme == Some(scheme) && last.cpu != ok
+    {
+        last.cpu = ok;
+        crate::panel_host::invalidate_state();
+    }
 }
 
 pub fn current_profile() -> Profile {
@@ -606,6 +618,8 @@ pub fn reconcile(force: bool) -> Option<Applied> {
     if !force && applied().is_some_and(|last| {
         last.profile == profile && last.reason == reason
             && last.scheme == super::cpu_profile::active_scheme_id()
+            && last.cpu && last.windows == Some(profile.windows_mode())
+            && !matches!(last.honor, HonorResult::Unavailable | HonorResult::Windows | HonorResult::Charge)
     }) {
         return None;
     }

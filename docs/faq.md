@@ -70,3 +70,7 @@ Open **Drivers → Device check → System report** — it copies the model, BIO
 ### A change or restoration is pending
 
 Open **Power → Applied settings** and review the reported resource/error. Reconnect the original device if it is missing, then use the offered retry. Restart recovery uses saved resource identities; it does not apply another monitor’s or power scheme’s baseline. A pending result is not confirmed success. Application rollback restores GrandHonor files and registration, not a BIOS or vendor driver update.
+
+### Old CPU recovery records need a decision
+
+Older versions did not always save the power scheme and last-applied value. GrandHonor cannot safely infer which current setting those records belong to. **Power → Applied settings → Keep current settings and discard legacy recovery** is an explicit two-step decision: it first saves a diagnostic copy in `%APPDATA%\GrandHonor Recovery`, then removes only those unowned legacy records. Current hardware values and newer recovery records stay intact. If you need the earlier values restored, review that copy and the intended power scheme first. Uninstall stops while unresolved recovery remains; do not delete the journal to hide an error.

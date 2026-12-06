@@ -21,12 +21,10 @@ static STATUS: Mutex<Option<String>> = Mutex::new(None);
 
 /// A cheap status snapshot for the panel; no Windows/firmware calls on the UI thread.
 pub fn recovery_status() -> Option<String> {
-    let saver = STATUS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let hdr = super::display_hdr::recovery_status();
-    match (saver, hdr) {
-        (Some(a), Some(b)) => Some(format!("{a}\n{b}")),
-        (a, b) => a.or(b),
-    }
+    let errors: Vec<_> = [STATUS.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+        super::display_hdr::recovery_status(), super::cpu_profile::recovery_status(),
+        super::cpu_limit::recovery_status(), settings::store::last_error()].into_iter().flatten().collect();
+    (!errors.is_empty()).then(|| errors.join("\n"))
 }
 
 fn report(error: Option<String>) {
@@ -55,7 +53,8 @@ fn save(journal: &Journal) -> Result<(), String> {
 
 fn load() -> Result<Journal, String> {
     let machine = machine_id()?;
-    match settings::store::get(JOURNAL_KEY) {
+    let stored = settings::store::get_checked(JOURNAL_KEY)?;
+    match stored {
         None => Ok(Journal::new(machine)),
         Some(StoredValue::Text(text)) if text.len() <= 65536 => {
             let journal: Journal = serde_json::from_str(&text).map_err(|_| "Saver recovery journal is unreadable; originals were preserved")?;
@@ -75,12 +74,16 @@ fn runtime() -> &'static Mutex<Runtime> {
 }
 
 struct Worker { sender: mpsc::Sender<Command>, join: JoinHandle<()> }
-enum Command { Follow(bool, Target), Stop }
+enum Command { Follow(bool, Target), Retry, Stop }
 static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
 
 /// Queued off the profile/controller lock: the worker alone owns Saver effects.
 pub fn follow(saver: bool, ac: bool) {
     let target = Target { ac, scheme: super::cpu_profile::active_scheme_id().map(|g| format!("{g:?}")) };
+    enqueue(Command::Follow(saver, target));
+}
+
+fn enqueue(command: Command) {
     let mut slot = WORKER.lock().unwrap_or_else(|e| e.into_inner());
     if STOPPED.load(Ordering::Acquire) { return; }
     if slot.is_none() {
@@ -95,6 +98,19 @@ pub fn follow(saver: bool, ac: bool) {
                 match command {
                     Command::Follow(saver, target) if !STOPPED.load(Ordering::Acquire) => apply(saver, target),
                     Command::Follow(..) => {},
+                    Command::Retry if !STOPPED.load(Ordering::Acquire) => {
+                        if super::power::linked() {
+                            // Reconcile enqueues the matching Saver follow after the CPU
+                            // transaction. No Saver runtime/worker lock is held here.
+                            let _ = super::power::reconcile(true);
+                        } else {
+                            let _ = super::power::if_legacy(super::cpu_profile::apply);
+                            let target = Target { ac: super::power::current_source().unwrap_or(false),
+                                scheme: super::cpu_profile::active_scheme_id().map(|g| format!("{g:?}")) };
+                            apply(false, target);
+                        }
+                    }
+                    Command::Retry => {},
                     Command::Stop => { restore_impl(); break; }
                 }
             }
@@ -104,10 +120,14 @@ pub fn follow(saver: bool, ac: bool) {
             Err(err) => { report(Some(format!("Cannot start Saver worker: {err}"))); return; }
         }
     }
-    if slot.as_ref().is_some_and(|worker| worker.sender.send(Command::Follow(saver, target)).is_err()) {
+    if slot.as_ref().is_some_and(|worker| worker.sender.send(command).is_err()) {
         report(Some("Saver worker stopped unexpectedly; recovery will be retried on restart".into()));
     }
 }
+
+/// Retry the current requested CPU/Saver/HDR state through the existing serial worker.
+/// A legacy Windows Efficiency mode does not start Saver extras. No hardware wait in caller.
+pub fn retry_pending() { enqueue(Command::Retry); }
 
 fn apply(saver: bool, target: Target) {
     let mut state = runtime().lock().unwrap_or_else(|e| e.into_inner());

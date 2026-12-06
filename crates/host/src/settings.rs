@@ -148,7 +148,7 @@ pub enum StoredValue {
 }
 
 /// Runtime state, not user choices: never exported or imported.
-const RUNTIME_VALUES: [&str; 18] = [
+const RUNTIME_VALUES: [&str; 19] = [
     // Firmware and tray state, not the user's choice: never exported or imported.
     "SmartChargeHolding",
     "BatteryProtectionMode",
@@ -168,6 +168,7 @@ const RUNTIME_VALUES: [&str; 18] = [
     "SensorSnapshot",
     "HdrRecoveryV1",
     "SaverRecoveryV1",
+    "CpuProfileOwnedV1",
 ];
 
 pub fn is_user_setting(name: &str) -> bool {
@@ -175,7 +176,8 @@ pub fn is_user_setting(name: &str) -> bool {
         && name.len() <= 64
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '.')
         && !name.starts_with('.')
-        && !RUNTIME_VALUES.contains(&name)
+        // Registry value names are case-insensitive, including the compatibility mirror.
+        && !RUNTIME_VALUES.iter().any(|runtime| runtime.eq_ignore_ascii_case(name))
 }
 
 /// Every user setting currently stored (runtime state excluded), sorted by name.
@@ -795,6 +797,7 @@ pub mod store {
     struct Cache {
         stamp: Option<(SystemTime, u64)>,
         values: BTreeMap<String, StoredValue>,
+        error: Option<String>,
     }
 
     static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
@@ -844,15 +847,13 @@ pub mod store {
             return None;
         }
         let map = root["settings"].as_object()?;
-        Some(
-            map.iter()
-                .filter_map(|(k, v)| match v {
+        map.iter()
+                .map(|(k, v)| match v {
                     Value::Number(n) => n.as_u64().filter(|&n| n <= u32::MAX as u64).map(|n| (k.clone(), StoredValue::Dword(n as u32))),
                     Value::String(s) => Some((k.clone(), StoredValue::Text(s.clone()))),
                     _ => None,
                 })
-                .collect(),
-        )
+                .collect()
     }
 
     pub fn render(values: &BTreeMap<String, StoredValue>) -> String {
@@ -872,81 +873,138 @@ pub mod store {
         crate::safe_fs::write_atomic(&path(), render(values).as_bytes()).is_ok()
     }
 
-    /// Loads the file; migrates from the registry when it does not exist yet, and recovers
-    /// from the registry copy when it is unreadable (the broken file is kept aside).
-    fn load() -> BTreeMap<String, StoredValue> {
-        let file = path();
-        match std::fs::read_to_string(&file) {
-            Ok(text) => match parse(&text) {
-                Some(values) => return values,
-                None => {
-                    let _ = crate::safe_fs::rename(&file, &file.with_extension("json.broken"));
-                    crate::log::error("settings.json was unreadable; restored from the registry copy");
-                }
-            },
-            Err(_) => {}
+    /// Reads only. Existing unreadable state is not a missing file: registry defaults must
+    /// never replace journals whose current contents cannot be inspected.
+    fn load_from(file: &std::path::Path, migrate: impl FnOnce() -> BTreeMap<String, StoredValue>) -> Result<BTreeMap<String, StoredValue>, String> {
+        match std::fs::read_to_string(file) {
+            Ok(text) => parse(&text).ok_or_else(|| "settings.json is unreadable; the file was preserved and writes are blocked".into()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(migrate()),
+            Err(err) => Err(format!("Cannot read settings.json; writes are blocked: {err}")),
         }
-        let values: BTreeMap<_, _> = super::registry_values().into_iter().collect();
-        // No process lock here: this runs under CACHE, while `set` takes the lock and then
-        // CACHE, so locking here could make both wait (3 s). The write is atomic and only
-        // creates the file from the registry copy, so a race with another writer is harmless.
-        if !file.exists() {
-            let _ = write_file(&values);
-        }
-        values
     }
 
-    fn with_cache<R>(f: impl FnOnce(&mut Cache) -> R) -> R {
+    fn load() -> Result<BTreeMap<String, StoredValue>, String> {
+        load_from(&path(), || super::registry_values().into_iter().collect())
+    }
+
+    fn with_cache<R>(fresh: bool, f: impl FnOnce(&mut Cache) -> R) -> R {
         let mut slot = CACHE.lock().unwrap_or_else(|e| e.into_inner());
         let now = stamp();
-        let stale = match slot.as_ref() {
+        let stale = fresh || match slot.as_ref() {
             Some(cache) => cache.stamp != now || now.is_none(),
             None => true,
         };
         if stale {
-            let values = load();
-            *slot = Some(Cache { stamp: stamp(), values });
+            let (values, error) = match load() {
+                Ok(values) => (values, None),
+                Err(err) => (BTreeMap::new(), Some(err)),
+            };
+            if slot.as_ref().and_then(|c| c.error.as_ref()) != error.as_ref() {
+                if let Some(err) = &error { crate::log::error(err); }
+                crate::panel_host::invalidate_state();
+            }
+            *slot = Some(Cache { stamp: stamp(), values, error });
         }
         f(slot.as_mut().expect("cache filled"))
     }
 
     pub fn get(name: &str) -> Option<StoredValue> {
-        with_cache(|c| c.values.get(name).cloned())
+        get_checked(name).unwrap_or(None)
+    }
+
+    /// Journal loaders must distinguish "not present" from an unreadable source within
+    /// the same cache snapshot, rather than race a separate get/last_error pair.
+    pub fn get_checked(name: &str) -> Result<Option<StoredValue>, String> {
+        with_cache(false, |c| match &c.error {
+            Some(error) => Err(error.clone()),
+            None => Ok(c.values.get(name).cloned()),
+        })
     }
 
     pub fn all() -> Vec<(String, StoredValue)> {
-        with_cache(|c| c.values.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        with_cache(false, |c| c.values.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+    }
+
+    /// A cheap error snapshot for recovery UI; obtaining it does not read or repair a file.
+    pub fn last_error() -> Option<String> {
+        CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|cache| cache.error.clone())
     }
 
     /// Sets (Some) or removes (None) a value. No write when nothing changes.
     pub fn set(name: &str, value: Option<StoredValue>) -> bool {
-        let changed = {
-            let _lock = process_lock();
-            with_cache(|c| {
-                if c.values.get(name) == value.as_ref() {
-                    return Some(false);
+        // Hold the process lock through the registry mirror too: a late mirror must not
+        // replace a newer writer's recovery copy with an older one.
+        let _lock = process_lock();
+        if _lock.0 == 0 {
+            crate::log::error("Could not acquire the settings writer lock; no setting was changed");
+            return false;
+        }
+        // Reload under the cross-process lock even if metadata happens to match the cache.
+        // Otherwise an old reader snapshot can overwrite another process's journal entry.
+        let changed = with_cache(true, |c| {
+            if c.error.is_some() { return None; }
+            if c.values.get(name) == value.as_ref() {
+                if c.stamp.is_none() {
+                    // First migration is published only by a serialized writer.
+                    if !write_file(&c.values) { return None; }
+                    c.stamp = stamp();
                 }
-                let previous = match &value {
-                    Some(v) => c.values.insert(name.to_string(), v.clone()),
-                    None => c.values.remove(name),
-                };
-                let ok = write_file(&c.values);
-                c.stamp = stamp();
-                if !ok {
-                    match previous {
-                        Some(v) => { c.values.insert(name.to_string(), v); }
-                        None => { c.values.remove(name); }
-                    }
-                    crate::log::error(&format!("Could not save setting {name}"));
-                    return None;
+                return Some(false);
+            }
+            let previous = match &value {
+                Some(v) => c.values.insert(name.to_string(), v.clone()),
+                None => c.values.remove(name),
+            };
+            let ok = write_file(&c.values);
+            c.stamp = stamp();
+            if !ok {
+                match previous {
+                    Some(v) => { c.values.insert(name.to_string(), v); }
+                    None => { c.values.remove(name); }
                 }
-                Some(true)
-            })
-        };
+                crate::log::error(&format!("Could not save setting {name}"));
+                return None;
+            }
+            Some(true)
+        });
         if changed == Some(true) {
             super::mirror_to_registry(name, value.as_ref());
+            // Snapshot timestamps and transaction journals change during sampling/writes;
+            // only persisted user/visible state invalidates the menu snapshot.
+            if !matches!(name, "SensorSnapshot" | "ProfileWriteTick" | "CpuProfileOriginal"
+                | "CpuProfileOwnedV1" | "HdrRecoveryV1" | "SaverRecoveryV1" | "TrayIconPromoted")
+            { crate::panel_host::invalidate_state(); }
         }
         changed.is_some()
+    }
+
+    #[cfg(test)]
+    mod integrity_tests {
+        use super::*;
+
+        #[test]
+        fn unreadable_existing_file_is_preserved_and_never_uses_registry_defaults() {
+            let dir = std::env::temp_dir().join(format!("gh-settings-invalid-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("settings.json");
+            std::fs::write(&file, b"broken journal content").unwrap();
+            assert!(load_from(&file, || panic!("must not replace unknown journals with registry defaults")).is_err());
+            assert_eq!(std::fs::read(&file).unwrap(), b"broken journal content");
+            assert!(!file.with_extension("json.broken").exists());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
+        fn reading_missing_settings_does_not_publish_a_migration() {
+            let dir = std::env::temp_dir().join(format!("gh-settings-migration-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("settings.json");
+            let _ = std::fs::remove_file(&file);
+            let values = load_from(&file, || BTreeMap::from([("SaverRecoveryV1".into(), StoredValue::Text("original".into()))])).unwrap();
+            assert!(values.contains_key("SaverRecoveryV1"));
+            assert!(!file.exists());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 }
 
@@ -965,27 +1023,13 @@ pub fn clear_cpu_limits() {
     }
 }
 
-/// The scheme's own "maximum processor state" before GrandHonor capped it, per power source
-/// ("Ac"/"Dc"), kept so it can be restored after a limit is removed, on quit or after a crash.
-pub fn cpu_cap_original(source: &str) -> Option<u32> {
-    read_u32(&format!("CpuCapOriginal{source}"))
-}
-
-pub fn set_cpu_cap_original(source: &str, value: Option<u32>) {
-    write_u32(&format!("CpuCapOriginal{source}"), value);
-}
-
 /// Processor profile per power source ("Ac"/"Dc"): 1 Quiet, 2 Balanced, 3 Performance; `None`
 /// leaves the Windows scheme as it is (see `hw/cpu_profile.rs`).
 pub fn cpu_profile(source: &str) -> Option<u32> {
     read_u32(&format!("CpuProfile{source}"))
 }
 
-/// The active scheme's own processor values before a profile changed them (runtime state).
-pub fn cpu_profile_original() -> Option<String> {
-    read_str("CpuProfileOriginal")
-}
-
+/// The scheme's own processor values before a profile changed them (runtime state).
 pub fn set_cpu_profile_original(value: Option<&str>) -> bool {
     store::set("CpuProfileOriginal", value.map(|v| StoredValue::Text(v.into())))
 }
@@ -1199,5 +1243,17 @@ mod store_tests {
         assert!(super::is_user_setting("TouchpadEdgeGesture.Brightness"));
         assert!(!super::is_user_setting("PerformanceModeActive"));
         assert!(!super::is_user_setting("../x"));
+    }
+
+    #[test]
+    fn unsupported_value_types_never_turn_a_recovery_record_into_an_absent_setting() {
+        for invalid in [serde_json::json!([]), serde_json::json!({}), serde_json::json!(null),
+            serde_json::json!(true), serde_json::json!(-1), serde_json::json!(4_294_967_296u64)]
+        {
+            let text = serde_json::json!({"format": store::FORMAT, "settings": {"Language": "ru", "HdrRecoveryV1": invalid}}).to_string();
+            assert!(store::parse(&text).is_none());
+        }
+        let valid = serde_json::json!({"format": store::FORMAT, "settings": {"Value": u32::MAX}}).to_string();
+        assert_eq!(store::parse(&valid).unwrap().get("Value"), Some(&StoredValue::Dword(u32::MAX)));
     }
 }
