@@ -3,7 +3,11 @@ name = "grandhonor-video"
 version.workspace = true
 edition = "2021"
 license.workspace = true
-description = "GrandHonor video layer: Intel AI upscaling and frame generation for browser video"
+description = "Experimental, unshipped GrandHonor Intel video overlay"
+
+[package.metadata.grandhonor]
+status = "experimental"
+shipped = false
 
 [[bin]]
 name = "grandhonor-video"

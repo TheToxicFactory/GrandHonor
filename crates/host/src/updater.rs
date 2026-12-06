@@ -10,6 +10,9 @@
 //!    or the new host does not stay up, it restores the backup and starts the old version.
 //! 4. `start_rollback` brings back the backed-up version on request (System tab).
 
+mod registration;
+mod staging;
+
 use crate::drivers::http::{download_to_file_with, get_text, get_text_once};
 use crate::drivers::trust::compute_sha256_hex;
 use crate::scheduler::{create_protected_directory, install_root, is_installation_path, is_path_protected};
@@ -73,6 +76,7 @@ pub fn check() {
 }
 
 pub fn check_automatically() {
+    cleanup_completed_staging();
     if crate::settings::automatic_update_checks() && !installing() {
         start_check(true);
     }
@@ -236,35 +240,44 @@ pub fn rollback_version() -> Option<String> {
     std::fs::read_to_string(dir.join("version.txt")).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
 }
 
-fn staging_dir(tag: &str) -> Result<PathBuf, String> {
-    let windows = crate::known_dirs::windows();
-    let dir = windows.join("Temp").join(format!("GrandHonor-{tag}-{}", std::process::id()));
-    if dir.exists() {
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-    create_protected_directory(&dir, true)?;
-    Ok(dir)
+/// Collect only owned, inactive update/rollback operations. Safe to call at host startup.
+pub fn cleanup_completed_staging() {
+    staging::cleanup();
 }
 
 fn backup_current() -> Result<(), String> {
     let app = install_root();
     let dir = rollback_dir();
+    let pending = dir.with_file_name("rollback-preparing");
+    let previous = dir.with_file_name("rollback-previous");
     ensure_protected_root()?;
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", grandhonor_core::locale::t("Не удалось очистить старую копию", "Could not clear the old backup", "无法清除旧备份")))?;
+    if pending.exists() { std::fs::remove_dir_all(&pending).map_err(|e| e.to_string())?; }
+    create_protected_directory(&pending, true)?;
+    let prepared = (|| {
+        copy_tree(&app, &pending, true)?;
+        registration::save(&pending, env!("CARGO_PKG_VERSION"))?;
+        std::fs::write(pending.join("version.txt"), env!("CARGO_PKG_VERSION")).map_err(|e| e.to_string())
+    })();
+    if let Err(err) = prepared {
+        let _ = std::fs::remove_dir_all(&pending);
+        return Err(format!("Backup failed: {err}"));
     }
-    create_protected_directory(&dir, true)?;
-    // The whole installation (executables, extension, native messaging manifests), so a
-    // rollback returns every file of the previous version, not only the two executables.
-    copy_tree(&app, &dir, true).map_err(|e| format!("{} {e}", grandhonor_core::locale::t("Не удалось сохранить копию", "Backup failed:", "备份失败：")))?;
-    std::fs::write(dir.join("version.txt"), env!("CARGO_PKG_VERSION")).map_err(|e| e.to_string())
+    // Do not discard the usable previous backup if copying the current installation fails.
+    if previous.exists() { std::fs::remove_dir_all(&previous).map_err(|e| e.to_string())?; }
+    if dir.exists() { std::fs::rename(&dir, &previous).map_err(|e| e.to_string())?; }
+    if let Err(err) = std::fs::rename(&pending, &dir) {
+        if previous.exists() { let _ = std::fs::rename(&previous, &dir); }
+        return Err(format!("Cannot publish the prepared rollback copy: {err}"));
+    }
+    if previous.exists() { let _ = std::fs::remove_dir_all(&previous); }
+    Ok(())
 }
 
 /// Files of the installation that a backup skips: the uninstaller (setup writes its own) and
 /// renamed copies of running executables.
 fn skipped_in_backup(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower.starts_with("unins") || lower.ends_with(".old") || lower == "version.txt"
+    lower.starts_with("unins") || lower.ends_with(".old") || lower == "version.txt" || lower == registration::SNAPSHOT_FILE
 }
 
 /// Copies `from` into `to` recursively (no links followed). `top` marks the installation root,
@@ -305,11 +318,13 @@ fn copy_with_retry(from: &Path, to: &Path) -> Result<(), String> {
     Err(format!("{}: {last}", to.display()))
 }
 
-fn spawn_helper(dir: &Path, args: &[&str]) -> Result<(), String> {
-    let helper = dir.join("GrandHonor-updater.exe");
+fn spawn_helper(stage: &mut staging::Stage, args: &[&str]) -> Result<(), String> {
+    let helper = stage.path().join("GrandHonor-updater.exe");
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     std::fs::copy(&me, &helper).map_err(|e| e.to_string())?;
+    stage.prepare_handoff()?;
     Command::new(&helper).args(args).spawn().map_err(|e| e.to_string())?;
+    stage.handed_off();
     Ok(())
 }
 
@@ -357,8 +372,8 @@ pub fn start_update(release: &Release) -> Result<(), String> {
     {
         return Err(t("Адрес загрузки не ведёт на выпуск GrandHonor на GitHub.", "The download address is not GrandHonor's GitHub release.", "下载地址不是 GrandHonor 的 GitHub 发布。").into());
     }
-    let dir = staging_dir("update")?;
-    let setup = dir.join(SETUP_ASSET);
+    let mut stage = staging::Stage::create("update")?;
+    let setup = stage.path().join(SETUP_ASSET);
     let status = download_to_file_with(&url, &setup, release.size, 120_000, validate_update_redirect)?;
     if status != 200 {
         return Err(format!("{} ({status})", t("Загрузка не удалась", "Download failed", "下载失败")));
@@ -366,12 +381,11 @@ pub fn start_update(release: &Release) -> Result<(), String> {
     let size = std::fs::metadata(&setup).map_err(|e| e.to_string())?.len();
     let hash = compute_sha256_hex(&setup)?;
     if size != release.size || !hash.eq_ignore_ascii_case(&release.sha256) {
-        let _ = std::fs::remove_dir_all(&dir);
         return Err(t("Скачанный установщик не совпадает с контрольной суммой GitHub. Ничего не изменено.", "The downloaded setup does not match GitHub's checksum. Nothing was changed.", "下载的安装程序与 GitHub 校验和不符，未做任何更改。").into());
     }
     backup_current()?;
     crate::settings_transfer::refresh_backup();
-    spawn_helper(&dir, &["--apply-update", &setup.to_string_lossy()])
+    spawn_helper(&mut stage, &["--apply-update", &setup.to_string_lossy()])
 }
 
 /// Hands the rollback to the helper. On `Ok` the caller must quit the host.
@@ -379,8 +393,8 @@ pub fn start_rollback() -> Result<(), String> {
     if rollback_version().is_none() {
         return Err(grandhonor_core::locale::t("Прошлая версия не сохранена.", "No previous version is stored.", "没有保存的旧版本。").into());
     }
-    let dir = staging_dir("rollback")?;
-    spawn_helper(&dir, &["--apply-rollback"])
+    let mut stage = staging::Stage::create("rollback")?;
+    spawn_helper(&mut stage, &["--apply-rollback"])
 }
 
 fn host_running() -> bool {
@@ -424,6 +438,8 @@ fn restore_backup() -> Result<(), String> {
     if !backup_trusted() {
         return Err(grandhonor_core::locale::t("Сохранённая прошлая версия лежит в незащищённой папке, восстанавливать её нельзя", "The stored previous version is not in a protected folder; not restoring it", "保存的旧版本不在受保护的文件夹中，无法恢复").into());
     }
+    let version = rollback_version().ok_or("The rollback copy is incomplete")?;
+    registration::validate(&dir, &version)?;
     // A running executable (the browser may hold the panel as its settings link) cannot be
     // overwritten but can be renamed: move it aside first, then copy.
     for file in ["GrandHonor.Panel.exe", "GrandHonor.Video.exe"] {
@@ -432,11 +448,16 @@ fn restore_backup() -> Result<(), String> {
             let _ = std::fs::rename(&path, app.join(format!("{file}.old")));
         }
     }
-    copy_tree(&dir, &app, true).map_err(|e| format!("{} {e}", grandhonor_core::locale::t("Не удалось восстановить", "Could not restore", "无法恢复")))
+    copy_tree(&dir, &app, true).map_err(|e| format!("{} {e}", grandhonor_core::locale::t("Не удалось восстановить", "Could not restore", "无法恢复")))?;
+    registration::restore(&dir, &version)
 }
 
 /// Helper entry: `--apply-update <setup>`.
 pub fn apply_update(setup: &str) -> i32 {
+    let _stage = match staging::Stage::claim_current_helper() {
+        Ok(stage) => stage,
+        Err(err) => { crate::log::error(&err); return 1; }
+    };
     crate::log::info("Update helper started");
     if !wait_host_exit(Duration::from_secs(30)) {
         crate::log::error("Update aborted: GrandHonor did not exit");
@@ -488,6 +509,10 @@ pub fn spawn_relaunch() -> Result<(), String> {
 
 /// Helper entry: `--apply-rollback`.
 pub fn apply_rollback() -> i32 {
+    let _stage = match staging::Stage::claim_current_helper() {
+        Ok(stage) => stage,
+        Err(err) => { crate::log::error(&err); return 1; }
+    };
     if !wait_host_exit(Duration::from_secs(30)) {
         return 1;
     }

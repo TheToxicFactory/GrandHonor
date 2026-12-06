@@ -729,6 +729,8 @@ begin
     DeleteMovedAside;
     { The previous version kept for rollback belongs to this installation. }
     DelTree(ExpandConstant('{commonappdata}\GrandHonor\rollback'), True, True, True);
+    DelTree(ExpandConstant('{commonappdata}\GrandHonor\rollback-preparing'), True, True, True);
+    DelTree(ExpandConstant('{commonappdata}\GrandHonor\rollback-previous'), True, True, True);
     { --uninstall-privileged-tasks above removed the SDR gamma display profile; this is its build folder. }
     DelTree(ExpandConstant('{commonappdata}\GrandHonor\color'), True, True, True);
     RemoveDir(ExpandConstant('{commonappdata}\GrandHonor'));

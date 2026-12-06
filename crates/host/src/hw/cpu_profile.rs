@@ -102,15 +102,14 @@ const ROWS: [Row; 19] = [
     row(SUB_SLEEP, 0x9d7815a6_7ee4_497e_8888_515a05f02364, (0, 7_200), (0, 10_800), (0, 14_400), (0, 0)),
 ];
 
-/// Clock limit from the temperature regulator (	hermal.rs), MHz; 0 = none. It is folded into
-/// the clock-cap rows, so every write of a profile (charger change, reconcile) keeps it.
-static THERMAL_LIMIT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+// A transaction covers capture/persistence of originals, every write, readback and rollback.
+// Thermal and profile changes use the same gate; no settings snapshot can be overwritten by
+// an interleaved writer. The thermal limit belongs to the transaction, not a global atomic.
+static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Sets the regulator's clock limit and writes it for the current source at once.
-pub fn set_thermal_limit(percent: u32, ac: bool, profile: Profile) -> bool {
-    // Maximum processor state in % (0 = none).
-    THERMAL_LIMIT.store(percent, std::sync::atomic::Ordering::Release);
-    apply_for_source(ac, profile)
+pub fn set_thermal_limit_on_scheme(percent: u32, ac: bool, profile: Profile, scheme: GUID) -> bool {
+    let profiles = if ac { [Some(Some(profile)), None] } else { [None, Some(Some(profile))] };
+    apply_to_scheme(profiles, Some(ActiveScheme(scheme)), percent)
 }
 
 const MAX_STATE: GUID = GUID::from_u128(0xbc5038f7_23e0_4960_96da_33abaf5935ec);
@@ -123,8 +122,11 @@ fn is_clock_cap(setting: &GUID) -> bool {
 
 impl Row {
     fn value(&self, profile: Profile, ac: bool) -> u32 {
+        self.value_with_limit(profile, ac, 0)
+    }
+
+    fn value_with_limit(&self, profile: Profile, ac: bool, limit: u32) -> u32 {
         let preset = self.preset(profile, ac);
-        let limit = THERMAL_LIMIT.load(std::sync::atomic::Ordering::Acquire);
         if limit == 0 {
             return preset;
         }
@@ -216,8 +218,8 @@ impl ActiveScheme {
     /// Re-activating the active scheme makes Windows pick up the written values at once.
     /// Only ever called on the active scheme (it would switch to any other).
     fn commit(&self) -> bool {
-        Self::get().is_some_and(|active| active.0 == self.0)
-            && unsafe { PowerSetActiveScheme(None, Some(&self.0)) }.is_ok()
+        // Inactive schemes need no activation; never switch the user's scheme to restore it.
+        Self::get().is_some_and(|active| active.0 != self.0 || unsafe { PowerSetActiveScheme(None, Some(&self.0)) }.is_ok())
     }
 }
 
@@ -298,6 +300,7 @@ fn store_saved(saved: &Saved) -> bool {
 
 /// Puts back every saved scheme's own values (each written by its GUID, active or not).
 fn restore_all(mut saved: Saved) -> bool {
+    let _writes = WRITES.lock().unwrap_or_else(|e| e.into_inner());
     let active = ActiveScheme::get();
     saved.retain(|(guid, values)| {
         let Some(scheme) = ActiveScheme::open(guid) else { return true };
@@ -332,14 +335,14 @@ pub fn apply() -> bool {
     if ac.is_none() && dc.is_none() {
         return restore_all(load_saved());
     }
-    apply_to_scheme([Some(ac), Some(dc)])
+    apply_to_scheme([Some(ac), Some(dc)], None, 0)
 }
 
 pub fn apply_for_source(ac: bool, profile: Profile) -> bool {
     if ac {
-        apply_to_scheme([Some(Some(profile)), None])
+        apply_to_scheme([Some(Some(profile)), None], None, 0)
     } else {
-        apply_to_scheme([None, Some(Some(profile))])
+        apply_to_scheme([None, Some(Some(profile))], None, 0)
     }
 }
 
@@ -347,8 +350,9 @@ pub fn active_scheme_id() -> Option<GUID> {
     ActiveScheme::get().map(|scheme| scheme.0)
 }
 
-fn apply_to_scheme(profiles: [Option<Option<Profile>>; 2]) -> bool {
-    let Some(scheme) = ActiveScheme::get() else { return false };
+fn apply_to_scheme(profiles: [Option<Option<Profile>>; 2], scheme: Option<ActiveScheme>, limit: u32) -> bool {
+    let _writes = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(scheme) = scheme.or_else(ActiveScheme::get) else { return false };
     let mut saved = load_saved();
     let key = format!("{:?}", scheme.guid());
     let originals = match saved.iter_mut().find(|(g, _)| *g == key) {
@@ -381,7 +385,7 @@ fn apply_to_scheme(profiles: [Option<Option<Profile>>; 2]) -> bool {
         for (index, original) in [orig_ac, orig_dc].into_iter().enumerate() {
             let (Some(profile), Some(original)) = (profiles[index], original) else { continue };
             let ac = index == 0;
-            let value = profile.map_or(*original, |p| row.value(p, ac));
+            let value = profile.map_or(*original, |p| row.value_with_limit(p, ac, limit));
             let Some(before) = scheme.read(&row.setting, ac) else {
                 failed = true;
                 break;

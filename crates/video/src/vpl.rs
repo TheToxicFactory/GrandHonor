@@ -307,6 +307,24 @@ impl Drop for Output {
     }
 }
 
+// Own a successfully created session while initialization is still fallible.
+// In particular, SetHandle/GetHandle failures must release it too.
+struct PendingSession {
+    session: Session,
+    initialized: bool,
+}
+
+impl Drop for PendingSession {
+    fn drop(&mut self) {
+        if !self.session.is_null() {
+            unsafe {
+                if self.initialized { MFXVideoVPP_Close(self.session); }
+                MFXClose(self.session);
+            }
+        }
+    }
+}
+
 impl Stage {
     pub unsafe fn new(device: *mut c_void, name: &'static str, filter: Filter, in_w: u32, in_h: u32, in_fps: u32,
                       out_w: u32, out_h: u32, out_fourcc: u32) -> Result<Stage, String> {
@@ -318,6 +336,7 @@ impl Stage {
         if st != 0 {
             return Err(format!("{name}: MFXCreateSession {st}"));
         }
+        let mut pending = PendingSession { session, initialized: false };
         let st = MFXVideoCORE_SetHandle(session, HANDLE_D3D11_DEVICE, device);
         if st != 0 {
             return Err(format!("{name}: SetHandle {st}"));
@@ -354,14 +373,16 @@ impl Stage {
         let st = MFXVideoVPP_Init(session, &mut par);
         let init_ms = t.elapsed().as_secs_f64() * 1000.0;
         if st < 0 {
-            MFXClose(session);
             return Err(format!("{name}: VPP Init {st} ({in_w}x{in_h} -> {out_w}x{out_h})"));
         }
+        pending.initialized = true;
         let mut memory: *mut c_void = null_mut();
         let st = MFXVideoCORE_GetHandle(session, HANDLE_MEMORY_INTERFACE, &mut memory);
         if st != 0 || memory.is_null() {
             return Err(format!("{name}: no memory interface ({st})"));
         }
+        // Transfer ownership only after every fallible initialization step succeeded.
+        pending.session = null_mut();
         Ok(Stage { session, loader, memory: memory as *mut MemoryInterface, name, out_w, out_h, init_ms, create_ms, _ext: ext })
     }
 

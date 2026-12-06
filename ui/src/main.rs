@@ -13,7 +13,7 @@ use gpui::{
 };
 use grandhonor_core::locale::{AppLanguage, set_language_override, t};
 use grandhonor_core::protocol::{
-    ControlItem, PANEL_TELEMETRY_COMMAND, PANEL_TELEMETRY_INTERVAL_MS, PanelState,
+    ControlItem, PANEL_TELEMETRY_COMMAND, PANEL_UPDATE_COMMAND, PANEL_TELEMETRY_INTERVAL_MS, PanelRequest, PanelState, PanelUpdate,
     TelemetrySummary, now_dotnet_ticks,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -27,7 +27,8 @@ fn window_hwnd(window: &Window) -> Option<isize> {
     }
 }
 use serde::de::DeserializeOwned;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use grandhonor_core::ui_state::{assign_control_keys, command_key, resolve_command, place_at_edge, WorkArea, TaskbarEdge};
 use std::io::{self, Write};
 use std::mem::size_of;
 use std::sync::Arc;
@@ -154,9 +155,11 @@ struct Panel {
     path: Vec<String>,
     busy: bool,
     polling: bool,
-    /// A follow-up request for a running host job is scheduled (one chain per panel).
-    job_poll: bool,
-    pending_command: Option<Pending>,
+    pending_commands: VecDeque<Pending>,
+    /// A result remains visible until dismissed, including after a background refresh.
+    notice: Option<(String, bool)>,
+    pinned: bool,
+    expanded_help: HashSet<String>,
     /// Bumped by every request; the slow-host timer compares it.
     request_seq: u64,
     /// No answer within the time limit: a banner says the host is slow.
@@ -196,19 +199,17 @@ struct Panel {
     scroll: HashMap<String, gpui::ScrollHandle>,
 }
 
-/// A command waiting for the host to be free.
+/// A queued action is resolved against the newest menu, never replayed by an obsolete id.
 #[derive(Clone, Debug, PartialEq)]
 enum Pending {
-    /// A control's command from the snapshot of this generation (ids change between snapshots,
-    /// so it is dropped when a newer snapshot arrived first).
-    Command { id: u32, generation: u64 },
-    /// A slider stop, resolved against the newest snapshot when it is sent.
+    Command { key: String },
     Stop { stop: usize, page: Vec<String> },
+    Refresh,
 }
 
 enum Reply {
     Panel(PanelState),
-    Telemetry(TelemetrySummary),
+    Update(PanelUpdate),
 }
 
 /// A temporary window region reveals the system backdrop and its content together.
@@ -287,6 +288,26 @@ impl Drop for PanelReveal {
 const WARM_FOR: Duration = Duration::from_secs(60);
 
 impl Panel {
+    fn navigate(&mut self, path: Vec<String>) {
+        if self.path != path {
+            self.path = path;
+            self.slider_active = false;
+            self.slider_drag = None;
+            self.slider_sent = None;
+            self.slider_bounds.set(None);
+        }
+    }
+
+    fn toggle_pin(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.pinned = !self.pinned;
+        self.refocus_after_busy = false;
+        if let Some(hwnd) = window_hwnd(window) {
+            let name: Vec<u16> = "GrandHonor.Pinned".encode_utf16().chain([0]).collect();
+            unsafe { SetPropW(hwnd, name.as_ptr(), isize::from(self.pinned)); }
+        }
+        cx.notify();
+    }
+
     fn close_from_control(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let from = self.reveal.as_ref().map_or(1.0, PanelReveal::progress);
         if self.reveal.is_none() {
@@ -333,30 +354,26 @@ impl Panel {
     fn start_telemetry(&mut self, cx: &mut Context<Self>) {
         let timer = cx.background_executor().clone();
         cx.spawn(async move |panel, cx| {
+            let mut tick = 0u64;
             loop {
-                timer
-                    .timer(Duration::from_millis(PANEL_TELEMETRY_INTERVAL_MS))
-                    .await;
-                let keep_polling = panel.update(cx, |panel, cx| {
-                    if !panel.hidden
-                        && panel.path.len() == 1
-                        && panel.selected().and_then(|item| item.kind.as_deref()) == Some("battery")
-                    {
-                        panel.request(PANEL_TELEMETRY_COMMAND, cx);
-                        if let Some(telemetry) = panel.snapshot.as_ref().map(|state| &state.telemetry)
-                            && telemetry.sampled_ticks.is_some_and(|time| !recent_sample(time))
-                        {
+                timer.timer(Duration::from_millis(PANEL_TELEMETRY_INTERVAL_MS)).await;
+                tick += 1;
+                let keep = panel.update(cx, |panel, cx| {
+                    let power = panel.path.len() == 1 && panel.tab_kind().as_deref() == Some("battery");
+                    if !panel.hidden && (power || tick % 2 == 0) {
+                        // The host checks a cheap invalidation revision. Only a visible Power
+                        // tab samples sensors; other pages do no hardware work when unchanged.
+                        panel.request(PANEL_UPDATE_COMMAND, cx);
+                        if power && panel.snapshot.as_ref().is_some_and(|s|
+                            s.telemetry.sampled_ticks.is_some_and(|time| !recent_sample(time))) {
                             cx.notify();
                         }
                     }
                     !panel.disconnected
                 });
-                if !keep_polling.unwrap_or(false) {
-                    break;
-                }
+                if !keep.unwrap_or(false) { break; }
             }
-        })
-        .detach();
+        }).detach();
     }
 
     /// The pointer is at `x` while it holds the slider: move the knob there and apply the stop
@@ -384,7 +401,11 @@ impl Panel {
     /// looked up in the newest snapshot when it is sent.
     fn request_stop(&mut self, stop: usize, cx: &mut Context<Self>) {
         if self.busy || self.polling {
-            self.pending_command = Some(Pending::Stop { stop, page: self.path.clone() });
+            let pending = Pending::Stop { stop, page: self.path.clone() };
+            if matches!(self.pending_commands.back(), Some(Pending::Stop { page, .. }) if *page == self.path) {
+                self.pending_commands.pop_back();
+            }
+            self.pending_commands.push_back(pending);
         } else if let Some(command) = self.slider_stops().get(stop).and_then(|item| item.command) {
             self.request(command, cx);
         }
@@ -404,187 +425,144 @@ impl Panel {
             }
         }
         self.slider_sent = None;
-        if !self.busy && !self.polling && self.pending_command.is_none() {
+        if !self.busy && !self.polling && self.pending_commands.is_empty() {
             self.slider_drag = None;
         }
         cx.notify();
     }
 
     fn request(&mut self, command: u32, cx: &mut Context<Self>) {
-        if self.busy || self.disconnected {
-            return;
-        }
-        let telemetry_only = command == PANEL_TELEMETRY_COMMAND;
-        if self.polling {
-            if !telemetry_only {
-                self.pending_command.get_or_insert(Pending::Command { id: command, generation: self.generation });
+        if self.disconnected { return; }
+        let update = matches!(command, PANEL_UPDATE_COMMAND | PANEL_TELEMETRY_COMMAND);
+        if self.busy || self.polling {
+            if !update {
+                if command == 0 {
+                    if !self.pending_commands.contains(&Pending::Refresh) {
+                        self.pending_commands.push_back(Pending::Refresh);
+                    }
+                } else if let Some(key) = self.snapshot.as_ref().and_then(|s| command_key(&s.items, command)) {
+                    self.pending_commands.push_back(Pending::Command { key });
+                }
             }
             return;
         }
-        self.polling = telemetry_only;
-        self.busy = !telemetry_only;
-        if self.busy {
-            self.busy_command = Some(command);
-            // Quick commands never show a busy state; a slow one does after 250 ms.
-            let timer = cx.background_executor().clone();
-            cx.spawn(async move |panel, cx| {
-                timer.timer(Duration::from_millis(250)).await;
-                let _ = panel.update(cx, |panel, cx| {
-                    if panel.busy {
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
-        }
-        // No answer in time: say so (the answer may still come).
+        self.polling = update;
+        self.busy = !update;
+        self.busy_command = (!update && command != 0).then_some(command);
         self.request_seq += 1;
         let seq = self.request_seq;
-        let limit = if telemetry_only { 4 } else { 10 };
         let timer = cx.background_executor().clone();
         cx.spawn(async move |panel, cx| {
-            timer.timer(Duration::from_secs(limit)).await;
-            let _ = panel.update(cx, |panel, cx| {
-                if panel.request_seq == seq && (panel.busy || panel.polling) {
-                    panel.host_slow = true;
+            timer.timer(Duration::from_millis(250)).await;
+            let _ = panel.update(cx, |p, cx| { if p.request_seq == seq && p.busy { cx.notify(); } });
+            timer.timer(Duration::from_secs(if update { 4 } else { 10 })).await;
+            let _ = panel.update(cx, |p, cx| {
+                if p.request_seq == seq && (p.busy || p.polling) {
+                    p.host_slow = true;
                     cx.notify();
                 }
             });
-        })
-        .detach();
-
+        }).detach();
+        let request = PanelRequest {
+            command: if update { PANEL_UPDATE_COMMAND } else { command },
+            generation: self.snapshot.as_ref().map(|s| s.generation).filter(|v| *v != 0),
+            revision: self.snapshot.as_ref().map(|s| s.revision).filter(|v| *v != 0),
+            telemetry: update && self.path.len() == 1 && self.tab_kind().as_deref() == Some("battery"),
+        };
         let req = cx.background_executor().spawn(async move {
-            if telemetry_only {
-                exchange(command).map(Reply::Telemetry)
-            } else {
-                exchange(command).map(Reply::Panel)
-            }
+            if update { exchange(&request).map(Reply::Update) } else { exchange(&request).map(Reply::Panel) }
         });
         cx.spawn(async move |panel, cx| {
             let result = req.await;
             let _ = panel.update(cx, |panel, cx| {
+                let was_visibly_busy = panel.busy || panel.host_slow;
                 panel.busy = false;
                 panel.polling = false;
                 panel.host_slow = false;
+                let mut changed = false;
                 match result {
-                    Ok(Reply::Panel(snapshot)) => {
-                        if !panel.slider_active && panel.pending_command.is_none() {
-                            panel.slider_drag = None;
-                        }
-                        // A language switch renames every tab: keep the open one by its kind.
-                        let open_kind = panel.tab_kind();
-                        set_language_override(
-                            snapshot.language.as_deref().and_then(AppLanguage::from_code),
-                        );
-                        panel.motion = panel
-                            .snapshot
-                            .as_ref()
-                            .map(|old| Motion::between(&old.items, &snapshot.items))
-                            .unwrap_or_default();
-                        panel.generation += 1;
-                        let mut snapshot = snapshot;
-                        match panel.snapshot.as_ref().map(|old| old.telemetry.clone()) {
-                            Some(old) if old.sampled_ticks >= snapshot.telemetry.sampled_ticks => {
-                                snapshot.telemetry = TelemetrySummary {
-                                    // Settings shown in the grid (limit, profile) follow the snapshot.
-                                    charge_label: snapshot.telemetry.charge_label.clone(),
-                                    mode_label: snapshot.telemetry.mode_label.clone(),
-                                    performance_active: snapshot.telemetry.performance_active,
-                                    hunter_active: snapshot.telemetry.hunter_active,
-                                    ..old
-                                };
-                            }
-                            _ => snapshot.telemetry = panel.stable.apply(snapshot.telemetry),
-                        }
-                        let job = snapshot.job_running;
-                        panel.snapshot = Some(snapshot);
-                        if job && !panel.job_poll {
-                            panel.job_poll = true;
-                            let timer = cx.background_executor().clone();
-                            cx.spawn(async move |panel, cx| {
-                                // Ask again in a second; if a sensor poll or a command is in
-                                // flight just then, wait another 250 ms instead of giving up
-                                // (that answer would not carry the job's end).
-                                timer.timer(Duration::from_secs(1)).await;
-                                for _ in 0..40 {
-                                    let sent = panel.update(cx, |panel, cx| {
-                                        if !panel.busy && !panel.polling {
-                                            // The answer starts the next link if the job still runs.
-                                            panel.job_poll = false;
-                                            panel.request(0, cx);
-                                            true
-                                        } else {
-                                            false
-                                        }
-                                    });
-                                    if !matches!(sent, Ok(false)) {
-                                        break;
-                                    }
-                                    timer.timer(Duration::from_millis(250)).await;
-                                }
-                                let _ = panel.update(cx, |panel, _| panel.job_poll = false);
-                            })
-                            .detach();
-                        }
-                        let renamed = panel.selected().is_none();
-                        while !panel.path.is_empty() && panel.selected().is_none() {
-                            panel.path.pop();
-                        }
-                        if renamed
-                            && panel.path.is_empty()
-                            && let Some(tab) = panel.snapshot.as_ref().and_then(|s| {
-                                s.items.iter().find(|item| item.kind == open_kind && open_kind.is_some())
-                            })
-                        {
-                            panel.path.push(tab.text.clone());
-                        }
-                        if panel.path.is_empty()
-                            && let Some(first) = panel.snapshot.as_ref().and_then(|s| {
-                                // GRANDHONOR_OPEN_TAB=<kind> opens a specific tab first
-                                // (battery, keyboard, touchpad, drivers, settings).
-                                let wanted = std::env::var("GRANDHONOR_OPEN_TAB").ok();
-                                s.items
-                                    .iter()
-                                    .find(|item| item.kind.is_some() && item.kind == wanted)
-                                    .or_else(|| s.items.first())
-                            })
-                        {
-                            panel.path.push(first.text.clone());
-                        }
+                    Ok(Reply::Panel(snapshot)) => { panel.apply_snapshot(snapshot); changed = true; }
+                    Ok(Reply::Update(update)) => {
+                        if let Some(snapshot) = update.state { panel.apply_snapshot(snapshot); changed = true; }
+                        if let Some(telemetry) = update.telemetry { changed |= panel.apply_telemetry(telemetry); }
                     }
-                    Ok(Reply::Telemetry(telemetry)) => {
-                        if let Some(snapshot) = &mut panel.snapshot {
-                            // An answer older than what is shown (a slow WMI call) is dropped,
-                            // but a command waiting behind it still runs.
-                            let mut unchanged = true;
-                            if telemetry.sampled_ticks >= snapshot.telemetry.sampled_ticks {
-                                // Redraw only when a steadied reading changed.
-                                let telemetry = panel.stable.apply(telemetry);
-                                let mut old = snapshot.telemetry.clone();
-                                let mut new = telemetry.clone();
-                                old.sampled_ticks = None;
-                                new.sampled_ticks = None;
-                                unchanged = old == new;
-                                snapshot.telemetry = telemetry;
-                            }
-                            if unchanged && panel.pending_command.is_none() {
-                                return;
-                            }
-                        }
-                    }
-                    Err(_) => panel.disconnected = true,
+                    Err(_) => { panel.disconnected = true; changed = true; }
                 }
-                match panel.pending_command.take() {
-                    Some(Pending::Command { id, generation }) if generation == panel.generation => panel.request(id, cx),
-                    Some(Pending::Command { .. }) => {} // the page changed under it
-                    Some(Pending::Stop { stop, page }) if page == panel.path => panel.request_stop(stop, cx),
-                    Some(Pending::Stop { .. }) => {}
-                    None => {}
+                panel.drain_pending(cx);
+                if !panel.slider_active && panel.pending_commands.is_empty() && !panel.busy {
+                    panel.slider_drag = None;
                 }
-                cx.notify();
+                if changed || was_visibly_busy { cx.notify(); }
             });
-        })
-        .detach();
+        }).detach();
+    }
+
+    fn apply_telemetry(&mut self, telemetry: TelemetrySummary) -> bool {
+        let Some(snapshot) = &mut self.snapshot else { return false };
+        if telemetry.sampled_ticks < snapshot.telemetry.sampled_ticks { return false; }
+        let telemetry = self.stable.apply(telemetry);
+        let mut old = snapshot.telemetry.clone();
+        let mut new = telemetry.clone();
+        old.sampled_ticks = None;
+        new.sampled_ticks = None;
+        let changed = old != new;
+        snapshot.telemetry = telemetry;
+        changed
+    }
+
+    fn apply_snapshot(&mut self, mut snapshot: PanelState) {
+        // A delayed response must not undo newer settings. A new menu generation may carry
+        // the same invalidation revision (refresh after a completed background operation).
+        if self.snapshot.as_ref().is_some_and(|old| snapshot.generation < old.generation) { return; }
+        let open_kind = self.tab_kind();
+        set_language_override(snapshot.language.as_deref().and_then(AppLanguage::from_code));
+        assign_control_keys(&mut snapshot.items); // older fixtures may not supply identities
+        self.motion = self.snapshot.as_ref().map(|old| Motion::between(&old.items, &snapshot.items)).unwrap_or_default();
+        self.generation += 1;
+        if let Some(notice) = &snapshot.notice { self.notice = Some((notice.clone(), snapshot.notice_is_error)); }
+        match self.snapshot.as_ref().map(|old| old.telemetry.clone()) {
+            Some(old) if old.sampled_ticks >= snapshot.telemetry.sampled_ticks => {
+                snapshot.telemetry = TelemetrySummary {
+                    charge_label: snapshot.telemetry.charge_label.clone(),
+                    mode_label: snapshot.telemetry.mode_label.clone(),
+                    performance_active: snapshot.telemetry.performance_active,
+                    hunter_active: snapshot.telemetry.hunter_active,
+                    ..old
+                };
+            }
+            _ => snapshot.telemetry = self.stable.apply(snapshot.telemetry),
+        }
+        self.snapshot = Some(snapshot);
+        let renamed = self.selected().is_none();
+        while !self.path.is_empty() && self.selected().is_none() { self.path.pop(); }
+        if renamed && self.path.is_empty()
+            && let Some(tab) = self.snapshot.as_ref().and_then(|s| s.items.iter().find(|item| item.kind == open_kind && open_kind.is_some())) {
+            self.path.push(tab.text.clone());
+        }
+        if self.path.is_empty() && let Some(tab) = self.snapshot.as_ref().and_then(|s| {
+            let wanted = std::env::var("GRANDHONOR_OPEN_TAB").ok();
+            s.items.iter().find(|item| item.kind.is_some() && item.kind == wanted).or_else(|| s.items.first())
+        }) { self.path.push(tab.text.clone()); }
+    }
+
+    fn drain_pending(&mut self, cx: &mut Context<Self>) {
+        while !self.busy && !self.polling && !self.disconnected {
+            let Some(pending) = self.pending_commands.pop_front() else { break };
+            let command = match pending {
+                Pending::Refresh => Some(0),
+                Pending::Command { key } => self.snapshot.as_ref().and_then(|s| resolve_command(&s.items, &key)),
+                Pending::Stop { stop, page } => self.slider_stops_at(&page).get(stop).and_then(|item| item.command),
+            };
+            if let Some(command) = command { self.request(command, cx); }
+            else {
+                self.notice = Some((t(
+                    "Эта настройка больше недоступна. Ожидающее действие не выполнено; проверьте текущее состояние.",
+                    "This setting is no longer available. The queued action was not applied; review the current state.",
+                    "此设置已不可用，等待中的操作未执行。请查看当前状态。",
+                ).into(), true));
+                cx.notify();
+            }
+        }
     }
 
     fn tab_kind(&self) -> Option<String> {
@@ -604,13 +582,19 @@ impl Panel {
         selected
     }
 
-    fn slider_stops(&self) -> &[ControlItem] {
-        self.selected()
-            .and_then(|page| page.children.as_deref())
-            .and_then(|items| items.iter().find(|item| item.kind.as_deref() == Some("slider")))
-            .and_then(|slider| slider.children.as_deref())
-            .unwrap_or_default()
+    fn slider_stops_at(&self, path: &[String]) -> &[ControlItem] {
+        let Some(snapshot) = &self.snapshot else { return &[] };
+        let mut items = snapshot.items.as_slice();
+        for name in path {
+            let Some(page) = find_page(items, name) else { return &[] };
+            items = page.children.as_deref().unwrap_or_default();
+        }
+        items.iter().find(|item| item.kind.as_deref() == Some("slider"))
+            .and_then(|slider| slider.children.as_deref()).unwrap_or_default()
     }
+
+    fn slider_stops(&self) -> &[ControlItem] { self.slider_stops_at(&self.path) }
+
 }
 
 /// The item a path step names. Containers without text (a two-column row, a segment) are
@@ -674,14 +658,15 @@ fn host_pipe() -> Option<&'static std::sync::Mutex<(io::BufReader<std::fs::File>
     .as_ref()
 }
 
-fn exchange<T: DeserializeOwned>(command: u32) -> io::Result<T> {
+fn exchange<T: DeserializeOwned>(request: &PanelRequest) -> io::Result<T> {
+    let encoded = serde_json::to_string(request).map_err(io::Error::other)?;
     if arg_value("--pipe").is_some() {
         let Some(pipe) = host_pipe() else {
             return Err(io::Error::new(io::ErrorKind::NotConnected, "no pipe to GrandHonor"));
         };
         let mut ends = pipe.lock().unwrap_or_else(|e| e.into_inner());
         let (reader, writer) = &mut *ends;
-        writeln!(writer, "{command}")?;
+        writeln!(writer, "{encoded}")?;
         writer.flush()?;
         let mut response = String::new();
         if io::BufRead::read_line(reader, &mut response)? == 0 {
@@ -690,7 +675,7 @@ fn exchange<T: DeserializeOwned>(command: u32) -> io::Result<T> {
         return serde_json::from_str(&response).map_err(io::Error::other);
     }
     let mut output = io::stdout().lock();
-    writeln!(output, "{command}")?;
+    writeln!(output, "{encoded}")?;
     output.flush()?;
     drop(output);
 
@@ -1080,7 +1065,11 @@ fn control(
         .border_1()
         .border_color(rgba(0x00000000))
         .focus(move |el| el.border_color(rgba(palette.focus)))
-        .on_click(move |_, window, cx| action(window, cx))
+        .on_click(move |_, window, cx| {
+            action(window, cx);
+            // A help/pin button inside another control must not activate its parent.
+            cx.stop_propagation();
+        })
         .on_key_down(move |ev: &KeyDownEvent, window, cx| {
             if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
                 kb_action(window, cx);
@@ -1164,6 +1153,8 @@ struct Ctx<'a> {
     busy_command: Option<u32>,
     /// Monotonic snapshot number: part of animated element ids, so a change restarts them.
     generation: u64,
+    compact: bool,
+    expanded_help: &'a HashSet<String>,
 }
 
 impl Render for Panel {
@@ -1185,7 +1176,7 @@ impl Render for Panel {
         }
         if self.refocus_after_busy && !self.busy {
             self.refocus_after_busy = false;
-            window.activate_window();
+            if !self.pinned { window.activate_window(); }
         }
         let palette = Palette::for_window(window);
         let root = div()
@@ -1200,7 +1191,9 @@ impl Render for Panel {
             .on_key_down(cx.listener(|panel, ev: &KeyDownEvent, window, cx| {
                 match ev.keystroke.key.as_str() {
                     "escape" if panel.path.len() > 1 => {
-                        panel.path.pop();
+                        let mut path = panel.path.clone();
+                        path.pop();
+                        panel.navigate(path);
                         cx.notify();
                     }
                     "escape" => panel.close_from_control(window, cx),
@@ -1262,6 +1255,7 @@ impl Render for Panel {
         let panel_entity = cx.entity().downgrade();
         let tel = &snapshot.telemetry;
         let mode_active = tel.performance_active || tel.hunter_active;
+        let compact = f32::from(window.bounds().size.width) < 620.0;
         let ctx = Ctx {
             palette,
             busy: self.busy || self.disconnected,
@@ -1270,14 +1264,15 @@ impl Render for Panel {
             slider_bounds: self.slider_bounds.clone(),
             busy_command: self.busy_command.filter(|_| self.busy),
             generation: self.generation,
+            compact,
+            expanded_help: &self.expanded_help,
         };
 
         // Navigation on the left, like Windows Settings: the device at the top, then one
-        // item per tab with the accent indicator that slides to the chosen one. A narrow
-        // window (small screen) keeps the icons only.
-        let compact = f32::from(window.bounds().size.width) < 620.0;
-        let nav_width = if compact { 64.0 } else { 200.0 };
-        const NAV_ITEM: f32 = 40.0;
+        // item per tab with the accent indicator that slides to the chosen one. Compact
+        // navigation keeps a caption and a full-name tooltip for every icon.
+        let nav_width = if compact { 92.0 } else { 200.0 };
+        let nav_item = if compact { 56.0 } else { 40.0 };
         const NAV_GAP: f32 = 4.0;
         let selected_tab = snapshot
             .items
@@ -1285,8 +1280,8 @@ impl Render for Panel {
             .position(|item| self.path.first() == Some(&item.text))
             .unwrap_or(0);
         let tab_from = self.tab_from.unwrap_or(selected_tab);
-        let indicator_top = |index: f32| index * (NAV_ITEM + NAV_GAP) + (NAV_ITEM - 16.0) / 2.0;
-        let mut nav_list = div().relative().flex().flex_col().gap(px(NAV_GAP)).child(
+        let indicator_top = move |index: f32| index * (nav_item + NAV_GAP) + (nav_item - 16.0) / 2.0;
+        let mut nav_list = div().id("nav-list").relative().flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(NAV_GAP)).child(
             div()
                 .absolute()
                 .left_0()
@@ -1310,6 +1305,7 @@ impl Render for Panel {
             let show_telemetry = item.kind.as_deref() == Some("battery");
             let entity = panel_entity.clone();
             let badge = item.badge.clone();
+            let tip = SharedString::from(item.text.clone());
             nav_list = nav_list.child(
                 control(("tab", index), palette, move |_, cx| {
                     let _ = entity.update(cx, |p, cx| {
@@ -1319,19 +1315,21 @@ impl Render for Panel {
                             });
                             p.tab_generation += 1;
                         }
-                        p.path = vec![name.clone()];
+                        p.navigate(vec![name.clone()]);
                         if show_telemetry {
                             p.request(PANEL_TELEMETRY_COMMAND, cx);
                         }
                         cx.notify();
                     });
                 })
-                .h(px(NAV_ITEM))
+                .h(px(nav_item))
+                .flex_none()
                 .flex()
                 .items_center()
-                .when(compact, |el| el.justify_center())
-                .gap(px(14.))
-                .px(px(12.))
+                .when(compact, |el| el.flex_col().justify_center())
+                .gap(px(if compact { 4. } else { 14. }))
+                .px(px(if compact { 3. } else { 12. }))
+                .tooltip(move |_, cx| cx.new(|_| HelpTip { text: tip.clone(), palette }).into())
                 .rounded(px(4.))
                 .when(selected, |el| el.bg(rgba(palette.tab_selected)))
                 .when(!selected, |el| el.hover(move |el| el.bg(rgba(palette.hover))))
@@ -1341,9 +1339,8 @@ impl Render for Panel {
                         .text_color(rgba(if selected { palette.accent } else { palette.text }))
                         .child(glyph(section_symbol(item.kind.as_deref()), 16.)),
                 )
-                .when(!compact, |el| {
-                    el.child(div().flex_1().min_w_0().text_size(px(14.)).truncate().child(item.text.clone()))
-                })
+                .child(div().min_w_0().text_size(px(if compact { 10. } else { 14. }))
+                    .when(!compact, |el| el.flex_1()).child(item.text.clone()))
                 .when_some(badge.filter(|_| !compact), |el, b| {
                     el.child(
                         div()
@@ -1412,7 +1409,7 @@ impl Render for Panel {
             let last = level + 1 == depth;
             let text = div()
                 .font_family(DISPLAY_FONT)
-                .text_size(px(if depth > 1 { 22. } else { 28. }))
+                .text_size(px(if compact { 18. } else if depth > 1 { 22. } else { 28. }))
                 .line_height(px(36.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .truncate()
@@ -1425,7 +1422,9 @@ impl Render for Panel {
                     .child(
                         control(("crumb", level), palette, move |_, cx| {
                             let _ = entity.update(cx, |p, cx| {
-                                p.path.truncate(level + 1);
+                                let mut path = p.path.clone();
+                                path.truncate(level + 1);
+                                p.navigate(path);
                                 cx.notify();
                             });
                         })
@@ -1445,12 +1444,19 @@ impl Render for Panel {
         });
         let section_help = self.selected().filter(|_| depth > 1).and_then(|s| s.help.clone());
         let close_panel = panel_entity.clone();
+        let pin_panel = panel_entity.clone();
+        let pinned = self.pinned;
+        let pin_help = SharedString::from(if pinned {
+            t("Открепить: панель скроется при следующем переходе в другое окно", "Unpin: the panel will hide the next time you switch windows", "取消固定：下次切换窗口时隐藏面板")
+        } else {
+            t("Закрепить: оставить панель открытой при работе в других окнах", "Pin: keep the panel open while using other windows", "固定：使用其他窗口时保持面板打开")
+        });
         let title_bar = div()
             .flex_none()
             .flex()
             .flex_col()
             .gap(px(4.))
-            .pl(px(28.))
+            .pl(px(if compact { 12. } else { 28. }))
             .pr(px(10.))
             .pt(px(10.))
             .pb(px(8.))
@@ -1469,6 +1475,17 @@ impl Render for Panel {
                             .pt(px(10.))
                             .child(crumbs)
                             .when_some(section_badge, |el, (b, accented)| el.child(badge_pill(b, accented, palette))),
+                    )
+                    .child(
+                        control("pin-panel", palette, move |window, cx| {
+                            let _ = pin_panel.update(cx, |panel, cx| panel.toggle_pin(window, cx));
+                        })
+                        .flex().flex_none().items_center().gap_1().px(px(5.)).h(px(32.)).rounded(px(4.))
+                        .text_size(px(11.)).text_color(rgba(if pinned { palette.accent } else { palette.muted }))
+                        .hover(move |el| el.bg(rgba(palette.hover)))
+                        .tooltip(move |_, cx| cx.new(|_| HelpTip { text: pin_help.clone(), palette }).into())
+                        .child(glyph("\u{e718}", 12.))
+                        .child(if pinned { t("Закреплено", "Pinned", "已固定") } else { t("Закрепить", "Pin", "固定") }),
                     )
                     .child(
                         control("close-btn", palette, move |window, cx| {
@@ -1499,7 +1516,7 @@ impl Render for Panel {
 
         // Scrollable body. The content of each page settles in once when it opens.
         let path_key = self.path.join("/");
-        let mut content = div().flex().flex_col().gap(px(4.)).pl(px(28.)).pr(px(20.)).pt(px(4.)).pb(px(20.));
+        let mut content = div().flex().flex_col().gap(px(4.)).pl(px(if compact { 12. } else { 28. })).pr(px(if compact { 12. } else { 20. })).pt(px(4.)).pb(px(20.));
 
         if self.disconnected {
             content = content.child(status_banner(
@@ -1525,9 +1542,13 @@ impl Render for Panel {
                 palette,
             ));
         }
-        if let Some(notice) = self.snapshot.as_ref().and_then(|s| s.notice.as_deref()) {
-            let error = self.snapshot.as_ref().is_some_and(|s| s.notice_is_error);
-            content = content.child(status_banner(if error { "\u{e7ba}" } else { "\u{e946}" }, notice, error, palette));
+        if let Some((notice, error)) = &self.notice {
+            let entity = panel_entity.clone();
+            content = content.child(status_banner(if *error { "\u{e7ba}" } else { "\u{e946}" }, notice, *error, palette))
+                .child(control("dismiss-notice", palette, move |_, cx| {
+                    let _ = entity.update(cx, |p, cx| { p.notice = None; cx.notify(); });
+                }).text_size(px(12.)).text_color(rgba(palette.accent))
+                .child(t("Закрыть сообщение", "Dismiss message", "关闭消息")));
         }
         if let Some(section) = self.selected() {
             if self.path.len() == 1 && section.kind.as_deref() == Some("battery") {
@@ -1628,7 +1649,7 @@ fn render_children(
                                 .child(item.text.clone()),
                         )
                         .when_some(item.help.clone(), |el, help| {
-                            el.child(help_line(help, &item.text, ctx.palette.tertiary, ctx.palette))
+                            el.child(help_line(help, &item.key, ctx.palette.tertiary, ctx, cx))
                         }),
                 );
             }
@@ -1689,33 +1710,36 @@ impl Render for HelpTip {
     }
 }
 
-/// A help line under a control, with an (i) mark and tooltip when the text is long.
-fn help_line(help: String, owner: &str, color: u32, palette: Palette) -> Div {
+/// Long help remains readable without a mouse: Enter/Space expands it in the page.
+fn help_line(help: String, owner: &str, color: u32, ctx: &Ctx, cx: &Context<Panel>) -> Div {
+    let palette = ctx.palette;
     let short = short_help(&help);
     let full = short.as_deref() != Some(help.as_str());
-    let mut line = div()
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .text_size(px(12.))
-        .line_height(px(15.))
-        .text_color(rgba(color));
-    if let Some(short) = short {
-        line = line.child(div().min_w_0().child(short));
+    let expanded = ctx.expanded_help.contains(owner);
+    let mut line = div().flex().flex_col().gap(px(4.)).text_size(px(12.))
+        .line_height(px(16.)).text_color(rgba(color));
+    if expanded {
+        line = line.child(help.clone());
+    } else if let Some(short) = short {
+        line = line.child(short);
     }
     if full {
         let text = SharedString::from(help);
-        line = line.child(
-            div()
-                .id(SharedString::from(format!("help:{owner}")))
-                .flex_none()
-                .text_color(rgba(palette.accent))
-                .child(glyph("\u{e946}", 12.))
-                .tooltip(move |_, cx| cx.new(|_| HelpTip { text: text.clone(), palette }).into()),
-        );
+        let owner = owner.to_string();
+        let entity = cx.entity().downgrade();
+        line = line.child(control(SharedString::from(format!("help:{owner}")), palette, move |_, cx| {
+            let _ = entity.update(cx, |p, cx| {
+                if !p.expanded_help.remove(&owner) { p.expanded_help.insert(owner.clone()); }
+                cx.notify();
+            });
+        }).flex().items_center().gap_1().text_color(rgba(palette.accent))
+          .child(glyph("\u{e946}", 12.))
+          .child(if expanded { t("Свернуть", "Show less", "收起") } else { t("Подробнее", "Details", "详情") })
+          .tooltip(move |_, cx| cx.new(|_| HelpTip { text: text.clone(), palette }).into()));
     }
     line
 }
+
 fn row_role(item: &ControlItem) -> Role {
     let kind = item.kind.as_deref();
     if item.text.is_empty() && item.children.is_none() {
@@ -1831,7 +1855,9 @@ fn render_row(item: &ControlItem, index: usize, prefix: &str, ctx: &Ctx, cx: &Co
         control(id, palette, move |_, cx| {
             let _ = entity.update(cx, |p, cx| {
                 if nested {
-                    p.path.push(name.clone());
+                    let mut path = p.path.clone();
+                    path.push(name.clone());
+                    p.navigate(path);
                     cx.notify();
                 } else if let Some(cmd) = action {
                     p.request(cmd, cx);
@@ -1886,7 +1912,7 @@ fn render_row(item: &ControlItem, index: usize, prefix: &str, ctx: &Ctx, cx: &Co
                         .child(item.text.clone()),
                 )
                 .when_some(item.help.clone(), |el, help| {
-                    el.child(help_line(help, &item.text, palette.muted, palette))
+                    el.child(help_line(help, &item.key, palette.muted, ctx, cx))
                 }),
         )
         .when_some(item.badge.clone(), |c, b| c.child(badge_pill(b, is_driver_update, palette)))
@@ -2051,7 +2077,7 @@ fn render_two_col_grid(
     let children = container.children.as_deref().unwrap_or(&[]);
     let container_key = item_key(prefix, container);
     let mut col = div().flex().flex_col().gap_2();
-    for (row_idx, pair) in children.chunks(2).enumerate() {
+    for (row_idx, pair) in children.chunks(if ctx.compact { 1 } else { 2 }).enumerate() {
         let mut row = div().flex().gap_2();
         for (col_idx, child) in pair.iter().enumerate() {
             let id = ("tile", base_idx * 100 + row_idx * 10 + col_idx);
@@ -2122,7 +2148,7 @@ fn render_two_col_grid(
                 tile.into_any_element()
             });
         }
-        if pair.len() == 1 {
+        if pair.len() == 1 && !ctx.compact {
             row = row.child(div().flex_1());
         }
         col = col.child(row);
@@ -2139,7 +2165,7 @@ fn render_two_col_row(
 ) -> Div {
     let children = container.children.as_deref().unwrap_or(&[]);
     let container_key = item_key(prefix, container);
-    let mut row = div().flex().gap_2();
+    let mut row = div().flex().when(ctx.compact, |el| el.flex_col()).gap_2();
     for (idx, child) in children.iter().enumerate() {
         let radius = ctx.palette.radius - 1.0;
         row = row.child(
@@ -2157,6 +2183,24 @@ fn render_two_col_row(
 fn render_segment_bar(container: &ControlItem, base_idx: usize, ctx: &Ctx, cx: &Context<Panel>) -> Div {
     let palette = ctx.palette;
     let children = container.children.as_deref().unwrap_or(&[]);
+    if ctx.compact {
+        let mut choices = div().flex().flex_col().gap_1().p(px(3.))
+            .rounded(px(palette.radius)).bg(rgba(palette.seg_track));
+        for (index, child) in children.iter().enumerate() {
+            let id = ("seg", base_idx * 100 + index);
+            let entity = cx.entity().downgrade();
+            let button = if let Some(command) = child.command.filter(|_| !ctx.busy) {
+                control(id, palette, move |_, cx| {
+                    let _ = entity.update(cx, |p, cx| p.request(command, cx));
+                })
+            } else { div().id(id) };
+            choices = choices.child(button.min_h(px(34.)).px(px(8.)).py(px(6.))
+                .rounded(px(4.)).text_size(px(13.))
+                .when(child.selected, |el| el.bg(rgba(palette.group_hover)).text_color(rgba(palette.accent)))
+                .child(child.text.clone()));
+        }
+        return choices;
+    }
     let count = children.len().max(1);
     let height = 34.0;
     let radius = palette.pill_radius(height);
@@ -2454,11 +2498,24 @@ fn telemetry_overview(
         _ => (t("Батарея", "Battery", "电池"), t("без нагрузки", "idle", "空闲")),
     };
     let charger = telemetry.charger_watts.filter(|_| live);
-    let power_note = power.map(|_| match (charger, telemetry.battery_percent) {
-        (Some(w), _) => format!("{} {w} {}", t("от зарядки", "charger", "充电器"), t("Вт", "W", "瓦")),
-        (None, Some(percent)) => format!("{power_state} · {percent}%"),
-        (None, None) => power_state.to_string(),
+    let power_note = power.map(|_| match charger {
+        Some(w) => format!("{} {w} {}", t("от зарядки", "charger", "充电器"), t("Вт", "W", "瓦")),
+        None => power_state.to_string(),
     });
+    // State of charge never competes with charger wattage for the same text line.
+    let percent = telemetry.battery_percent.filter(|_| live).map_or_else(|| "—".to_string(), |p| format!("{p}%"));
+    let source = if !live { status.as_str() } else { match telemetry.ac_online {
+        Some(true) if power.is_some_and(|w| w > 0.05) => t("Заряжается · от сети", "Charging · on AC", "充电中 · 接通电源"),
+        Some(true) => t("От сети", "On AC", "接通电源"),
+        Some(false) => t("От батареи", "On battery", "电池供电"),
+        None => t("Источник неизвестен", "Unknown power source", "电源未知"),
+    }};
+    let charge = if live && !telemetry.charge_label.is_empty() { telemetry.charge_label.as_str() } else { "—" };
+    let battery_summary = div().flex().flex_col().gap_1().px(px(14.)).py(px(10.))
+        .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD)
+            .child(format!("{} {percent} · {source}", t("Батарея", "Battery", "电池"))))
+        .child(div().text_size(px(12.)).text_color(rgba(palette.muted))
+            .child(format!("{}: {charge}", t("Действующий режим заряда", "Effective charge mode", "当前充电模式"))));
     let rpm = t("об/мин", "rpm", "转/分");
     let w_unit = t("Вт", "W", "瓦");
 
@@ -2466,12 +2523,24 @@ fn telemetry_overview(
     let cell = |label: &str, value: Option<String>, unit: &str, note: Option<String>, key: Option<&str>| {
         let tile = telemetry_reading(label, value, unit, note, key.and_then(pin).is_some_and(|(_, shown)| shown), palette);
         match key.and_then(pin) {
-            // Right-click: show this reading in the tray, or take it away.
-            Some((command, _)) => {
-                let panel = panel.clone();
+            // The labelled button exposes pinning to mouse and keyboard users. Right-click
+            // remains a shortcut; it is no longer the only way to discover the action.
+            Some((command, shown)) => {
+                let mouse_panel = panel.clone();
+                let button_panel = panel.clone();
+                let name = label.to_string();
+                let tip = SharedString::from(format!("{name}: {}", if shown {
+                    t("Убрать значок из трея", "Remove the tray icon", "从托盘移除图标")
+                } else { t("Показать значком в трее", "Show as a tray icon", "在托盘中显示图标") }));
                 tile.on_mouse_down(gpui::MouseButton::Right, move |_, _, cx| {
-                    let _ = panel.update(cx, |p, cx| p.request(command, cx));
-                })
+                    let _ = mouse_panel.update(cx, |p, cx| p.request(command, cx));
+                }).child(control(SharedString::from(format!("pin:{}", key.unwrap_or_default())), palette, move |_, cx| {
+                    let _ = button_panel.update(cx, |p, cx| p.request(command, cx));
+                }).flex().items_center().gap_1().mt_1().text_size(px(11.))
+                    .text_color(rgba(palette.accent))
+                    .tooltip(move |_, cx| cx.new(|_| HelpTip { text: tip.clone(), palette }).into())
+                    .child(glyph("\u{e718}", 10.))
+                    .child(if shown { t("В трее ✓", "In tray ✓", "已在托盘 ✓") } else { t("В трей", "Pin to tray", "固定到托盘") }))
             }
             None => tile,
         }
@@ -2565,42 +2634,36 @@ fn telemetry_overview(
                 )
                 .child({
                     let panel = panel.clone();
-                    div()
-                        .id("sensors-more")
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .cursor_pointer()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgba(if disconnected { palette.danger } else if live { palette.accent } else { palette.tertiary }))
-                        .child(if live { if expanded { t("Меньше", "Less", "收起") } else { t("Все датчики", "All sensors", "全部传感器") }.to_string() } else { status })
-                        .when(live, |el| el.child(glyph(if expanded { "\u{e70e}" } else { "\u{e70d}" }, 10.)))
-                        .on_click(move |_, _, cx| {
-                            let _ = panel.update(cx, |p, cx| {
-                                p.sensors_expanded = !p.sensors_expanded;
-                                cx.notify();
-                            });
-                        })
+                    control("sensors-more", palette, move |_, cx| {
+                        let _ = panel.update(cx, |p, cx| {
+                            p.sensors_expanded = !p.sensors_expanded;
+                            cx.notify();
+                        });
+                    }).flex().items_center().gap(px(4.)).text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM).text_color(rgba(palette.accent))
+                        .child(if expanded { t("Меньше", "Less", "收起") } else { t("Все датчики", "All sensors", "全部传感器") })
+                        .child(glyph(if expanded { "\u{e70e}" } else { "\u{e70d}" }, 10.))
                 }),
         )
         .child(
             palette
                 .surface(div().flex().flex_col().rounded(px(palette.radius)))
+                .child(battery_summary)
+                .child(line())
                 .child(top)
                 .child(line())
                 .child(load_row)
                 // The rest on request: fans, clock, graphics memory and power per part.
                 .when(expanded, |el| el.child(line()).child(bottom).child(line()).child(power_row)),
         )
-        // How tray icons are chosen: right-click a reading (shown with the full list only).
+        // Secondary shortcut, in addition to the visible keyboard-operable pin buttons.
         .when(expanded && live, |el| {
             el.child(
                 div()
                     .px(px(16.))
                     .text_size(px(12.))
                     .text_color(rgba(palette.tertiary))
-                    .child(t("Правый клик по температуре или вентиляторам — показать значком в трее", "Right-click a temperature or the fans to show it as a tray icon", "右键单击温度或风扇，可在托盘中显示")),
+                    .child(t("«В трей» под температурой или вентиляторами закрепляет значок; правый клик делает то же самое", "Use ‘Pin to tray’ below a temperature or the fans; right-click is a shortcut", "使用温度或风扇下方的“固定到托盘”；右键单击是快捷方式")),
             )
         })
 }
@@ -2900,9 +2963,6 @@ fn compute_taskbar_flyout_bounds(cx: &App) -> Bounds<gpui::Pixels> {
     const SPI_GETWORKAREA: u32 = 0x0030;
     const MONITOR_DEFAULTTOPRIMARY: u32 = 1;
     const MDT_EFFECTIVE_DPI: u32 = 0;
-    const ABE_LEFT: u32 = 0;
-    const ABE_TOP: u32 = 1;
-    const ABE_RIGHT: u32 = 2;
     const ABE_BOTTOM: u32 = 3;
 
     let tray_rect = parse_tray_rect();
@@ -2947,9 +3007,6 @@ fn compute_taskbar_flyout_bounds(cx: &App) -> Bounds<gpui::Pixels> {
         let right = work.right as f32 / scale;
         let bottom = work.bottom as f32 / scale;
 
-        let w = FLYOUT_WIDTH.min((right - left - EDGE_MARGIN * 2.0).max(360.0));
-        let h = FLYOUT_HEIGHT.min((bottom - top - EDGE_MARGIN * 2.0).max(440.0));
-
         let mut abd = AppBarData {
             cb_size: size_of::<AppBarData>() as u32,
             ..Default::default()
@@ -2971,47 +3028,26 @@ fn compute_taskbar_flyout_bounds(cx: &App) -> Bounds<gpui::Pixels> {
             ABE_BOTTOM
         };
 
-        let clamp_x = |ideal: f32| ideal.clamp(left + EDGE_MARGIN, (right - w - EDGE_MARGIN).max(left + EDGE_MARGIN));
-        let clamp_y = |ideal: f32| ideal.clamp(top + EDGE_MARGIN, (bottom - h - EDGE_MARGIN).max(top + EDGE_MARGIN));
-
-        let (x, y) = match edge {
-            ABE_LEFT => {
-                let ideal_y = tray_rect
-                    .map_or(bottom - h - EDGE_MARGIN, |r| ((r.top + r.bottom) as f32 / (2.0 * scale)) - h * 0.5);
-                (left + EDGE_MARGIN, clamp_y(ideal_y))
-            }
-            ABE_RIGHT => {
-                let ideal_y = tray_rect
-                    .map_or(bottom - h - EDGE_MARGIN, |r| ((r.top + r.bottom) as f32 / (2.0 * scale)) - h * 0.5);
-                (clamp_x(right - w - EDGE_MARGIN), clamp_y(ideal_y))
-            }
-            ABE_TOP => {
-                let ideal_x = tray_rect
-                    .map_or(right - w - EDGE_MARGIN, |r| ((r.left + r.right) as f32 / (2.0 * scale)) - w * 0.5);
-                (clamp_x(ideal_x), top + EDGE_MARGIN)
-            }
-            _ => {
-                let ideal_x = tray_rect
-                    .map_or(right - w - EDGE_MARGIN, |r| ((r.left + r.right) as f32 / (2.0 * scale)) - w * 0.5);
-                (clamp_x(ideal_x), clamp_y(bottom - h - EDGE_MARGIN))
-            }
-        };
-
-        return Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+        let placement = place_at_edge(
+            WorkArea { left, top, right, bottom }, (FLYOUT_WIDTH, FLYOUT_HEIGHT),
+            EDGE_MARGIN, TaskbarEdge::from_code(edge),
+            Some(tray_rect.map_or((right, bottom), |r|
+                ((r.left + r.right) as f32 / (2.0 * scale), (r.top + r.bottom) as f32 / (2.0 * scale)))),
+        );
+        return Bounds::new(point(px(placement.x), px(placement.y)), size(px(placement.width), px(placement.height)));
     }
 
     let fallback = size(px(FLYOUT_WIDTH), px(FLYOUT_HEIGHT));
     cx.primary_display().map_or_else(
         || Bounds::centered(None, fallback, cx),
         |display| {
-            let s = display.bounds();
-            Bounds::new(
-                point(
-                    s.origin.x + (s.size.width - fallback.width - px(EDGE_MARGIN)).max(px(0.)),
-                    s.origin.y + (s.size.height - fallback.height - px(60.)).max(px(0.)),
-                ),
-                fallback,
-            )
+            let bounds = display.bounds();
+            let placement = place_at_edge(WorkArea {
+                left: bounds.origin.x.into(), top: bounds.origin.y.into(),
+                right: (bounds.origin.x + bounds.size.width).into(),
+                bottom: (bounds.origin.y + bounds.size.height).into(),
+            }, (FLYOUT_WIDTH, FLYOUT_HEIGHT), EDGE_MARGIN, TaskbarEdge::Bottom, None);
+            Bounds::new(point(px(placement.x), px(placement.y)), size(px(placement.width), px(placement.height)))
         },
     )
 }
@@ -3074,7 +3110,8 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 focus: !capture,
                 show: !capture,
-                window_min_size: Some(size(px(360.), px(440.))),
+                // The selected monitor's work area is the upper bound even at high DPI.
+                window_min_size: None,
                 titlebar: Some(TitlebarOptions {
                     title: Some("GrandHonor".into()),
                     appears_transparent: true,
@@ -3114,13 +3151,13 @@ fn main() {
                                 panel.reveal = PanelReveal::begin(window);
                                 panel.request(0, cx);
                             }
-                        } else if panel.was_active && !capture && !panel.busy {
+                        } else if panel.was_active && !capture && !panel.busy && !panel.pinned {
                             // While an action runs the host may show a file dialog or a
                             // question: the panel stays and takes the focus back afterwards.
                             // Otherwise it hides and stays warm for 60 s, so the next tray
                             // click opens it at once; then the process exits and frees memory.
                             panel.hide_warm(window, cx);
-                        } else if panel.busy {
+                        } else if panel.busy && !panel.pinned {
                             panel.refocus_after_busy = true;
                         }
                     })
@@ -3131,8 +3168,10 @@ fn main() {
                         path: Vec::new(),
                         busy: false,
                         polling: false,
-                        job_poll: false,
-                        pending_command: None,
+                        pending_commands: VecDeque::new(),
+                        notice: None,
+                        pinned: false,
+                        expanded_help: HashSet::new(),
                         request_seq: 0,
                         host_slow: false,
                         refocus_after_busy: false,
@@ -3191,7 +3230,7 @@ mod tests {
     use super::*;
 
     fn item(text: &str, children: Option<Vec<ControlItem>>) -> ControlItem {
-        ControlItem { text: text.into(), help: None, badge: None, command: None, selected: false, children, kind: None, disabled: false }
+        ControlItem { key: String::new(), text: text.into(), help: None, badge: None, command: None, selected: false, children, kind: None, disabled: false }
     }
 
     #[test]

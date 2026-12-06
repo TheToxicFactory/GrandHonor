@@ -290,6 +290,10 @@ struct Manual {
     scenario: Scenario,
 }
 
+fn selected_baseline(base: Profile, selected: Profile, active: Option<Scenario>) -> Profile {
+    if active.is_some() { base } else { selected }
+}
+
 fn resolve(base: Profile, ac: bool, active: Option<Scenario>, hold: Option<Manual>) -> (Profile, ProfileReason) {
     if let Some(manual) = hold
         && manual.ac == ac
@@ -523,7 +527,7 @@ fn run_profile(controller: &mut Controller, bases: Bases, ac: bool) -> Applied {
     controller.manual = controller.manual.filter(|m| m.ac == ac && Some(m.scenario) == active);
     let (profile, reason) = resolve(bases.for_source(ac), ac, active, controller.manual);
     let scheme = super::cpu_profile::active_scheme_id();
-    let cpu = super::cpu_profile::apply_for_source(ac, profile);
+    let cpu = super::thermal::apply_profile(profile, ac);
     let windows = set_windows_mode_for_source(ac, profile.windows_mode());
     let honor = apply_honor(ac, profile, windows.is_ok());
     let result = Applied { profile, reason, ac, scheme, windows: windows_mode_for_source(ac), cpu, honor };
@@ -533,7 +537,7 @@ fn run_profile(controller: &mut Controller, bases: Bases, ac: bool) -> Applied {
     // Saver's screen and keyboard extras (on their own thread: display calls take a moment).
     let saver = profile == Profile::Quiet;
     super::saver::follow(saver, ac);
-    super::thermal::follow(profile, ac);
+    crate::panel_host::invalidate_state();
     if let Some(on_changed) = ON_CHANGED.get() {
         on_changed();
     }
@@ -557,8 +561,12 @@ fn achieve(select: impl FnOnce(Profile) -> Profile) -> Result<Applied, String> {
     let ac = current_source().ok_or_else(unavailable)?;
     let profile = select(current_profile());
     let mut bases = Bases::read().unwrap_or_else(Bases::infer);
-    bases.set(ac, profile)?;
-    controller.manual = current_scenario().map(|scenario| Manual { ac, profile, scenario });
+    let active = current_scenario();
+    // During an automatic scenario this is a temporary override, not a new baseline.
+    // Persist the inferred baseline too when this is the first linked selection.
+    let baseline = selected_baseline(bases.for_source(ac), profile, active);
+    bases.set(ac, baseline)?;
+    controller.manual = active.map(|scenario| Manual { ac, profile, scenario });
     Ok(run_profile(&mut controller, bases, ac))
 }
 
@@ -605,6 +613,13 @@ pub fn reconcile(force: bool) -> Option<Applied> {
 }
 
 pub fn mark_suspended() {
+    SUSPENDED.store(true, Ordering::Release);
+    super::thermal::pause(true);
+}
+
+/// Quiesce profile transactions before joining workers and restoring temporary changes.
+pub fn begin_shutdown() {
+    let _controller = CONTROL.lock().unwrap_or_else(|e| e.into_inner());
     SUSPENDED.store(true, Ordering::Release);
 }
 
@@ -677,6 +692,16 @@ pub fn restore_performance_preference() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_scenario_choice_does_not_replace_the_base_profile() {
+        let active = Some(Scenario::Program);
+        let baseline = selected_baseline(Profile::Balanced, Profile::Quiet, active);
+        let manual = Some(Manual { ac: true, profile: Profile::Quiet, scenario: Scenario::Program });
+        assert_eq!(resolve(baseline, true, active, manual), (Profile::Quiet, ProfileReason::Manual));
+        assert_eq!(resolve(baseline, true, None, manual), (Profile::Balanced, ProfileReason::Base));
+        assert_eq!(selected_baseline(baseline, Profile::Maximum, None), Profile::Maximum);
+    }
 
     #[test]
     fn night_outranks_apps_and_manual_holds_only_for_its_source_and_scenario() {

@@ -17,6 +17,7 @@ const BIOS_ID: i32 = 23;
 struct CliDiagOutput<'a> {
     is_complete: bool,
     component_count: usize,
+    failures: &'a [String],
     packages: Vec<CliPackage<'a>>,
 }
 
@@ -76,6 +77,7 @@ pub fn run_cli(component: Option<i32>) -> i32 {
         let out = CliDiagOutput {
             is_complete: result.is_complete,
             component_count: result.components.len(),
+            failures: &result.failures,
             packages: result
                 .updates
                 .iter()
@@ -380,8 +382,7 @@ impl DriverPanel {
                         "Каталог ответил не полностью. Часть пакетов может отсутствовать.",
                         "The catalogue returned incomplete results.",
                         "目录返回了不完整的结果。",
-                    )
-                    .to_string()
+                    ).to_string() + "\n" + &res.failures.join("\n")
                 };
                 if let Ok(mut d) = self.data.lock() {
                     d.result = Some(res);
@@ -495,7 +496,13 @@ impl DriverPanel {
             true
         };
 
-        match download_and_run_verified_installer(update, confirm) {
+        match download_and_run_verified_installer(update, confirm, || {
+            self.set_message(t(
+                "Установщик ещё работает. Его файлы сохранены; дождитесь завершения перед другой операцией.",
+                "The installer is still running. Its files are retained; wait before starting another operation.",
+                "安装程序仍在运行。其文件已保留，请等待完成后再执行其他操作。",
+            ).to_string());
+        }) {
             Ok(None) => false,
             Ok(Some(code @ (0 | 3010 | 1641))) => {
                 self.scan();

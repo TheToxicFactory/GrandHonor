@@ -5,6 +5,8 @@ members = [
     "crates/video",
     "ui",
 ]
+# The old video overlay is retained for research and is not part of the product payload.
+default-members = ["crates/core", "crates/host", "ui"]
 resolver = "2"
 
 [workspace.package]

@@ -2,11 +2,16 @@ name: Build
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'codex/grandhonor-*']
     tags: ['v*']
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      experimental_video:
+        description: Compile-check the unshipped video experiment (no packaging or hardware claim)
+        type: boolean
+        default: false
 
 # Read-only by default; only the release job may write.
 permissions:
@@ -24,7 +29,7 @@ jobs:
       - name: Build
         run: ./build.ps1
       - name: Test
-        run: cargo test -p grandhonor-core -p grandhonor-panel --locked
+        run: cargo test -p grandhonor-core -p grandhonor-panel -p grandhonor --locked
       - name: Install Inno Setup
         run: |
           $setup = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.1-x64.exe'
@@ -43,6 +48,15 @@ jobs:
             dist/GrandHonor-Setup-x64.exe
             dist/GrandHonor-win-x64.zip
           if-no-files-found: error
+  experimental-video:
+    if: github.event_name == 'workflow_dispatch' && inputs.experimental_video
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust
+        run: rustup toolchain install
+      - name: Compile experimental video only
+        run: cargo check -p grandhonor-video --locked --target x86_64-pc-windows-msvc
   release:
     needs: windows
     if: startsWith(github.ref, 'refs/tags/v')

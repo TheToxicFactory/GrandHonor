@@ -914,9 +914,10 @@ fn shutdown_runtime(rt: &Arc<AppRuntime>) {
     }
     rt.panel.shutdown();
     cancel_wake_recovery(rt);
-    crate::hw::display_hdr::restore_on_exit();
-    crate::hw::saver::restore_on_exit();
+    crate::hw::power::begin_shutdown();
     crate::hw::thermal::stop();
+    crate::hw::saver::restore_on_exit();
+    crate::hw::display_hdr::restore_on_exit();
     if let Ok(mut guard) = rt.oem_watcher.lock() {
         *guard = None;
     }
@@ -1129,6 +1130,7 @@ unsafe extern "system" fn wnd_proc(
                     crate::hw::power::mark_awake();
                 }
                 PBT_APMRESUMESUSPEND => {
+                    crate::hw::thermal::pause(false);
                     crate::hw::touchpad::input::synchronize(hwnd);
                     crate::hw::power::mark_awake();
                     RECOVERY_DUE.store(false, Ordering::Release);
@@ -1168,6 +1170,7 @@ unsafe extern "system" fn wnd_proc(
                         if setting.Data[0] == 0 {
                             DISPLAY_OFF_AT.store(now, Ordering::Release);
                         } else if setting.Data[0] == 1 {
+                            crate::hw::thermal::pause(false);
                             // Full recovery only after real sleep or a long time with the screen
                             // off; a short screen-off needs none (and would cost firmware writes).
                             let off_at = DISPLAY_OFF_AT.swap(0, Ordering::AcqRel);

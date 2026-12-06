@@ -117,22 +117,29 @@ pub fn policy() -> Policy {
     }
 }
 
-struct Override {
-    monitor: String,
-    restore: bool,
+use super::hdr_policy::{Owned, State as Scenario};
+
+fn save_owned(owned: Option<&Owned>) -> Result<(), String> {
+    let value = owned.map(|o| crate::settings::StoredValue::Text(serde_json::json!({
+        "monitor": o.monitor, "before": o.before, "applied": o.applied, "previous": o.previous,
+    }).to_string()));
+    if settings::store::set("HdrRecoveryV1", value) { Ok(()) }
+    else { Err(t("Не удалось сохранить состояние восстановления HDR.", "Could not save HDR recovery state.", "无法保存 HDR 恢复状态。").into()) }
 }
 
-struct Scenario {
-    requested: Option<Policy>,
-    overridden: Option<Override>,
-    manual: bool,
+fn load_owned() -> Option<Owned> {
+    let settings::StoredValue::Text(text) = settings::store::get("HdrRecoveryV1")? else { return None };
+    if text.len() > 8192 { return None; }
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    Some(Owned { monitor: v["monitor"].as_str()?.to_owned(), before: v["before"].as_bool()?,
+        applied: v["applied"].as_bool()?, previous: v["previous"].as_bool() })
 }
 
-static SCENARIO: Mutex<Scenario> = Mutex::new(Scenario {
-    requested: None,
-    overridden: None,
-    manual: false,
-});
+fn scenario() -> &'static Mutex<Scenario> {
+    static STATE: OnceLock<Mutex<Scenario>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(Scenario { owned: load_owned(), ..Default::default() }))
+}
+
 static PROGRAM_RUNNING: AtomicBool = AtomicBool::new(false);
 static POWER_SOURCE: AtomicU8 = AtomicU8::new(255);
 static STOPPED: AtomicBool = AtomicBool::new(false);
@@ -147,13 +154,28 @@ fn requested_scenario() -> Option<Policy> {
 
 pub fn set_manual(enabled: bool) -> Result<(), String> {
     let path = display::built_in_path().ok_or_else(unavailable)?;
-    let mut scenario = SCENARIO.lock().map_err(|_| unavailable())?;
-    set_state(&path, enabled)?;
-    scenario.requested = requested_scenario();
+    let mut scenario = scenario().lock().map_err(|_| unavailable())?;
+    // Persist the user's explicit ownership before any hardware write, so a crash cannot
+    // later restore an automated baseline over that request.
+    save_owned(None)?;
+    scenario.owned = None;
+    scenario.requested = requested_scenario().map(|p| p as u32);
     scenario.manual = true;
-    scenario.overridden = None;
+    set_state(&path, enabled)?;
+    crate::panel_host::invalidate_state();
     Ok(())
 }
+
+/// A temporary Saver request preserves the auto-policy's baseline and ownership.
+pub fn set_saver(enabled: bool) -> Result<(), String> {
+    reconcile_with_saver(requested_scenario(), Some(enabled))
+}
+
+/// Called before applying any profiles at startup and by uninstall recovery.
+pub fn recover_at_start() {
+    if let Err(err) = reconcile_with_saver(None, Some(false)) { crate::log::error(&err); }
+}
+
 
 pub fn set_policy(policy: Policy) {
     settings::set_hdr_policy(policy as u32);
@@ -213,38 +235,23 @@ fn refresh() {
 }
 
 fn reconcile(requested: Option<Policy>) -> Result<(), String> {
-    let mut scenario = SCENARIO.lock().map_err(|_| unavailable())?;
-    let requested = requested.filter(|_| !STOPPED.load(Ordering::Acquire));
-    if requested != scenario.requested {
-        scenario.manual = false;
-        scenario.requested = requested;
-    }
-    if requested.is_none() && scenario.overridden.is_none() {
-        return Ok(());
-    }
+    reconcile_with_saver(requested, None)
+}
+
+fn reconcile_with_saver(requested: Option<Policy>, saver: Option<bool>) -> Result<(), String> {
+    let mut scenario = scenario().lock().map_err(|_| unavailable())?;
+    let stopped = STOPPED.load(Ordering::Acquire);
+    let requested = requested.filter(|_| !stopped).map(|p| p as u32);
+    let saver = !stopped && saver.unwrap_or(scenario.saver);
     let Some(path) = display::built_in_path() else { return Ok(()) };
     let Some(monitor) = display::monitor_path(&path) else { return Ok(()) };
     let Some(state) = query(&path).filter(|state| state.supported) else { return Ok(()) };
-    if let Some(owned) = scenario.overridden.as_ref() {
-        if owned.monitor != monitor {
-            scenario.overridden = None;
-        } else if !state.enabled {
-            // Windows or another program changed what we set.
-            scenario.overridden = None;
-            scenario.manual = true;
-        } else if requested.is_none() {
-            set_state(&path, owned.restore)?;
-            scenario.overridden = None;
-        }
-    }
-    if requested.is_some() && !scenario.manual && scenario.overridden.is_none() {
-        if !state.enabled {
-            set_state(&path, true)?;
-        }
-        scenario.overridden = Some(Override { monitor, restore: state.enabled });
-    }
-    Ok(())
+    let result = scenario.reconcile(requested, saver, &monitor, state.enabled,
+        |enabled| set_state(&path, enabled), save_owned);
+    crate::panel_host::invalidate_state();
+    result
 }
+
 
 pub fn restore_on_exit() {
     STOPPED.store(true, Ordering::Release);

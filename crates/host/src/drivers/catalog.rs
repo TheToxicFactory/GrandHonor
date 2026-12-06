@@ -59,6 +59,8 @@ pub struct DriverCheckResult {
     pub components: Vec<DriverComponent>,
     pub updates: Vec<DriverUpdate>,
     pub is_complete: bool,
+    /// Required catalogue requests that failed; successful packages are still usable.
+    pub failures: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -248,7 +250,7 @@ pub fn check_drivers() -> Result<DriverCheckResult, String> {
 
     // The support catalog is always read too: it is the only source of BIOS and of packages
     // the update API does not list, so an API result must not hide them.
-    let (site_components, site_updates, _site_versions, site_complete) =
+    let (site_components, site_updates, _site_versions, failures) =
         check_support_site(&machine, &server_components);
     let available_site_updates = filter_available_downloads(site_updates);
 
@@ -302,7 +304,8 @@ pub fn check_drivers() -> Result<DriverCheckResult, String> {
     Ok(DriverCheckResult {
         components,
         updates,
-        is_complete: site_complete,
+        is_complete: failures.is_empty(),
+        failures,
     })
 }
 
@@ -450,74 +453,60 @@ fn filter_available_downloads(updates: Vec<DriverUpdate>) -> Vec<DriverUpdate> {
     results.into_iter().flatten().collect()
 }
 
-fn check_support_site(
-    machine: &MachineIdentity,
-    components: &[DriverComponent],
-) -> (
-    Vec<DriverComponent>,
-    Vec<DriverUpdate>,
-    HashMap<i32, String>,
-    bool,
-) {
-    let known = known_support_offerings(machine);
-    let endpoints = if !known.is_empty() {
-        &SUPPORT_ENDPOINTS[..1]
-    } else {
-        &SUPPORT_ENDPOINTS[..]
-    };
-    let attempts = if !known.is_empty() { 2 } else { 1 };
-    let mut had_failure = false;
+type SupportPackages = (Vec<DriverComponent>, Vec<DriverUpdate>, HashMap<i32, String>, Vec<String>);
 
-    for endpoint in endpoints {
-        for attempt in 1..=attempts {
-            let last = attempt == attempts;
-            let offerings = if !known.is_empty() {
-                Ok(known.clone())
-            } else {
-                resolve_support_offerings(endpoint, machine)
-            };
-            match offerings {
-                Ok(codes) if codes.is_empty() => break,
-                Ok(codes) => match read_support_packages(&codes, components, machine) {
-                    Ok((disc, upds, vers)) if !upds.is_empty() => {
-                        crate::log::info(&format!(
-                            "Official HONOR support matched {}; {} package(s)",
-                            codes.join(","),
-                            upds.len()
-                        ));
-                        return (disc, upds, vers, true);
-                    }
-                    Ok(_) => break,
-                    Err(err) => {
-                        crate::log::info(&format!(
-                            "HONOR support catalog {} failed{}: {err}",
-                            endpoint.country_code,
-                            if last { "" } else { "; retrying" }
-                        ));
-                        if last {
-                            had_failure = true;
-                        }
-                    }
-                },
-                Err(err) => {
-                    crate::log::info(&format!(
-                        "HONOR support catalog {} failed{}: {err}",
-                        endpoint.country_code,
-                        if last { "" } else { "; retrying" }
-                    ));
-                    if last {
-                        had_failure = true;
-                    }
-                }
+fn check_support_site(machine: &MachineIdentity, components: &[DriverComponent]) -> SupportPackages {
+    let known = known_support_offerings(machine);
+    if !known.is_empty() {
+        return read_support_packages(&known, components, machine);
+    }
+    let mut failures = Vec::new();
+    for endpoint in &SUPPORT_ENDPOINTS {
+        match resolve_support_offerings(endpoint, machine) {
+            Ok((codes, discovery_failures)) if !codes.is_empty() => {
+                let (disc, upds, vers, mut package_failures) = read_support_packages(&codes, components, machine);
+                package_failures.extend(discovery_failures);
+                crate::log::info(&format!("Official HONOR support matched {}; {} package(s), {} failed request(s)", codes.join(","), upds.len(), package_failures.len()));
+                // Endpoints are alternative model directories. A complete matching directory
+                // supersedes failures from earlier alternatives, but not its own partial requests.
+                return (disc, upds, vers, package_failures);
             }
+            Ok((_, discovery_failures)) => failures.extend(discovery_failures),
+            Err(err) => failures.push(format!("Models/{}: {err}", endpoint.country_code)),
         }
     }
+    (Vec::new(), Vec::new(), HashMap::new(), failures)
+}
 
-    crate::log::info(&format!(
-        "Official HONOR support has no catalog match for {}/{}",
-        machine.device_name, machine.c_version
-    ));
-    (Vec::new(), Vec::new(), HashMap::new(), !had_failure)
+/// Keep successful rows while preserving which required requests could not be checked.
+fn collect_named_results<T>(results: Vec<(String, Result<Vec<T>, String>)>) -> (Vec<T>, Vec<String>) {
+    let mut values = Vec::new();
+    let mut failures = Vec::new();
+    for (name, result) in results {
+        match result {
+            Ok(rows) => values.extend(rows),
+            Err(err) => failures.push(format!("{name}: {err}")),
+        }
+    }
+    (values, failures)
+}
+
+fn support_array<'a>(doc: &'a Value, key: &str) -> Result<&'a Vec<Value>, String> {
+    if val_str(doc, "responseCode").as_deref() != Some("200") {
+        return Err(format!("HONOR API responseCode={}", val_str(doc, "responseCode").unwrap_or_else(|| "missing".into())));
+    }
+    doc.get("responseData").and_then(|d| d.get(key)).and_then(Value::as_array)
+        .ok_or_else(|| format!("HONOR API response has no {key} array"))
+}
+
+/// Retry only the failed request, including a malformed response, never the successful categories.
+fn get_support_array(endpoint: &SupportEndpoint, path: &str, params: &[(&str, &str)], key: &str) -> Result<Vec<Value>, String> {
+    let mut result = Err(String::new());
+    for _ in 0..2 {
+        result = get_support_json(endpoint, path, params).and_then(|doc| support_array(&doc, key).cloned());
+        if result.is_ok() { break; }
+    }
+    result
 }
 
 /// Support catalog category of HONOR PC Manager and its add-ons.
@@ -560,15 +549,11 @@ fn known_support_offerings(machine: &MachineIdentity) -> Vec<String> {
 fn resolve_support_offerings(
     endpoint: &SupportEndpoint,
     machine: &MachineIdentity,
-) -> Result<Vec<String>, String> {
-    let series_doc = get_support_json(
-        endpoint,
-        "/ccpc/queryNewCommodityList/1000",
-        &[("productLevel", "lv3"), ("productId", LAPTOP_PRODUCT_ID)],
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let series = get_support_array(
+        endpoint, "/ccpc/queryNewCommodityList/1000",
+        &[("productLevel", "lv3"), ("productId", LAPTOP_PRODUCT_ID)], "productList",
     )?;
-    let Some(series) = extract_product_list(&series_doc) else {
-        return Ok(Vec::new());
-    };
     let product_ids: Vec<String> = series
         .iter()
         .filter_map(|item| val_str(item, "productId"))
@@ -576,17 +561,11 @@ fn resolve_support_offerings(
         .collect();
 
     let product_lists = run_bounded_pool(product_ids, SUPPORT_CONCURRENCY, |product_id| {
-        let Ok(doc) = get_support_json(
-            endpoint,
-            "/ccpc/queryNewCommodityList/1000",
-            &[("productLevel", "lv5"), ("productId", &product_id)],
-        ) else {
-            return Vec::new();
-        };
-        let Some(list) = extract_product_list(&doc) else {
-            return Vec::new();
-        };
-        list.iter()
+        let result = get_support_array(
+            endpoint, "/ccpc/queryNewCommodityList/1000",
+            &[("productLevel", "lv5"), ("productId", &product_id)], "productList",
+        ).map(|list| list.iter()
+
             .filter_map(|item| {
                 let code = val_str(item, "offeringCode")
                     .or_else(|| val_str(item, "productId"))
@@ -602,12 +581,13 @@ fn resolve_support_offerings(
                     .join(" ");
                 Some((code, desc))
             })
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>());
+        (format!("Models/{product_id}"), result)
     });
+    let (product_lists, failures) = collect_named_results(product_lists);
 
     let mut scored: Vec<(String, i32)> = product_lists
         .into_iter()
-        .flatten()
         .filter_map(|(code, desc)| {
             let score = score_product(&desc, machine);
             (score >= 100).then_some((code, score))
@@ -615,13 +595,13 @@ fn resolve_support_offerings(
         .collect();
     scored.sort_by(|a, b| b.1.cmp(&a.1));
     let Some(&(_, best)) = scored.first() else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), failures));
     };
     if best < 130
         && scored.iter().filter(|(_, s)| *s == best).count() > 1
         && !processor_identity_tokens(&machine.processor_name).is_empty()
     {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), failures));
     }
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -630,7 +610,7 @@ fn resolve_support_offerings(
             out.push(code);
         }
     }
-    Ok(out)
+    Ok((out, failures))
 }
 
 fn score_product(description: &str, machine: &MachineIdentity) -> i32 {
@@ -663,33 +643,23 @@ fn read_support_packages(
     offering_codes: &[String],
     installed: &[DriverComponent],
     machine: &MachineIdentity,
-) -> Result<(Vec<DriverComponent>, Vec<DriverUpdate>, HashMap<i32, String>), String> {
+) -> SupportPackages {
     let catalog_endpoint = &SUPPORT_ENDPOINTS[0];
     let package_endpoint = &CHINESE_PACKAGE_ENDPOINT;
     let by_id: HashMap<i32, &DriverComponent> = installed.iter().map(|c| (c.id, c)).collect();
     let mut discovered: HashMap<i32, DriverComponent> = HashMap::new();
     let mut updates = Vec::new();
     let mut versions: HashMap<i32, String> = HashMap::new();
+    let mut failures = Vec::new();
 
     for offering_code in offering_codes {
-        let catalog_doc = get_support_json(
-            catalog_endpoint,
-            "/knowledgeBase/getKnowCatalog/1000",
-            &[
-                ("knowTypeId", "63"),
-                ("orderType", "1"),
-                ("page", "1"),
-                ("pageSize", "100"),
-                ("offeringCode", offering_code),
-                ("cflag", "1"),
-            ],
-        )?;
-        let Some(cat_list) = catalog_doc
-            .get("responseData")
-            .and_then(|d| d.get("catalogList"))
-            .and_then(Value::as_array)
-        else {
-            continue;
+        let cat_list = match get_support_array(
+            catalog_endpoint, "/knowledgeBase/getKnowCatalog/1000",
+            &[("knowTypeId", "63"), ("orderType", "1"), ("page", "1"), ("pageSize", "100"),
+              ("offeringCode", offering_code), ("cflag", "1")], "catalogList",
+        ) {
+            Ok(rows) => rows,
+            Err(err) => { failures.push(format!("{offering_code}/categories: {err}")); continue; }
         };
 
         let categories: Vec<(String, String)> = cat_list
@@ -702,29 +672,12 @@ fn read_support_packages(
             .collect();
 
         let pkg_lists = run_bounded_pool(categories, SUPPORT_CONCURRENCY, |(cat_id, cat_name)| {
-            let Ok(doc) = get_support_json(
-                package_endpoint,
-                "/knowledgeBase/getServicePolicy/1000",
-                &[
-                    ("knowTypeId", &cat_id),
-                    ("orderType", "1"),
-                    ("page", "1"),
-                    ("pageSize", "999"),
-                    ("offeringCode", offering_code),
-                    ("driverDown", "true"),
-                    ("cflag", "1"),
-                ],
-            ) else {
-                return Vec::new();
-            };
-            let Some(details) = doc
-                .get("responseData")
-                .and_then(|d| d.get("detailList"))
-                .and_then(Value::as_array)
-            else {
-                return Vec::new();
-            };
-            details
+            let name = format!("{offering_code}/{cat_name} ({cat_id})");
+            let result = get_support_array(
+                package_endpoint, "/knowledgeBase/getServicePolicy/1000",
+                &[("knowTypeId", &cat_id), ("orderType", "1"), ("page", "1"), ("pageSize", "999"),
+                  ("offeringCode", offering_code), ("driverDown", "true"), ("cflag", "1")], "detailList",
+            ).map(|details| details
                 .iter()
                 .filter_map(|item| {
                     let title = clean_catalog_label(
@@ -747,10 +700,13 @@ fn read_support_packages(
                     }
                     Some((title, ver, url, update_time, cat_id.clone(), cat_name.clone()))
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>());
+            (name, result)
         });
+        let (packages, category_failures) = collect_named_results(pkg_lists);
+        failures.extend(category_failures);
 
-        for (title, version, url, update_time, cat_id, cat_name) in pkg_lists.into_iter().flatten()
+        for (title, version, url, update_time, cat_id, cat_name) in packages
         {
             let mut id = support_component_id(&title, &cat_id, &cat_name);
             let component = if id > 0
@@ -802,7 +758,7 @@ fn read_support_packages(
         }
     }
 
-    Ok((discovered.into_values().collect(), updates, versions))
+    (discovered.into_values().collect(), updates, versions, failures)
 }
 
 fn get_support_json(
@@ -849,15 +805,6 @@ fn percent_encode(s: &str) -> String {
         }
     }
     out
-}
-
-fn extract_product_list(root: &Value) -> Option<&Vec<Value>> {
-    if val_str(root, "responseCode").as_deref() != Some("200") {
-        return None;
-    }
-    root.get("responseData")
-        .and_then(|d| d.get("productList"))
-        .and_then(Value::as_array)
 }
 
 pub fn verify_download_to_temp(update: &DriverUpdate) -> Result<(String, u64), String> {
@@ -1033,6 +980,7 @@ fn check_installer_signature(path: &Path) -> Result<(), String> {
 pub fn download_and_run_verified_installer<F>(
     update: &DriverUpdate,
     confirm: F,
+    mut still_running: impl FnMut(),
 ) -> Result<Option<i32>, String>
 where
     F: FnOnce(&str) -> bool,
@@ -1069,30 +1017,10 @@ where
         }
 
         let work_dir = prepared.parent().unwrap_or(staging);
-        let mut child = std::process::Command::new(&prepared)
-            .current_dir(work_dir)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        // A hung installer must not keep the Drivers page busy until GrandHonor restarts:
-        // after 30 minutes stop waiting (the installer itself is left alone; a BIOS flash
-        // must never be killed).
-        let started = std::time::Instant::now();
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) => return Ok(Some(status.code().unwrap_or(-1))),
-                Ok(None) if started.elapsed() > std::time::Duration::from_secs(30 * 60) => {
-                    crate::log::error(&format!("Installer of {} still running after 30 min; no longer waiting", update.component.name));
-                    return Err(t(
-                        "Установщик работает дольше 30 минут. GrandHonor больше его не ждёт; проверьте его окно.",
-                        "The installer has run for over 30 minutes. GrandHonor stopped waiting; check its window.",
-                        "安装程序已运行超过 30 分钟，GrandHonor 不再等待，请查看其窗口。",
-                    )
-                    .to_string());
-                }
-                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(500)),
-                Err(e) => return Err(e.to_string()),
-            }
-        }
+        super::installer::run(&prepared, &[], work_dir, std::time::Duration::from_secs(30 * 60), || {
+            crate::log::info(&format!("Installer of {} is still running; retaining its staging and busy lease", update.component.name));
+            still_running();
+        }).map(Some)
     })
 }
 
@@ -1823,6 +1751,32 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_catalog_preserves_success_and_failed_categories() {
+        let (rows, failures) = collect_named_results(vec![
+            ("Wi-Fi".into(), Ok(vec!["driver"])),
+            ("BIOS".into(), Err("timeout".into())),
+        ]);
+        assert_eq!(rows, ["driver"]);
+        assert_eq!(failures, ["BIOS: timeout"]);
+        let (rows, failures) = collect_named_results::<()>(vec![
+            ("BIOS".into(), Err("timeout".into())),
+            ("Audio".into(), Err("timeout".into())),
+        ]);
+        assert!(rows.is_empty());
+        assert_eq!(failures.len(), 2);
+    }
+
+    #[test]
+    fn valid_empty_catalog_is_not_a_malformed_response() {
+        let empty = serde_json::json!({"responseCode": "200", "responseData": {"detailList": []}});
+        assert!(support_array(&empty, "detailList").unwrap().is_empty());
+        assert!(support_array(&serde_json::json!({"responseCode": "200", "responseData": {}}), "detailList").is_err());
+        assert!(support_array(&serde_json::json!({"responseCode": "500", "responseData": {"detailList": []}}), "detailList").is_err());
+        let (_, failures) = collect_named_results::<()>(vec![("Empty".into(), Ok(vec![]))]);
+        assert!(failures.is_empty());
+    }
 
     #[test]
     fn support_packages_for_other_models_are_skipped() {

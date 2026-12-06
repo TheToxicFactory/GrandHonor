@@ -1,101 +1,65 @@
-//! Temperature cap per power profile: Saver 50 °C, Balanced 60 °C, Performance 70 °C,
-//! Maximum 80 °C. There is no firmware temperature limit we can set without BIOS changes, so
-//! the host holds it: every 2 s it reads the CPU temperature (one firmware call) and, above the
-//! cap, lowers the maximum processor state in 10 % steps (down to 30 %) through the power scheme; once
-//! the CPU is 5 °C below the cap the clock is raised again step by step until the limit is gone.
-//! One thread runs only while a profile is applied; it ends when GrandHonor quits.
+//! A two-second software temperature regulator. It continues when only the screen is off
+//! (background work still heats the CPU), pauses on suspend, and resumes on user wake.
+//! A revision invalidates stale sensor reads; shutdown joins the sole writer before return.
 
 use super::cpu_profile::{self, Profile};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use super::thermal_worker::{Effects, Target, Worker};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
-/// Steps of the maximum processor state, %; 30 % is the floor (about 1 GHz, still usable).
-const STEP: u32 = 10;
-const FLOOR: u32 = 30;
-const HYSTERESIS: i32 = 5;
-
-/// The profile and source the regulator follows (0 = none yet).
-static PROFILE: AtomicU32 = AtomicU32::new(0);
-static ON_AC: AtomicBool = AtomicBool::new(true);
-static STARTED: AtomicBool = AtomicBool::new(false);
-static STOP: AtomicBool = AtomicBool::new(false);
+static WORKER: OnceLock<Mutex<Option<Worker>>> = OnceLock::new();
 
 pub fn cap_celsius(profile: Profile) -> i32 {
-    match profile {
-        Profile::Quiet => 50,
-        Profile::Balanced => 60,
-        Profile::Performance => 70,
-        Profile::Maximum => 80,
-    }
+    match profile { Profile::Quiet => 50, Profile::Balanced => 60, Profile::Performance => 70, Profile::Maximum => 80 }
 }
 
-/// Called after every profile change: the regulator follows the new profile and source.
-pub fn follow(profile: Profile, ac: bool) {
-    PROFILE.store(profile as u32, Ordering::Release);
-    ON_AC.store(ac, Ordering::Release);
-    if !STARTED.swap(true, Ordering::AcqRel) {
-        let spawned = std::thread::Builder::new().name("thermal-cap".into()).stack_size(256 * 1024).spawn(run);
-        if spawned.is_err() {
-            STARTED.store(false, Ordering::Release);
-        }
-    }
+fn apply(target: Target, limit: u32) -> bool {
+    let Some(profile) = Profile::from_code(target.profile) else { return false };
+    let ok = cpu_profile::set_thermal_limit_on_scheme(limit, target.ac, profile, windows_core::GUID::from_u128(target.scheme));
+    if !ok { crate::log::error("Temperature cap: the power scheme refused the requested limit"); }
+    crate::panel_host::invalidate_state();
+    ok
 }
 
-/// GrandHonor quits: stop and lift the clock limit, so the scheme keeps only the profile's values.
-pub fn stop() {
-    STOP.store(true, Ordering::Release);
-    if let Some(profile) = Profile::from_code(PROFILE.load(Ordering::Acquire)) {
-        let _ = cpu_profile::set_thermal_limit(0, ON_AC.load(Ordering::Acquire), profile);
-    }
+struct WindowsEffects {
+    _com: super::com::ComGuard,
+    _session: super::sensors::LiveSessionGuard,
 }
-
-fn run() {
-    let _com = crate::hw::com::ComGuard::mta();
-    let _session = super::sensors::keep_session_on_this_thread();
-    let mut limit = 0u32;
-    // Ticks in a row below the cap: the limit eases off only every third one, so it does not
-    // saw between full turbo and the floor (measured: 30 % -> off in 15 s, peaks of 48 W).
-    let mut cool_ticks = 0u32;
-    let mut followed = (0u32, true);
-    while !STOP.load(Ordering::Acquire) {
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        let Some(profile) = Profile::from_code(PROFILE.load(Ordering::Acquire)) else { continue };
-        let ac = ON_AC.load(Ordering::Acquire);
-        // A new profile or source starts without a limit.
-        if followed != (profile as u32, ac) {
-            followed = (profile as u32, ac);
-            if limit != 0 {
-                limit = 0;
-                let _ = cpu_profile::set_thermal_limit(0, ac, profile);
-            }
-        }
+impl Effects for WindowsEffects {
+    fn temperature(&mut self) -> Option<i32> {
         super::sensors::refresh_tray_icons(true, false, false);
-        let Some(temp) = super::sensors::tray_readings()[0] else { continue };
-        let cap = cap_celsius(profile);
-        if temp >= cap - HYSTERESIS {
-            cool_ticks = 0;
-        }
-        let next = if temp > cap {
-            let from = if limit == 0 { 100 } else { limit };
-            from.saturating_sub(STEP).max(FLOOR)
-        } else if limit != 0 && temp < cap - HYSTERESIS {
-            cool_ticks += 1;
-            if cool_ticks % 3 != 0 {
-                limit
-            } else if limit + STEP >= 100 {
-                // Off (turbo back) only when well below the cap; else stay at 90 %.
-                if temp < cap - 2 * HYSTERESIS { 0 } else { 90 }
-            } else {
-                limit + STEP
-            }
-        } else {
-            limit
-        };
-        if next != limit {
-            limit = next;
-            crate::log::info(&format!("Temperature cap {cap} °C at {temp} °C: clock limit {}", if limit == 0 { "off".to_string() } else { format!("{limit} %") }));
-            if !cpu_profile::set_thermal_limit(limit, ac, profile) {
-                crate::log::error("Temperature cap: the power scheme refused the clock limit");
-            }
-        }
+        super::sensors::tray_readings()[0]
     }
+    fn apply(&mut self, target: Target, limit: u32) -> bool { apply(target, limit) }
+}
+
+/// The profile write and target transition share the regulator's write gate.
+pub fn apply_profile(profile: Profile, ac: bool) -> bool {
+    let Some(scheme) = cpu_profile::active_scheme_id() else { return false };
+    let slot = WORKER.get_or_init(|| Mutex::new(None));
+    let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() {
+        *slot = Worker::start(|| WindowsEffects {
+            _com: super::com::ComGuard::mta(),
+            _session: super::sensors::keep_session_on_this_thread(),
+        }, Duration::from_secs(2)).ok();
+    }
+    let target = Target { profile: profile as u32, ac, scheme: scheme.to_u128(), cap: cap_celsius(profile) };
+    match slot.as_ref() {
+        Some(worker) => worker.update(target, apply),
+        None => apply(target, 0),
+    }
+}
+
+pub fn pause(paused: bool) {
+    if let Some(slot) = WORKER.get()
+        && let Some(worker) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+    { worker.pause(paused); }
+}
+
+pub fn stop() {
+    if let Some(slot) = WORKER.get()
+        && let Some(worker) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        && !worker.stop()
+    { crate::log::error("Temperature cap: final restoration failed; the saved power profile needs recovery"); }
 }

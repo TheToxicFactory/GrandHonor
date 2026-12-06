@@ -165,7 +165,7 @@ fn enter(ac: bool) -> Before {
     if screen_off.is_none_or(|s| s == 0 || s > SCREEN_OFF_SECONDS) {
         let _ = super::display::set_display_timeout(ac, SCREEN_OFF_SECONDS);
     }
-    if hdr && let Err(err) = super::display_hdr::set_manual(false) {
+    if hdr && let Err(err) = super::display_hdr::set_saver(true) {
         crate::log::error(&format!("Saver: HDR stayed on: {err}"));
     }
     if backlight.is_some_and(|l| l != grandhonor_core::protocol::BacklightLevel::Off) {
@@ -203,7 +203,7 @@ fn leave(before: Before) {
         let _ = super::display::set_display_timeout(before.ac, seconds);
     }
     if before.hdr {
-        let _ = super::display_hdr::set_manual(true);
+        let _ = super::display_hdr::set_saver(false);
     }
     if let Some(level) = before.backlight
         && level != grandhonor_core::protocol::BacklightLevel::Off

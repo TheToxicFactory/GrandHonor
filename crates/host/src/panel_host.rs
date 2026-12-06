@@ -1,7 +1,7 @@
 use crate::drivers::trust::compute_sha256_hex;
 use crate::menu_builder::{ActionFn, HostContext, build_panel_snapshot};
 use grandhonor_core::locale::t;
-use grandhonor_core::protocol::{PANEL_TELEMETRY_COMMAND, PanelState};
+use grandhonor_core::protocol::{PANEL_TELEMETRY_COMMAND, PANEL_UPDATE_COMMAND, PanelRequest, PanelState, PanelUpdate};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::fs::OpenOptionsExt;
@@ -74,7 +74,7 @@ impl PanelHost {
                         }
                         return;
                     }
-                    if focus_if_open {
+                    if focus_if_open || panel_is_pinned(pid) {
                         focus_process_window(pid);
                     } else {
                         close_process_window(pid);
@@ -220,45 +220,70 @@ fn serve_ipc(
     // request is answered at once instead of after the sensor and system queries.
     // A fresh sensor sample first, so the first page shows live readings, not dashes that a
     // poll replaces half a second later.
-    let telemetry = crate::hw::sensors::sample_live();
-    let (mut snapshot, commands) = build_panel_snapshot(&ctx);
-    snapshot.telemetry = telemetry;
-    let mut prebuilt = Some((snapshot, commands));
+    let mut generation = 0u64;
+    let rebuild = |generation: &mut u64| {
+        // Sample before building: a concurrent hardware change remains dirty for the next poll.
+        let revision = state_revision();
+        let (mut snapshot, commands) = build_panel_snapshot(&ctx);
+        *generation += 1;
+        snapshot.generation = *generation;
+        snapshot.revision = revision;
+        (snapshot, commands)
+    };
+    let (mut cached, mut commands) = rebuild(&mut generation);
+    cached.telemetry = crate::hw::sensors::sample_live();
+    let mut first = true;
     let mut reader = BufReader::new(stdout);
-    let mut commands: HashMap<u32, ActionFn> = HashMap::new();
     let mut line = String::new();
 
     while !disposed.load(Ordering::Acquire) {
         line.clear();
-        let Ok(n) = reader.read_line(&mut line) else {
-            break;
+        let Ok(n) = reader.read_line(&mut line) else { break };
+        if n == 0 { break; }
+        // Legacy numeric fixtures/clients are still accepted. Production panels send the
+        // generation/revision so a stale numeric id can never execute a different action.
+        let request = match line.trim().parse::<u32>() {
+            Ok(command) => PanelRequest { command, ..Default::default() },
+            Err(_) => match serde_json::from_str::<PanelRequest>(&line) {
+                Ok(request) => request,
+                Err(_) => break,
+            },
         };
-        if n == 0 {
-            break;
-        }
-        let Ok(cmd_id) = line.trim().parse::<u32>() else {
-            break;
-        };
-
-        let response = if cmd_id == PANEL_TELEMETRY_COMMAND {
+        let response = if request.command == PANEL_TELEMETRY_COMMAND {
             serde_json::to_vec(&crate::hw::sensors::sample_live())
-        } else if cmd_id == 0
-            && let Some((snapshot, new_commands)) = prebuilt.take()
-        {
-            commands = new_commands;
-            serde_json::to_vec(&snapshot)
+        } else if request.command == PANEL_UPDATE_COMMAND {
+            let changed = cached.revision != state_revision() || cached.job_running;
+            let mut telemetry = request.telemetry.then(crate::hw::sensors::sample_live);
+            let state = if changed {
+                (cached, commands) = rebuild(&mut generation);
+                if let Some(sample) = telemetry.take() { cached.telemetry = sample; }
+                Some(cached.clone())
+            } else { None };
+            serde_json::to_vec(&PanelUpdate { state, telemetry })
+        } else if request.command == 0 && first {
+            first = false;
+            serde_json::to_vec(&cached)
         } else {
-            if let Some(action) = commands.get(&cmd_id) {
-                // Messages from the action become a banner in the next snapshot.
-                crate::menu_builder::run_panel_action(action);
+            let mut rejected = false;
+            if request.command != 0 {
+                if request.matches(cached.generation, state_revision()) {
+                    if let Some(action) = commands.get(&request.command) {
+                        crate::menu_builder::run_panel_action(action);
+                        invalidate_state();
+                    } else { rejected = true; }
+                } else { rejected = true; }
             }
-            if disposed.load(Ordering::Acquire) {
-                break;
+            if disposed.load(Ordering::Acquire) { break; }
+            (cached, commands) = rebuild(&mut generation);
+            if rejected {
+                cached.notice = Some(t(
+                    "Настройка изменилась, пока выполнялся запрос. Показано актуальное состояние; повторите действие.",
+                    "This setting changed while the request was pending. Review the current state and try again.",
+                    "请求等待期间设置已更改。已显示当前状态，请确认后重试。",
+                ).into());
+                cached.notice_is_error = true;
             }
-            let (snapshot, new_commands): (PanelState, HashMap<u32, ActionFn>) =
-                build_panel_snapshot(&ctx);
-            commands = new_commands;
-            serde_json::to_vec(&snapshot)
+            serde_json::to_vec(&cached)
         };
         let Ok(mut json) = response else {
             break;
@@ -342,6 +367,12 @@ fn find_hidden_panel(target_pid: u32) -> Option<(HWND, u32)> {
         let _ = EnumWindows(Some(callback), LPARAM(&mut search as *mut Search as isize));
     }
     search.found
+}
+
+fn panel_is_pinned(pid: u32) -> bool {
+    find_process_hwnd(pid).is_some_and(|hwnd| unsafe {
+        !windows::Win32::UI::WindowsAndMessaging::GetPropW(hwnd, windows::core::w!("GrandHonor.Pinned")).is_invalid()
+    })
 }
 
 fn focus_process_window(pid: u32) {

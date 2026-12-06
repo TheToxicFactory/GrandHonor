@@ -119,7 +119,7 @@ pub enum StoredValue {
 }
 
 /// Runtime state, not user choices: never exported or imported.
-const RUNTIME_VALUES: [&str; 16] = [
+const RUNTIME_VALUES: [&str; 18] = [
     // Firmware and tray state, not the user's choice: never exported or imported.
     "SmartChargeHolding",
     "BatteryProtectionMode",
@@ -137,6 +137,8 @@ const RUNTIME_VALUES: [&str; 16] = [
     "CpuCapOriginalAc",
     "CpuCapOriginalDc",
     "SensorSnapshot",
+    "HdrRecoveryV1",
+    "SaverRecoveryV1",
 ];
 
 pub fn is_user_setting(name: &str) -> bool {

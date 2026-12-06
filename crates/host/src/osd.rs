@@ -1,4 +1,4 @@
-//! On-screen display: a rounded HUD slightly above the bottom centre of the screen for Fn keys
+//! On-screen display: a rounded HUD next to the active monitor’s taskbar edge for Fn keys
 //! and firmware events (microphone, camera, keyboard light, touchpad, Fn lock, Windows key,
 //! refresh rate, HONOR profile): a Windows 11 flyout plate in the system light or dark theme,
 //! with a hairline stroke, a soft shadow and level bars in the Windows accent.
@@ -11,6 +11,7 @@
 
 use crate::settings;
 use grandhonor_core::shadow::blur_shadow;
+use grandhonor_core::ui_state::{infer_taskbar_edge, place_at_edge, TaskbarEdge, WorkArea};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::{OnceLock, mpsc};
@@ -19,9 +20,10 @@ use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BI_RGB,
     CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC,
     GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromWindow, ReleaseDC, SelectObject,
+    MonitorFromWindow, MonitorFromPoint, ReleaseDC, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Shell::{ABM_GETTASKBARPOS, APPBARDATA, SHAppBarMessage};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow, GetMessageW,
     HTTRANSPARENT, HWND_TOPMOST, KillTimer, MSG, PostMessageW, RegisterClassExW, SW_HIDE,
@@ -46,7 +48,7 @@ const WIDTH: f32 = 264.0;
 const HEIGHT: f32 = 68.0;
 const ICON: f32 = 28.0;
 const ICON_TOP: f32 = 20.0;
-const LIFT: f32 = 16.0; // distance of the plate above the work-area bottom
+const LIFT: f32 = 16.0; // distance of the overlay from the taskbar edge
 const MARGIN: f32 = 24.0; // transparent room around the plate for its shadow
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,8 +225,8 @@ struct Frame {
     pos: POINT,
     size: SIZE,
     alpha: u8,
-    /// Device pixels of the rise animation.
-    rise: i32,
+    /// Device pixels of the entrance animation, directed away from the taskbar edge.
+    rise: POINT,
     /// The premultiplied BGRA pixels (owned by `bitmap`).
     bits: *mut c_void,
 }
@@ -356,7 +358,10 @@ fn animate(hwnd: HWND, appear: bool) -> bool {
             let mut slot = slot.borrow_mut();
             let Some(frame) = slot.as_mut() else { return true };
             frame.alpha = (level.clamp(0.0, 1.0) * 255.0).round() as u8;
-            let offset = (travel * frame.rise as f32).round() as i32;
+            let offset = POINT {
+                x: (travel * frame.rise.x as f32).round() as i32,
+                y: (travel * frame.rise.y as f32).round() as i32,
+            };
             // Shape the cached pixels; text and icons retain their original sampling.
             if t < 1.0 {
                 use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
@@ -373,7 +378,7 @@ fn animate(hwnd: HWND, appear: bool) -> bool {
                     }
                 }
             }
-            blend_at(hwnd, frame, POINT { x: frame.pos.x, y: frame.pos.y + offset });
+            blend_at(hwnd, frame, POINT { x: frame.pos.x + offset.x, y: frame.pos.y + offset.y });
             false
         });
         if stop || t >= 1.0 {
@@ -516,18 +521,38 @@ unsafe fn render_with(notice: &Notice, look: Look, dpi: Option<u32>) -> Option<F
         let (mut dx, mut dy) = (96u32, 96u32);
         let _ = GetDpiForMonitor(monitor.0 as isize, 0, &mut dx, &mut dy);
         let dpi = dpi.unwrap_or(dx).max(96);
-        let s = dpi as f32 / 96.0;
         let compact = notice.level.is_none() && notice.text.chars().count() <= 14;
         let width = if compact { 214.0 } else { WIDTH };
+        let work = info.rcWork;
+        if work.right <= work.left || work.bottom <= work.top { return None; }
+        let s = (dpi as f32 / 96.0)
+            .min((work.right - work.left) as f32 / (width + 2.0 * (MARGIN + LIFT)))
+            .min((work.bottom - work.top) as f32 / (HEIGHT + 2.0 * (MARGIN + LIFT)));
         let side = (width * s).round() as i32;
         let margin = (MARGIN * s).round() as i32;
         let full = side + 2 * margin;
         let height = (HEIGHT * s).round() as i32;
         let rows = height + 2 * margin;
-        let work = info.rcWork;
-        let plate_x = work.left + (work.right - work.left - side) / 2;
-        let plate_y = work.bottom - height - (LIFT * s).round() as i32;
-        let pos = POINT { x: plate_x - margin, y: plate_y - margin };
+        let area = |r: windows::Win32::Foundation::RECT| WorkArea {
+            left: r.left as f32, top: r.top as f32, right: r.right as f32, bottom: r.bottom as f32,
+        };
+        let mut bar = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, ..Default::default() };
+        // ABM also handles an auto-hidden primary taskbar, where rcWork has no gap.
+        // Other monitors fall back to their own work-area inset, never the primary's edge.
+        let has_bar = SHAppBarMessage(ABM_GETTASKBARPOS, &mut bar) != 0
+            && bar.rc.right > bar.rc.left && bar.rc.bottom > bar.rc.top
+            && MonitorFromPoint(POINT { x: (bar.rc.left + bar.rc.right) / 2, y: (bar.rc.top + bar.rc.bottom) / 2 }, MONITOR_DEFAULTTONEAREST) == monitor;
+        let edge = if has_bar { TaskbarEdge::from_code(bar.uEdge) }
+            else { infer_taskbar_edge(area(info.rcMonitor), area(work)) };
+        let placement = place_at_edge(area(work), (full as f32, rows as f32), LIFT * s, edge, None);
+        let pos = POINT { x: placement.x.round() as i32, y: placement.y.round() as i32 };
+        let travel = (RISE * s).round() as i32;
+        let rise = match edge {
+            TaskbarEdge::Top => POINT { x: 0, y: -travel },
+            TaskbarEdge::Left => POINT { x: -travel, y: 0 },
+            TaskbarEdge::Right => POINT { x: travel, y: 0 },
+            TaskbarEdge::Bottom => POINT { x: 0, y: travel },
+        };
 
         let ink: u32 = look.ink;
 
@@ -683,7 +708,7 @@ unsafe fn render_with(notice: &Notice, look: Look, dpi: Option<u32>) -> Option<F
 
         GdipDeleteGraphics(g);
         GdipDisposeImage(image);
-        Some(Frame { dc, bitmap, old, pos, size: SIZE { cx: full, cy: rows }, alpha: 255, rise: (RISE * s).round() as i32, bits })
+        Some(Frame { dc, bitmap, old, pos, size: SIZE { cx: full, cy: rows }, alpha: 255, rise, bits })
     }
 }
 

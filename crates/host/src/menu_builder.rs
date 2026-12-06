@@ -48,6 +48,7 @@ impl MenuBuilder {
     ) -> SubMenu<'_> {
         let idx = self.items.len();
         self.items.push(ControlItem {
+            key: String::new(),
             text: text.to_string(),
             help: help.map(str::to_string),
             badge: badge.map(str::to_string),
@@ -90,6 +91,8 @@ impl MenuBuilder {
             .unwrap_or(machine_name);
 
         let state = PanelState {
+            revision: 0,
+            generation: 0,
             status,
             title: "GrandHonor".to_string(),
             subtitle: bios,
@@ -104,6 +107,7 @@ impl MenuBuilder {
                 || crate::hw::device_check::busy() || crate::hw::app_energy::busy(),
         };
         let mut state = state;
+        grandhonor_core::ui_state::assign_control_keys(&mut state.items);
         if let Some((text, error)) = PANEL_NOTICE.lock().ok().and_then(|mut s| s.take()) {
             state.notice = Some(text);
             state.notice_is_error = error;
@@ -134,6 +138,7 @@ impl<'a> SubMenu<'a> {
         let children = self.parent_item.children.get_or_insert_with(Vec::new);
         let idx = children.len();
         children.push(ControlItem {
+            key: String::new(),
             text: text.to_string(),
             help: help.map(str::to_string),
             badge: badge.map(str::to_string),
@@ -191,6 +196,7 @@ impl<'a> SubMenu<'a> {
         };
         let children = self.parent_item.children.get_or_insert_with(Vec::new);
         children.push(ControlItem {
+            key: String::new(),
             text: text.to_string(),
             help: help.map(str::to_string),
             badge: badge.map(str::to_string),
@@ -221,6 +227,7 @@ impl<'a> SubMenu<'a> {
     pub fn add_separator(&mut self) {
         let children = self.parent_item.children.get_or_insert_with(Vec::new);
         children.push(ControlItem {
+            key: String::new(),
             text: String::new(),
             help: None,
             badge: None,
@@ -831,6 +838,23 @@ fn build_power_profile_section(menu: &mut SubMenu<'_>) {
             None, None, Some("pill"), source.is_some(), current == Some(profile),
         );
     }
+    drop(segment);
+    let mut actual = menu.add_submenu_ex(
+        t("Применённые параметры", "Applied parameters", "已应用参数"),
+        Some(t("Результат последней попытки применения и ограничения оборудования", "The last application result and hardware limitations", "上次应用结果及硬件限制")),
+        None, Some("info"),
+    );
+    actual.add_item(source_label, None, false, false, None);
+    if let Some(status) = applied {
+        actual.add_item(status.profile.label(), None, false, false, Some(status.reason.label()));
+        actual.add_item(&status.detail(), None, false, false, None);
+        if let Some(warning) = status.warning() {
+            actual.add_command_ex(t("Применено не полностью", "Partially applied", "未完全应用"), None, Some(warning), None, Some("banner"), false, false);
+        }
+    } else {
+        actual.add_item(t("Результат пока неизвестен", "Result not available yet", "暂无应用结果"), None, false, false, None);
+    }
+
 }
 
 /// "цикл / цикла / циклов" by Russian plural rules (1 цикл, 2 цикла, 5 циклов, 11 циклов).
@@ -2324,6 +2348,7 @@ pub fn post_panel_error(msg: &str) {
     if let Ok(mut slot) = PANEL_NOTICE.lock() {
         *slot = Some((localize_error(msg), true));
     }
+    crate::panel_host::invalidate_state();
 }
 
 pub fn show_error_box(msg: &str) {

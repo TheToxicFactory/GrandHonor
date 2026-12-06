@@ -7,8 +7,38 @@ const DOTNET_MAX_TICKS: i64 = 3_155_378_975_999_999_999;
 const TICKS_PER_SECOND: i64 = 10_000_000;
 const SNAPSHOT_FRESHNESS_SECS: i64 = 30;
 pub const PANEL_TELEMETRY_COMMAND: u32 = u32::MAX;
+/// A cheap revision check, optionally carrying a fresh sensor sample for the Power tab.
+pub const PANEL_UPDATE_COMMAND: u32 = u32::MAX - 1;
 /// The open Power tab asks for a live sample this often.
 pub const PANEL_TELEMETRY_INTERVAL_MS: u64 = 500;
+
+/// Requests are generation-bound: a numeric command from an old menu must never execute a
+/// different action after a conditional section changes the menu's command numbering.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PanelRequest {
+    pub command: u32,
+    #[serde(default)]
+    pub generation: Option<u64>,
+    #[serde(default)]
+    pub revision: Option<u64>,
+    #[serde(default)]
+    pub telemetry: bool,
+}
+
+impl PanelRequest {
+    pub fn matches(&self, generation: u64, revision: u64) -> bool {
+        self.generation.is_none_or(|value| value == generation)
+            && self.revision.is_none_or(|value| value == revision)
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PanelUpdate {
+    pub state: Option<PanelState>,
+    pub telemetry: Option<TelemetrySummary>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BatteryMode {
@@ -286,6 +316,9 @@ pub struct TelemetrySummary {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ControlItem {
+    /// Semantic identity within the menu; survives renumbering of command ids.
+    #[serde(default)]
+    pub key: String,
     pub text: String,
     pub help: Option<String>,
     #[serde(default)]
@@ -302,6 +335,12 @@ pub struct ControlItem {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PanelState {
+    /// Invalidation revision sampled before building this state.
+    #[serde(default)]
+    pub revision: u64,
+    /// Identity of the command table that produced this snapshot.
+    #[serde(default)]
+    pub generation: u64,
     pub status: String,
     pub title: String,
     pub subtitle: String,
