@@ -104,3 +104,8 @@ Security problems belong in the repository's private advisory flow.
 - Firmware/HDR/NFC/PL1-PL2/VSR physical acceptance remains incomplete. Any 2.8.3 publication must clearly state this; do not imply feature completion.
 - Releasing requires a real `v2.8.3` Git tag **on the merged, validated commit** and its `release` Actions job to complete. GitHub Actions cannot publish assets merely because a PR workflow succeeded. If a tag-triggered build differs from the earlier candidate, record its new hashes and pass/fail independently.
 - Never re-use the hash of an older candidate when a new commit is tagged. Never say GitHub Release is published until `GET /releases/tags/v2.8.3` confirms the asset names and checksums.
+
+
+## One-shot 2.8.3 prerelease promotion
+
+The `publish-v2-8-3` job in `.github/workflows/build.yml` is deliberately gated on a **push to main** whose head commit message contains `[release-v2.8.3]`. It runs only after Windows, dependency audit and finalization succeed in that **same** workflow run; downloads its exact finalized artifacts, checks all SHA256SUMS, verifies version 2.8.3, creates `v2.8.3` at that commit and publishes a **prerelease** with hardware limitations. The job fails rather than overwriting an existing release. This is intentionally a prerelease because physical HONOR acceptance/signing is incomplete. Do not equate this with a stable supported hardware release. After promotion, verify the release page, tag target and six assets; the existing tag-only `release` job is separate and not needed for this main-branch one-shot operation.

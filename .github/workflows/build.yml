@@ -174,3 +174,51 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: ./tools/release/publish.ps1
+
+  publish-v2-8-3:
+    # Explicit, one-shot release promotion after merging the reviewed PR with
+    # commit marker [release-v2.8.3]. Never runs on PRs, forks, tags or later
+    # ordinary pushes. All Windows, audit and finalization gates must pass.
+    needs: [windows, dependency-audit, finalize]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release-v2.8.3]')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: GrandHonor-win-x64
+          path: dist
+      - name: Confirm version and all final checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -q '^version = "2.8.3"' crates/core/Cargo.toml || grep -q '^version = "2.8.3"' Cargo.toml
+          ( cd dist && sha256sum --check SHA256SUMS.txt )
+          test -s docs/releases/v2.8.3.md
+          test -s dist/GrandHonor-Setup-x64.exe
+          test -s dist/GrandHonor-win-x64.zip
+      - name: Create immutable 2.8.3 prerelease once
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view v2.8.3 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v2.8.3 exists; refusing to overwrite the previous published assets."
+            exit 1
+          fi
+          gh release create v2.8.3 \
+            dist/GrandHonor-Setup-x64.exe \
+            dist/GrandHonor-win-x64.zip \
+            dist/GrandHonor-sbom.cdx.json \
+            dist/dependency-audit.json \
+            dist/release-provenance.json \
+            dist/SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "GrandHonor v2.8.3 — stabilization (hardware validation pending)" \
+            --notes-file docs/releases/v2.8.3.md \
+            --prerelease
+          gh release view v2.8.3 --repo "$GITHUB_REPOSITORY" --json isPrerelease,tagName,assets --jq '{prerelease:.isPrerelease,tag:.tagName,assets:[.assets[].name]}'
