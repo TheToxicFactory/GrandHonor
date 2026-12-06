@@ -17,9 +17,11 @@
 
 ### [⬇ Скачать GrandHonor](https://github.com/TheToxicFactory/GrandHonor/releases/latest)
 
-<img src="docs/images/overview.png" width="760" alt="Вкладки GrandHonor для питания, тачпада и системных настроек">
+<img src="docs/images/fixture-display.png" width="760" alt="Панель GrandHonor 2.8.3 с помеченными тестовыми данными">
 
 </div>
+
+**Кандидат стабилизации 2.8.3:** изменения, проверенные сборки и статус приёмки собраны в [PR №1](https://github.com/TheToxicFactory/GrandHonor/pull/1). Новый публичный выпуск публикуется отдельным шагом.
 
 ## Зачем GrandHonor
 
@@ -44,13 +46,13 @@ HONOR PC Manager показывает рекламу, тормозит и час
 
 ## Снимки экрана
 
-Изображения иллюстрируют прежний интерфейс и не подтверждают приёмку текущего кандидата. Снимки с искусственными данными явно помечаются; проверка на устройстве ведётся отдельно.
+Ниже — настоящая панель 2.8.3 с явно помеченными искусственными данными. Снимки показывают интерфейс; проверка оборудования ведётся отдельно. Версия, хеши и область проверки указаны в [протоколе](docs/validation/2026-12-06/README.md).
 
 <table>
   <tr>
-    <td><img src="docs/images/power.png" alt="Вкладка «Питание»"></td>
-    <td><img src="docs/images/display.png" alt="Вкладка «Экран»"></td>
-    <td><img src="docs/images/keyboard.png" alt="Вкладка «Клавиатура»"></td>
+    <td><img src="docs/images/fixture-battery.png" alt="Вкладка «Питание»"></td>
+    <td><img src="docs/images/fixture-display.png" alt="Вкладка «Экран»"></td>
+    <td><img src="docs/images/fixture-keyboard.png" alt="Вкладка «Клавиатура»"></td>
   </tr>
   <tr>
     <td align="center"><sub>Питание и датчики</sub></td>
@@ -58,9 +60,9 @@ HONOR PC Manager показывает рекламу, тормозит и час
     <td align="center"><sub>Подсветка и клавиши</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/images/drivers.png" alt="Вкладка «Драйверы»"></td>
-    <td><img src="docs/images/touchpad.png" alt="Вкладка «Тачпад»"></td>
-    <td><img src="docs/images/system.png" alt="Вкладка «Система»"></td>
+    <td><img src="docs/images/fixture-drivers.png" alt="Вкладка «Драйверы»"></td>
+    <td><img src="docs/images/fixture-touchpad.png" alt="Вкладка «Тачпад»"></td>
+    <td><img src="docs/images/fixture-settings.png" alt="Вкладка «Система»"></td>
   </tr>
   <tr>
     <td align="center"><sub>Драйверы и проверка устройств</sub></td>

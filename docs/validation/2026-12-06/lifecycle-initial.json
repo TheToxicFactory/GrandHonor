@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "status": "passed",
+  "version": "2.8.3",
+  "setupSha256": "8dc599fd85bbecf2595d3cd6d75c75a2459a7072b640fef15d859cc7d79f9b4b",
+  "os": "Microsoft Windows NT 10.0.26100.0",
+  "scope": "Disposable Windows clean install, missing-file repair, payload/registration/shortcut checks, refusal to uninstall with unresolved legacy recovery, and successful uninstall with settings preserved. Resident host and autostart are not launched.",
+  "notCovered": [
+    "A/B application update and rollback",
+    "startup failure",
+    "cancel",
+    "disk-full",
+    "partial copy",
+    "Explorer restart",
+    "firmware",
+    "physical Windows 11 acceptance"
+  ],
+  "cases": [
+    {
+      "id": "clean_install",
+      "status": "passed",
+      "comparedPayloadFiles": 806,
+      "registration": {
+        "DisplayVersion": "2.8.3",
+        "InstallLocation": "C:\\Program Files\\GrandHonor\\",
+        "UninstallString": "\"C:\\Program Files\\GrandHonor\\unins000.exe\""
+      },
+      "shortcut": "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\GrandHonor 2.8.3.lnk",
+      "settingsPreserved": true
+    },
+    {
+      "id": "repair_missing_panel",
+      "status": "passed",
+      "comparedPayloadFiles": 806,
+      "registration": {
+        "DisplayVersion": "2.8.3",
+        "InstallLocation": "C:\\Program Files\\GrandHonor\\",
+        "UninstallString": "\"C:\\Program Files\\GrandHonor\\unins000.exe\""
+      },
+      "shortcut": "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\GrandHonor 2.8.3.lnk",
+      "settingsPreserved": true
+    },
+    {
+      "id": "uninstall_refused_with_recovery_preserved",
+      "status": "passed",
+      "comparedPayloadFiles": 806,
+      "registration": {
+        "DisplayVersion": "2.8.3",
+        "InstallLocation": "C:\\Program Files\\GrandHonor\\",
+        "UninstallString": "\"C:\\Program Files\\GrandHonor\\unins000.exe\""
+      },
+      "shortcut": "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\GrandHonor 2.8.3.lnk",
+      "settingsPreserved": true
+    },
+    {
+      "id": "uninstall",
+      "status": "passed",
+      "registrationRemoved": true,
+      "shortcutsRemoved": true,
+      "settingsPreserved": true
+    }
+  ],
+  "error": null,
+  "refusedUninstallExitCode": 1
+}

@@ -14,7 +14,12 @@ It prepares the panel, records its final hash in the host, builds one payload, p
 the ZIP, builds Setup from the same directory, and finalizes release metadata.
 `installer/build.ps1 -PayloadDirectory dist/GrandHonor` reuses a prepared payload;
 its validation prevents an accidental mixture of binaries from different builds.
-Do not rebuild one executable after creating the payload manifest.
+Do not rebuild one executable after creating the payload manifest. The payload
+builder scopes Cargo commands to the repository root and restores the caller's
+working directory, including on failure. This preserves the checked-in static CRT
+configuration and directory-based toolchain selection; the Windows workflow also
+invokes the build from RUNNER_TEMP. See the primary [Cargo configuration](https://doc.rust-lang.org/cargo/reference/config.html#hierarchical-structure)
+and [rustup override](https://rust-lang.github.io/rustup/overrides.html) rules.
 
 | Artifact | Purpose |
 |---|---|

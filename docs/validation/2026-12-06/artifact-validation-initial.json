@@ -1,0 +1,136 @@
+{
+  "schema": 1,
+  "reviewed_run_id": 47635922380,
+  "branch_head": "55e332df04e972b45337ca08141cd713325847ac",
+  "actual_checkout_and_provenance_commit": "77ebb60438ed7c79534bb099b58ebec7f811672a",
+  "version": "2.8.3",
+  "target": "x86_64-pc-windows-msvc",
+  "signing": "unsigned",
+  "release_checksums": [
+    {
+      "name": "GrandHonor-Setup-x64.exe",
+      "sha256": "8dc599fd85bbecf2595d3cd6d75c75a2459a7072b640fef15d859cc7d79f9b4b",
+      "matched": true
+    },
+    {
+      "name": "GrandHonor-win-x64.zip",
+      "sha256": "71a52c354e8e89d338a5760ddef30af9e549e74893bca28629c147e327f76f79",
+      "matched": true
+    },
+    {
+      "name": "GrandHonor-sbom.cdx.json",
+      "sha256": "d9db83dfccc45dc34ac8d83e73ead6ef544cdb8e0f3b85151ed36dd8767e4804",
+      "matched": true
+    },
+    {
+      "name": "dependency-audit.json",
+      "sha256": "9994c7d97829b8be892147e915954b3baa1238911b39443abe1c020fc63dc7cc",
+      "matched": true
+    },
+    {
+      "name": "release-provenance.json",
+      "sha256": "131dcf035f5f56236ea9db40afd8bfbaef3b9e2681ef68e038774a3f7bc72f17",
+      "matched": true
+    }
+  ],
+  "zip_files_verified": 806,
+  "payload_files_plus_manifest": 806,
+  "sbom_component_count": 441,
+  "video_component_and_executable_absent": true,
+  "upstream_notice_exceptions": [
+    {
+      "package": "mac",
+      "version": "0.1.1"
+    },
+    {
+      "package": "seahash",
+      "version": "4.1.0"
+    }
+  ],
+  "audit": {
+    "vulnerabilities": 0,
+    "informational_exceptions": 11,
+    "blockers": 0,
+    "database_commit": "7720381ba9643c278c87f0a39c94c5e129d1522d"
+  },
+  "lifecycle": {
+    "cases": [
+      {
+        "id": "clean_install",
+        "status": "passed",
+        "comparedPayloadFiles": 806,
+        "registration": {
+          "DisplayVersion": "2.8.3",
+          "InstallLocation": "C:\\Program Files\\GrandHonor\\",
+          "UninstallString": "\"C:\\Program Files\\GrandHonor\\unins000.exe\""
+        },
+        "shortcut": "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\GrandHonor 2.8.3.lnk",
+        "settingsPreserved": true
+      },
+      {
+        "id": "repair_missing_panel",
+        "status": "passed",
+        "comparedPayloadFiles": 806,
+        "registration": {
+          "DisplayVersion": "2.8.3",
+          "InstallLocation": "C:\\Program Files\\GrandHonor\\",
+          "UninstallString": "\"C:\\Program Files\\GrandHonor\\unins000.exe\""
+        },
+        "shortcut": "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\GrandHonor 2.8.3.lnk",
+        "settingsPreserved": true
+      },
+      {
+        "id": "uninstall_refused_with_recovery_preserved",
+        "status": "passed",
+        "comparedPayloadFiles": 806,
+        "registration": {
+          "DisplayVersion": "2.8.3",
+          "InstallLocation": "C:\\Program Files\\GrandHonor\\",
+          "UninstallString": "\"C:\\Program Files\\GrandHonor\\unins000.exe\""
+        },
+        "shortcut": "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\GrandHonor 2.8.3.lnk",
+        "settingsPreserved": true
+      },
+      {
+        "id": "uninstall",
+        "status": "passed",
+        "registrationRemoved": true,
+        "shortcutsRemoved": true,
+        "settingsPreserved": true
+      }
+    ],
+    "refused_uninstall_exit_code": 1,
+    "refused_uninstall_log_has_no_file_or_directory_deletion": true,
+    "final_removed_all": true,
+    "restart_required": false,
+    "transient_directory_145_resolved_by_inno_retry": true,
+    "not_covered": [
+      "A/B application update and rollback",
+      "startup failure",
+      "cancel",
+      "disk-full",
+      "partial copy",
+      "Explorer restart",
+      "firmware",
+      "physical Windows 11 acceptance"
+    ]
+  },
+  "logs": {
+    "install.log": {
+      "sha256": "f88e8dd9f8ebae89a91675283d88f1636b56a04010c5ebf04983380698eb40c2",
+      "lines": 4549
+    },
+    "repair.log": {
+      "sha256": "4753ab61ede6b5571c8f06c28a574925c880bf107e589d1e730f3831352af510",
+      "lines": 5723
+    },
+    "uninstall-blocked.log": {
+      "sha256": "a07840161cb8e2dd43b2df120e6f6fb83e8cf632d8b2ba9e255407746d7b7693",
+      "lines": 61
+    },
+    "uninstall.log": {
+      "sha256": "0d2640a0b3a5614d5e0aab6521e10ceb2caa33d7b5d0fc5a56b9b14fd91f52df",
+      "lines": 1308
+    }
+  }
+}

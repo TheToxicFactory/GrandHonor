@@ -16,11 +16,17 @@
 |---|---|---|
 | `9797993c7de42f775964cc9273a24fcaa5c1af0a`, [Windows run 47630717734](https://github.com/TheToxicFactory/GrandHonor/actions/runs/47630717734) | Сборка приложения и Setup; 15 core + 9 panel tests успешно | Первый блок; host tests ещё не входили в этот run |
 | `2892d170163b1c140134475fb28e5d203297dfc2`, [Windows run 47631815456](https://github.com/TheToxicFactory/GrandHonor/actions/runs/47631815456) | Сборка приложения и Setup; 61 host + 20 core + 9 panel tests успешно | Не включает последующие Saver/CPU/доставку и окончательные UI fixes |
-| Интегрированное дерево после `5aa4517`, Linux | 24 core tests и protocol self-test fixture успешно; host `--tests` проверен для настоящей Windows MSVC target с компиляцией ресурсов | Это type-check host, а не выполнение Windows-кода |
+| `55e332df04e972b45337ca08141cd713325847ac`, [Windows run 47635922380](https://github.com/TheToxicFactory/GrandHonor/actions/runs/47635922380) | **91 host + 24 core + 9 panel: PASS**; общий ZIP/Setup, шесть настоящих окон панели, четыре lifecycle cases, audit и finalization: PASS | Полный [протокол с исходными JSON и хешами](validation/2026-12-06/README.md); первая CPU-серия отвергнута из-за дефекта измерителя |
+| `1e11a17a307fc1be5cb55f2f3b8cab07baef1f12`, [Windows run 47638150179](https://github.com/TheToxicFactory/GrandHonor/actions/runs/47638150179) | Повторно **124 tests + build/UI/lifecycle/audit/finalization: PASS**; исправленный CPU collector, 15-секундные CSV, actual panel exit code 0 и просмотр новых шести PNG | Приложение с теми же исходниками; это короткий Panel-only sample на VM, без hardware/energy выводов |
+| Интегрированный кандидат, Linux | 24 core tests и fixture self-test; host `--tests` для настоящей Windows MSVC target с компиляцией ресурсов; 28 pure state regressions | Отдельная дополнительная проверка; Windows execution указан выше |
 | Документы и стенды | Повторяемые команды, 48 явно незапущенных acceptance cases, синтетический UI и сборщик ресурсов | Шаблон не является результатом тестирования |
 
-Финальный Windows run должен проверять точный итоговый commit. Старый зелёный run
-не переносится автоматически на более поздние изменения. Полные области проверки
+Для head `55e332d` CI использовал PR merge `77ebb60438ed7c79534bb099b58ebec7f811672a`
+с тем же Git tree. Последующие проверки привязываются к собственному commit и digest.
+Изменения scripts измерения проверены повторным прогоном `1e11a17`, старые CPU
+percentages не считаются baseline. Последняя CWD правка сборки проверяется
+следующим CI с запуском из `RUNNER_TEMP`; ссылка на результат сохраняется в PR.
+Полные области проверки
 описаны в [Testing](testing.md), архитектура — в [Architecture](architecture.md).
 
 ## Все 19 исходных исправлений
@@ -36,15 +42,15 @@
 | GH-07 | Rollback возвращает metadata uninstall/shortcuts; backup swap восстанавливается после прерывания; вход проверяется до копирования | Metadata negative tests и swap crash windows; полный A→B→A→repair — отдельная приёмка |
 | GH-08 | Полные/частичные/ошибочные проверки различимы; успешные данные сохраняются; повторяется только отказавший HTTP-запрос | Partial/empty/malformed tests; ручная новая проверка намеренно выполняет новый полный scan |
 | GH-09 | Профиль выбирается общим `Profile::from_code`, включая «Максимум» | Проверки enum/routing; реальные Fn/AC/DC — QA-03 |
-| GH-10 | Dirty revision + generation, полные изменения отдельно от telemetry, semantic identity для render и queue, сохранение страницы/прокрутки | Tests renumbering/ambiguous/disabled/stale/missing revision; настоящий UI smoke ещё требует финального run |
+| GH-10 | Dirty revision + generation, полные изменения отдельно от telemetry, semantic identity для render и queue, сохранение страницы/прокрутки | Tests renumbering/ambiguous/disabled/stale/missing revision и настоящий six-tab UI smoke прошли; полное desktop interaction — QA-02 |
 | GH-11 | Saver journal сохраняется до write, подтверждает readback, удерживает failed restore; startup/uninstall hooks и stop/join | Pure journal failures/crash/external edits; восстановление на устройстве — QA-03 |
 | GH-12 | Все active microphones получают SetMute/GetMute; partial result и направление повтора; unknown не выдаётся за mute | Aggregation/intent tests; USB/Bluetooth/hotplug/LED — QA-03 |
-| GH-13 | Host tests обязательны в Windows CI; проверочные tools отслеживаются Git | 61 host tests уже исполнены на Windows; новые tests требуют итогового run |
+| GH-13 | Host tests обязательны в Windows CI; проверочные tools отслеживаются Git | 91 host tests исполнены на Windows в итоговом code checkpoint |
 | GH-14 | Математика цветовой матрицы отделена от SMBIOS capability gate | Математические tests проходят без HONOR; точность экрана — QA-06 |
 | GH-15 | Tab/Enter/Space для всех датчиков, pin и help; Menu/Shift+F10 и стабильный focus identity | Логика/сборка + desktop keyboard/Narrator matrix; Narrator не объявлен проверенным |
 | GH-16 | Размер окна ограничен реальной work area, прежний безусловный минимум удалён | DPI 100–300%/края/отрицательные координаты в core; mixed DPI/RDP — desktop acceptance |
 | GH-17 | PDH счётчики независимы, учитывают CStatus; временное отсутствие повторяется с паузой | Combinations без RAPL tests; физические значения — QA-06 |
-| GH-18 | Общий builder использует собственное расположение и явную x64 target | PowerShell contracts/запуск из другого CWD; итоговая Windows упаковка |
+| GH-18 | Общий builder использует собственное расположение и явную x64 target | Windows упаковка прошла; дополнительный scoped CWD фикс сохраняет выбор rustup/config и проверяется реальной сборкой из RUNNER_TEMP |
 | GH-19 | Protected staging с shared lease/claim; удаление только завершённой операции, повтор locked cleanup | Lease/locked marker tests; unclaimed handoff и старые немаркированные папки намеренно не удаляются по возрасту |
 
 ## Архитектура и удобство
@@ -65,12 +71,12 @@
 
 | ID | Реализация / решение | Необходимое подтверждение |
 |---|---|---|
-| REL-01 | Один x64 payload, версия из workspace, генерация ресурсов, ZIP и Setup из одних файлов | Финальная Windows сборка/побайтовая сверка установленного payload |
+| REL-01 | Один x64 payload, версия из workspace, генерация ресурсов, ZIP и Setup из одних файлов | PASS: Windows build, ZIP и установленный Setup; 806 файлов сверены после install/repair/refused uninstall |
 | REL-02 | SHA256SUMS + provenance; повторная публикация сверяет байты существующих assets | Python contracts; публикация нового релиза не выполнялась |
-| REL-03 | cargo-audit 0.23.0, DB revision/raw JSON, точные временные exceptions; pin-project-lite 0.2.19 вместо yanked patch | Аудит: 0 vulnerability matches, 11 unmaintained, не 11 уязвимостей; финальный CI gate |
-| REL-04 | Target-aware SBOM, license inventory/texts и явные pinned upstream exceptions | License/provenance checks; комплект проверяется в ZIP/Setup |
+| REL-03 | cargo-audit 0.23.0, DB revision/raw JSON, точные временные exceptions; pin-project-lite 0.2.19 вместо yanked patch | PASS: 0 vulnerable matches, 11 exact unmaintained exceptions, 0 blockers; срок исключений 2027-01-05 |
+| REL-04 | Target-aware SBOM, license inventory/texts и явные pinned upstream exceptions | PASS: 441 компонента, 0 неизвестных missing runtime texts; mac/seahash notices остаются двумя явными upstream follow-ups |
 | REL-05 | Optional signing: panel→hash→host→Setup→digests; ошибка настроенного signer блокирует сборку | **Внешнее условие:** реальный certificate/timestamp service; подписанный выпуск не создан |
-| DOC-01 | README/guide/FAQ en/ru/zh синхронизированы; lifecycle/ресурсы/SAC/sensors/ручные профили уточнены | Старые PNG явно названы историческими; заменить на просмотренные снимки точного candidate после UI run |
+| DOC-01 | README/guide/FAQ en/ru/zh синхронизированы; lifecycle/ресурсы/SAC/sensors/ручные профили уточнены | Шесть актуальных PNG просмотрены и помечены UI FIXTURE; в guide только OSD image остаётся явно историческим |
 | DOC-02 | Build/architecture/testing/release/trust docs и воспроизводимые tools | Проверка команд/локальных ссылок и финальная сверка workflow |
 | DOC-03 | Модель/BIOS/OS и историческая заявленная платформа отделены от новой приёмки; описаны drivers, Share, HDR, proxy и данные запросов | Реальная compatibility row требует физического устройства |
 
@@ -79,9 +85,9 @@
 | ID | Сделано в этой работе | Что ещё не доказано |
 |---|---|---|
 | QA-01 | Required Windows host tests; installer descendant/pipe/filesystem tests; disposable clean install/repair/uninstall harness с hashes/registry/shortcut/settings и отказом удаления при unresolved legacy recovery | Полный A/B update/auto/manual rollback, cancel/disk-full/partial copy, Explorer/autostart в Windows 11 VM |
-| QA-02 | Real Panel.exe + явно synthetic provider, six-tab capture/IPC/close runner | Финальный GUI run, визуальный просмотр; Narrator/high contrast/языки/DPI на Windows 11 |
+| QA-02 | Real Panel.exe + явно synthetic provider, six-tab capture/IPC/close runner | PASS: native run и просмотр шести PNG; Narrator/high contrast/все языки/DPI на Windows 11 ещё требуют отдельной приёмки |
 | QA-03 | Полная матрица оборудования, before/applied/restored record | **Внешнее условие:** физический HONOR с EC, дисплеем, аудио и периферией |
-| QA-04 | Read-only PID-bound CPU/RAM/handles/threads collector, CSV/JSON; методика open/hidden/exited/cycles | Реальные числа exact candidate, GPU allocation и Modern Standby/energy на ноутбуке |
+| QA-04 | Read-only PID-bound CPU/RAM/handles/threads collector, CSV/JSON; методика open/hidden/exited/cycles | PASS: исправленный CPU regression и 15-секундные Panel samples, raw CSV сохранены; первичная CPU-серия отвергнута; host/GPU/длительные cycles и Modern Standby/energy требуют отдельного стенда |
 | QA-05 | Целевой review IPC, paths/downloads/staging/rollback; bounded frames/import, negative tests | Не является полным pentest; дополнительные Windows reparse/TOCTOU cases перечислены |
 | QA-06 | Разделены физические величины/доступность; математика цветового преобразования тестируется отдельно | **Внешнее условие:** реальные sensors/driver и колориметр для заявлений о точности |
 | EXP-01 | Старый video crate исключён из default build/payload; RAII закрывает VPL initialization failures | Windows-target compile-check успешно выполнен; глобальные VSR/VFI/NPU не объявляются новой функцией |
@@ -98,6 +104,6 @@
    экрана, зарядки, сна и firmware на HONOR.
 5. Ни новый тег, ни release, ни merge этого PR в ходе стабилизации не выполнялись.
 
-После финального run этот файл обновляется точным commit, числами тестов, результатом
-UI/lifecycle и замечаниями независимого Advisor. Закрывать аппаратные строки без
-протокола и исходных измерений нельзя.
+Исправления и дополнительные замечания описаны в [Advisor review](advisor-review.md),
+выполненные Windows сценарии — в [протоколе](validation/2026-12-06/README.md).
+Аппаратные строки остаются открытыми до получения протокола и исходных измерений.

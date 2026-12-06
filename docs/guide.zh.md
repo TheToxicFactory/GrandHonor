@@ -8,7 +8,7 @@ GrandHonor 位于时钟旁的托盘中。单击 **H** 打开面板。**固定窗
 
 短提示位于当前显示器的任务栏边缘：顶部任务栏下方或底部任务栏上方。可在**系统 → 屏幕提示**中设置。关闭 Windows 动画后，面板和提示立即显示。
 
-下方图片展示旧界面，不代表当前候选版本已通过验收。新的模拟数据截图会明确标记为测试界面。
+下方面板截图来自实际运行的 2.8.3 候选版本，数据明确标记为模拟数据，详见[验证记录](validation/2026-12-06/README.md)。紧接着的 OSD 图片为历史图片；真实设备上的新版 OSD 截图仍属于设备验收。
 
 <img src="images/osd.png" width="460" alt="屏幕提示">
 
@@ -16,7 +16,7 @@ GrandHonor 位于时钟旁的托盘中。单击 **H** 打开面板。**固定窗
 
 ## ⚡ 电源
 
-<img src="images/power.png" width="380" align="right" alt="电源选项卡">
+<img src="images/fixture-battery.png" width="380" align="right" alt="电源选项卡">
 
 查看电源页面时，**传感器**会刷新。电池百分比、电源来源和当前充电模式与适配器功率分开显示。摘要显示可用的温度、风扇、功率和使用率；**全部传感器**展开其余读数。布局随窗口宽度调整，不依赖固定行号。使用固定按钮或上下文菜单可将支持的读数放入托盘。短横线表示没有最新数据。各计数器独立：没有芯片能耗计数器不会隐藏可用的 CPU 频率或显存读数。电池数据可能比处理器采样更新得更慢。
 
@@ -48,7 +48,7 @@ GrandHonor 位于时钟旁的托盘中。单击 **H** 打开面板。**固定窗
 
 ## 🖥 显示
 
-<img src="images/display.png" width="380" align="right" alt="显示选项卡">
+<img src="images/fixture-display.png" width="380" align="right" alt="显示选项卡">
 
 - **刷新率** —— 为内置屏幕选择支持的刷新率。刷新率键也可以切换。
 - **HDR** —— 在内置屏幕上开关 HDR，选择已安装的 Windows HDR 校准配置，或在接通电源时、所选程序运行时开启 HDR。**打开 Windows HDR 设置**会打开 Windows 中用于 SDR 亮度、自动 HDR 和校准的页面。开启 HDR 后，Windows 显示普通（SDR）应用和视频时暗部会发灰、发亮。**SDR 内容使用 Gamma 2.2** 通过 GrandHonor 为内置屏幕生成的 Windows 显示配置文件来解决这一问题；您的 Windows HDR 校准仍然有效。HDR 视频和游戏中非常暗的部分也会略微加深。关闭此选项或卸载 GrandHonor 会移除该配置文件。**SDR 内容亮度**设置 HDR 开启时普通应用的亮度，与 Windows 滑块相同。
@@ -71,7 +71,7 @@ sRGB 和 P3 调整使用针对内置面板测量的数值，在外接显示器�
 
 ## ⌨️ 键盘
 
-<img src="images/keyboard.png" width="380" align="right" alt="键盘选项卡">
+<img src="images/fixture-keyboard.png" width="380" align="right" alt="键盘选项卡">
 
 - **背光亮度** —— 关、弱、强。键盘自带的背光键同样可用。
 - **背光关闭时间** —— 打开显示当前值的那一行，选择无输入 5 秒到 5 分钟后关闭，或选择从不。
@@ -84,7 +84,7 @@ sRGB 和 P3 调整使用针对内置面板测量的数值，在外接显示器�
 
 ## 🖱 触控板
 
-<img src="images/touchpad.png" width="380" align="right" alt="触控板选项卡">
+<img src="images/fixture-touchpad.png" width="380" align="right" alt="触控板选项卡">
 
 - **触觉反馈强度** —— 触控板点击的力度感受。
 - **边缘调节亮度和音量** —— 沿左边缘滑动调节屏幕亮度，沿右边缘滑动调节音量。
@@ -97,7 +97,7 @@ sRGB 和 P3 调整使用针对内置面板测量的数值，在外接显示器�
 
 ## 🧰 驱动
 
-<img src="images/drivers.png" width="380" align="right" alt="驱动选项卡">
+<img src="images/fixture-drivers.png" width="380" align="right" alt="驱动选项卡">
 
 驱动检查区分完整、部分和失败。部分结果列出尚未检查的类别，同时保留成功获取的数据。安装程序超时可能仍在运行；GrandHonor 会保留其工作文件和忙碌状态，直到跟踪的进程树退出。请勿启动冲突的安装。
 
@@ -119,7 +119,7 @@ sRGB 和 P3 调整使用针对内置面板测量的数值，在外接显示器�
 
 ## ⚙️ 系统
 
-<img src="images/system.png" width="380" align="right" alt="系统选项卡">
+<img src="images/fixture-settings.png" width="380" align="right" alt="系统选项卡">
 
 - **托盘读数**在**电源 → 全部传感器**中通过固定按钮或上下文菜单选择，也支持 Tab 和 Enter/Space。
 

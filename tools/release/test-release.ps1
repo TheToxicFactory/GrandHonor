@@ -4,6 +4,18 @@ $ErrorActionPreference = 'Stop'
 $temporary = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString())
 try {
     Reset-OwnedDirectory $temporary
+    $caller = (Get-Location).Path
+    $directoryContext = [pscustomobject]@{ Root = $temporary }
+    $observed = Invoke-AtReleaseRoot $directoryContext { (Get-Location).Path }
+    if ($observed -ne $temporary -or (Get-Location).Path -ne $caller) { throw 'Release root or caller location was incorrect after success.' }
+    $rejected = $false
+    try {
+        Invoke-AtReleaseRoot $directoryContext {
+            if ((Get-Location).Path -ne $temporary) { throw 'Release root was not selected.' }
+            throw 'Deliberate scoped-directory failure.'
+        }
+    } catch { $rejected = $_.Exception.Message -eq 'Deliberate scoped-directory failure.' }
+    if (!$rejected -or (Get-Location).Path -ne $caller) { throw 'The caller location was not restored after release failure.' }
     $context = [pscustomobject]@{ Version = '1.2.3'; Target = 'x86_64-pc-windows-msvc'; Commit = 'fixture' }
     $payload = Join-Path $temporary 'payload'
     Reset-OwnedDirectory $payload

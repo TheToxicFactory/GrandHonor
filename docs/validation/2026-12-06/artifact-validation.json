@@ -1,0 +1,243 @@
+{
+  "schema": 1,
+  "verified_at_utc": "2026-12-06T10:42:50.262199+00:00",
+  "run_id": 47638150179,
+  "branch_head": "1e11a17a307fc1be5cb55f2f3b8cab07baef1f12",
+  "actual_checkout_commit": "fda352e0240d9cbd982bb269d92c1025b3c56eae",
+  "source_tree_checkpoint": "6bd3c11",
+  "version": "2.8.3",
+  "target": "x86_64-pc-windows-msvc",
+  "signing": "unsigned",
+  "outer_artifact_digests": [
+    {
+      "name": "GrandHonor-QA-1e11a17.zip",
+      "sha256": "d323a80084bd26fb3f9cacc8aefab7b7bc41bbc36bee75db82182dc2cc63a4d6",
+      "matched": true
+    },
+    {
+      "name": "GrandHonor-2.8.3-candidate-1e11a17.zip",
+      "sha256": "6a92859469687026c7d7ae0db21217d01bdb25d5b311bd7d7111a204cfb609e5",
+      "matched": true
+    }
+  ],
+  "release_checksums": [
+    {
+      "name": "GrandHonor-Setup-x64.exe",
+      "sha256": "00abd4b246799acefa2d3dd0c2cda1b10eac5cffa237b9532861d6bda5a8baa0",
+      "matched": true
+    },
+    {
+      "name": "GrandHonor-win-x64.zip",
+      "sha256": "95ecebfff0f95ab7f3978c65ffef74eac2dd035b2b4a260e1048ae93eae624d3",
+      "matched": true
+    },
+    {
+      "name": "GrandHonor-sbom.cdx.json",
+      "sha256": "c60b945607232a41e51de5590dc9f04562da54c6b68ebb166480fb6a57701288",
+      "matched": true
+    },
+    {
+      "name": "dependency-audit.json",
+      "sha256": "7baa758bd3e89bedb1126a4aa046e1d48bf3772ad8b41637b3011439940ea628",
+      "matched": true
+    },
+    {
+      "name": "release-provenance.json",
+      "sha256": "10674a79c0f044e7505bc3d6f5b3d594a23191e65593f98da3ef70e95da5ef57",
+      "matched": true
+    }
+  ],
+  "provenance_artifact_hashes_and_sizes_verified": true,
+  "source_lock_policy_toolchain_verified": true,
+  "audit_age_at_finalization_seconds": 511.776608,
+  "audit_vulnerabilities": 0,
+  "audit_informational_exceptions": 11,
+  "audit_blockers": 0,
+  "zip_files_verified": 806,
+  "zip_exact_manifest_membership": true,
+  "payload_manifest_matches_provenance": true,
+  "payload_pe_checks": {
+    "GrandHonor.exe": {
+      "machine": "x64",
+      "certificate_table_size": 0,
+      "sha256": "c6fe4569d06454ca6f5cac15fa60bfa50b00f95e6da30c8c844f4cfb6337eddb"
+    },
+    "GrandHonor.Panel.exe": {
+      "machine": "x64",
+      "certificate_table_size": 0,
+      "sha256": "0a5d1fa8017010892dbf54e966b83afb9ba689fcc107c7b7b9d0197b28ef58da"
+    }
+  },
+  "sbom_component_count": 441,
+  "video_component_and_executable_absent": true,
+  "upstream_notice_exceptions": [
+    {
+      "package": "mac",
+      "version": "0.1.1"
+    },
+    {
+      "package": "seahash",
+      "version": "4.1.0"
+    }
+  ],
+  "lifecycle": {
+    "cases": [
+      {
+        "id": "clean_install",
+        "status": "passed",
+        "comparedPayloadFiles": 806,
+        "registration": {
+          "DisplayVersion": "2.8.3",
+          "InstallLocation": "C:\\Program Files\\GrandHonor\\",
+          "UninstallString": "\"C:\\Program Files\\GrandHonor\\unins000.exe\""
+        },
+        "shortcut": "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\GrandHonor 2.8.3.lnk",
+        "settingsPreserved": true
+      },
+      {
+        "id": "repair_missing_panel",
+        "status": "passed",
+        "comparedPayloadFiles": 806,
+        "registration": {
+          "DisplayVersion": "2.8.3",
+          "InstallLocation": "C:\\Program Files\\GrandHonor\\",
+          "UninstallString": "\"C:\\Program Files\\GrandHonor\\unins000.exe\""
+        },
+        "shortcut": "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\GrandHonor 2.8.3.lnk",
+        "settingsPreserved": true
+      },
+      {
+        "id": "uninstall_refused_with_recovery_preserved",
+        "status": "passed",
+        "comparedPayloadFiles": 806,
+        "registration": {
+          "DisplayVersion": "2.8.3",
+          "InstallLocation": "C:\\Program Files\\GrandHonor\\",
+          "UninstallString": "\"C:\\Program Files\\GrandHonor\\unins000.exe\""
+        },
+        "shortcut": "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\GrandHonor 2.8.3.lnk",
+        "settingsPreserved": true
+      },
+      {
+        "id": "uninstall",
+        "status": "passed",
+        "registrationRemoved": true,
+        "shortcutsRemoved": true,
+        "settingsPreserved": true
+      }
+    ],
+    "refused_uninstall_exit_code": 1,
+    "blocked_log_contains_no_file_or_directory_deletion": true,
+    "final_removed_all": true,
+    "restart_required": false,
+    "not_covered": [
+      "A/B application update and rollback",
+      "startup failure",
+      "cancel",
+      "disk-full",
+      "partial copy",
+      "Explorer restart",
+      "firmware",
+      "physical Windows 11 acceptance"
+    ],
+    "logs": {
+      "install.log": {
+        "sha256": "0cec711bbcc42f2593bd547cc94f202a767cedc3ebe31ba46c7527ad1946f31d",
+        "lines": 4549
+      },
+      "repair.log": {
+        "sha256": "d510bc879296be89d0d0d2565a83769b2f0f897a79d6c9e8b6ab6e7068494018",
+        "lines": 5723
+      },
+      "uninstall-blocked.log": {
+        "sha256": "da75489894a5f3c0be44dd2be44fae707eb57f7106152e3bb4b943ce43fed3e1",
+        "lines": 61
+      },
+      "uninstall.log": {
+        "sha256": "2419ff53ea522a2181a3e562a6e25bc326cc3f752962be1a888caa81bcc1283d",
+        "lines": 1308
+      }
+    }
+  },
+  "panel_and_corrected_resource_checks": [
+    {
+      "tab": "battery",
+      "pid": 2832,
+      "normal_exit_code": 0,
+      "raw_samples": 16,
+      "valid_intervals": 15,
+      "duration_seconds": 15.198677,
+      "weighted_mean_machine_cpu_percent": 5.734291347129256,
+      "fractional_cpu_delta_present": true,
+      "max_working_set_bytes": 47771648.0,
+      "png_sha256": "713a8e8ad77fed4a8b7e6159b85014a512dec02aa2422847d572785fbe2039b9",
+      "png_visual_review": "performed separately by root"
+    },
+    {
+      "tab": "display",
+      "pid": 2948,
+      "normal_exit_code": 0,
+      "raw_samples": 16,
+      "valid_intervals": 15,
+      "duration_seconds": 15.1237304,
+      "weighted_mean_machine_cpu_percent": 0.10332678522563858,
+      "fractional_cpu_delta_present": true,
+      "max_working_set_bytes": 43917312.0,
+      "png_sha256": "7f364416434ab2981a69bc9cd2a792e86f18ec1598932e1768ac2638582070e4",
+      "png_visual_review": "performed separately by root"
+    },
+    {
+      "tab": "keyboard",
+      "pid": 7060,
+      "normal_exit_code": 0,
+      "raw_samples": 16,
+      "valid_intervals": 15,
+      "duration_seconds": 15.0933441,
+      "weighted_mean_machine_cpu_percent": 0.07765078613142348,
+      "fractional_cpu_delta_present": true,
+      "max_working_set_bytes": 44158976.0,
+      "png_sha256": "46a1c67aaf96237e153d653b75f0ff670ba74be683c3f8f1d00b6ad04cc11547",
+      "png_visual_review": "performed separately by root"
+    },
+    {
+      "tab": "touchpad",
+      "pid": 8412,
+      "normal_exit_code": 0,
+      "raw_samples": 16,
+      "valid_intervals": 15,
+      "duration_seconds": 15.1396558,
+      "weighted_mean_machine_cpu_percent": 0.0,
+      "fractional_cpu_delta_present": false,
+      "max_working_set_bytes": 43712512.0,
+      "png_sha256": "ec6ee301109694222fb555b06ba36673cfef94b378c8f6eeb417eda78c93c62a",
+      "png_visual_review": "performed separately by root"
+    },
+    {
+      "tab": "drivers",
+      "pid": 5360,
+      "normal_exit_code": 0,
+      "raw_samples": 16,
+      "valid_intervals": 15,
+      "duration_seconds": 15.1021594,
+      "weighted_mean_machine_cpu_percent": 0.07760454563208208,
+      "fractional_cpu_delta_present": true,
+      "max_working_set_bytes": 43114496.0,
+      "png_sha256": "60c314d01f65ee7f79998294b29ac44ddca1e7a61d8915813fcfee189c160158",
+      "png_visual_review": "performed separately by root"
+    },
+    {
+      "tab": "settings",
+      "pid": 5060,
+      "normal_exit_code": 0,
+      "raw_samples": 16,
+      "valid_intervals": 15,
+      "duration_seconds": 15.0954266,
+      "weighted_mean_machine_cpu_percent": 0.025879776929805195,
+      "fractional_cpu_delta_present": true,
+      "max_working_set_bytes": 44400640.0,
+      "png_sha256": "683391db92102d51f1023a5975c945ff481f82ac6e8d1bb64179341bf4ba1831",
+      "png_visual_review": "performed separately by root"
+    }
+  ],
+  "scope": "Artifact integrity and consistency of recorded Windows VM acceptance. No physical HONOR, energy or Windows 11 acceptance claim."
+}

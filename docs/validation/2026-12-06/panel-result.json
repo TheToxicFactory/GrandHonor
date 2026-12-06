@@ -1,0 +1,152 @@
+{
+  "schemaVersion": 1,
+  "fixture": true,
+  "panel": "D:\\a\\GrandHonor\\GrandHonor\\dist\\GrandHonor\\GrandHonor.Panel.exe",
+  "panelSha256": "0a5d1fa8017010892dbf54e966b83afb9ba689fcc107c7b7b9d0197b28ef58da",
+  "warmupSeconds": 2,
+  "resourceSampleSeconds": 15,
+  "scope": "Real GPUI process/window with synthetic data; no host, firmware, Win11-specific or Narrator verification",
+  "reviewRequired": "Screenshots require human visual review; color sampling only rejects blank frames",
+  "os": "Microsoft Windows NT 10.0.26100.0",
+  "status": "passed",
+  "cases": [
+    {
+      "tab": "battery",
+      "status": "passed",
+      "fixture": true,
+      "panelPid": 2832,
+      "requests": 5,
+      "externalChange": true,
+      "capture": {
+        "path": "D:\\a\\GrandHonor\\GrandHonor\\obj\\qa\\panel\\fixture-battery.png",
+        "method": "PrintWindow",
+        "width": 860,
+        "height": 680,
+        "sampledColors": 25
+      },
+      "resources": {
+        "summary": "D:\\a\\GrandHonor\\GrandHonor\\obj\\qa\\panel\\resources-battery\\summary.json",
+        "samples": "D:\\a\\GrandHonor\\GrandHonor\\obj\\qa\\panel\\resources-battery\\samples.csv",
+        "durationSeconds": 15.198677
+      },
+      "close": "normal",
+      "error": null,
+      "panelExitCode": 0
+    },
+    {
+      "tab": "display",
+      "status": "passed",
+      "fixture": true,
+      "panelPid": 2948,
+      "requests": 3,
+      "externalChange": true,
+      "capture": {
+        "path": "D:\\a\\GrandHonor\\GrandHonor\\obj\\qa\\panel\\fixture-display.png",
+        "method": "PrintWindow",
+        "width": 860,
+        "height": 680,
+        "sampledColors": 19
+      },
+      "resources": {
+        "summary": "D:\\a\\GrandHonor\\GrandHonor\\obj\\qa\\panel\\resources-display\\summary.json",
+        "samples": "D:\\a\\GrandHonor\\GrandHonor\\obj\\qa\\panel\\resources-display\\samples.csv",
+        "durationSeconds": 15.1237304
+      },
+      "close": "normal",
+      "error": null,
+      "panelExitCode": 0
+    },
+    {
+      "tab": "keyboard",
+      "status": "passed",
+      "fixture": true,
+      "panelPid": 7060,
+      "requests": 3,
+      "externalChange": true,
+      "capture": {
+        "path": "D:\\a\\GrandHonor\\GrandHonor\\obj\\qa\\panel\\fixture-keyboard.png",
+        "method": "PrintWindow",
+        "width": 860,
+        "height": 680,
+        "sampledColors": 28
+      },
+      "resources": {
+        "summary": "D:\\a\\GrandHonor\\GrandHonor\\obj\\qa\\panel\\resources-keyboard\\summary.json",
+        "samples": "D:\\a\\GrandHonor\\GrandHonor\\obj\\qa\\panel\\resources-keyboard\\samples.csv",
+        "durationSeconds": 15.0933441
+      },
+      "close": "normal",
+      "error": null,
+      "panelExitCode": 0
+    },
+    {
+      "tab": "touchpad",
+      "status": "passed",
+      "fixture": true,
+      "panelPid": 8412,
+      "requests": 3,
+      "externalChange": true,
+      "capture": {
+        "path": "D:\\a\\GrandHonor\\GrandHonor\\obj\\qa\\panel\\fixture-touchpad.png",
+        "method": "PrintWindow",
+        "width": 860,
+        "height": 680,
+        "sampledColors": 25
+      },
+      "resources": {
+        "summary": "D:\\a\\GrandHonor\\GrandHonor\\obj\\qa\\panel\\resources-touchpad\\summary.json",
+        "samples": "D:\\a\\GrandHonor\\GrandHonor\\obj\\qa\\panel\\resources-touchpad\\samples.csv",
+        "durationSeconds": 15.1396558
+      },
+      "close": "normal",
+      "error": null,
+      "panelExitCode": 0
+    },
+    {
+      "tab": "drivers",
+      "status": "passed",
+      "fixture": true,
+      "panelPid": 5360,
+      "requests": 3,
+      "externalChange": true,
+      "capture": {
+        "path": "D:\\a\\GrandHonor\\GrandHonor\\obj\\qa\\panel\\fixture-drivers.png",
+        "method": "PrintWindow",
+        "width": 860,
+        "height": 680,
+        "sampledColors": 21
+      },
+      "resources": {
+        "summary": "D:\\a\\GrandHonor\\GrandHonor\\obj\\qa\\panel\\resources-drivers\\summary.json",
+        "samples": "D:\\a\\GrandHonor\\GrandHonor\\obj\\qa\\panel\\resources-drivers\\samples.csv",
+        "durationSeconds": 15.1021594
+      },
+      "close": "normal",
+      "error": null,
+      "panelExitCode": 0
+    },
+    {
+      "tab": "settings",
+      "status": "passed",
+      "fixture": true,
+      "panelPid": 5060,
+      "requests": 3,
+      "externalChange": true,
+      "capture": {
+        "path": "D:\\a\\GrandHonor\\GrandHonor\\obj\\qa\\panel\\fixture-settings.png",
+        "method": "PrintWindow",
+        "width": 860,
+        "height": 680,
+        "sampledColors": 28
+      },
+      "resources": {
+        "summary": "D:\\a\\GrandHonor\\GrandHonor\\obj\\qa\\panel\\resources-settings\\summary.json",
+        "samples": "D:\\a\\GrandHonor\\GrandHonor\\obj\\qa\\panel\\resources-settings\\samples.csv",
+        "durationSeconds": 15.0954266
+      },
+      "close": "normal",
+      "error": null,
+      "panelExitCode": 0
+    }
+  ]
+}

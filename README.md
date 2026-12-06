@@ -17,9 +17,11 @@ Fn keys, battery care, fans and sensors, display colour and drivers — without 
 
 ### [⬇ Download GrandHonor](https://github.com/TheToxicFactory/GrandHonor/releases/latest)
 
-<img src="docs/images/overview.png" width="760" alt="GrandHonor tabs for power, touchpad and system settings">
+<img src="docs/images/fixture-display.png" width="760" alt="GrandHonor 2.8.3 panel with clearly labelled synthetic data">
 
 </div>
+
+**2.8.3 stabilization candidate:** changes, verified builds and acceptance status are tracked in [PR #1](https://github.com/TheToxicFactory/GrandHonor/pull/1). Publishing a new public release is a separate step.
 
 ## Why GrandHonor
 
@@ -44,13 +46,13 @@ HONOR PC Manager shows ads, feels heavy and often misbehaves — yet without it 
 
 ## Screenshots
 
-These images illustrate the earlier interface, not the current candidate’s acceptance. Synthetic QA captures are explicitly labelled; physical-device checks remain separate.
+These are captures of the actual 2.8.3 panel running with explicitly labelled synthetic data. They show the interface, not measured hardware behavior. The [validation record](docs/validation/2026-12-06/README.md) identifies the binary and test scope.
 
 <table>
   <tr>
-    <td><img src="docs/images/power.png" alt="Power tab"></td>
-    <td><img src="docs/images/display.png" alt="Display tab"></td>
-    <td><img src="docs/images/keyboard.png" alt="Keyboard tab"></td>
+    <td><img src="docs/images/fixture-battery.png" alt="Power tab"></td>
+    <td><img src="docs/images/fixture-display.png" alt="Display tab"></td>
+    <td><img src="docs/images/fixture-keyboard.png" alt="Keyboard tab"></td>
   </tr>
   <tr>
     <td align="center"><sub>Power and sensors</sub></td>
@@ -58,9 +60,9 @@ These images illustrate the earlier interface, not the current candidate’s acc
     <td align="center"><sub>Backlight and keys</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/images/drivers.png" alt="Drivers tab"></td>
-    <td><img src="docs/images/touchpad.png" alt="Touchpad tab"></td>
-    <td><img src="docs/images/system.png" alt="System tab"></td>
+    <td><img src="docs/images/fixture-drivers.png" alt="Drivers tab"></td>
+    <td><img src="docs/images/fixture-touchpad.png" alt="Touchpad tab"></td>
+    <td><img src="docs/images/fixture-settings.png" alt="System tab"></td>
   </tr>
   <tr>
     <td align="center"><sub>Drivers and device check</sub></td>

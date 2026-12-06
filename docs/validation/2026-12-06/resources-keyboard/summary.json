@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 2,
+  "scenario": "synthetic-panel-open-keyboard",
+  "startUtc": "2026-12-06T10:33:06.8785610Z",
+  "durationSeconds": 15.0933441,
+  "os": "Microsoft Windows NT 10.0.26100.0",
+  "logicalProcessors": 4,
+  "powerShellVersion": "7.6.10",
+  "scope": "Process CPU/memory/handle/thread samples only; no energy, GPU or Modern Standby measurement",
+  "cpuDefinition": "Core percent: fractional delta CPU seconds / wall seconds * 100. Machine percent: core percent / logical processors. Summary is weighted by measured interval duration.",
+  "processes": [
+    {
+      "ProcessId": 7060,
+      "Name": "GrandHonor.Panel",
+      "StartUtc": "2026-12-06T10:33:01.8602405Z",
+      "Samples": 16,
+      "ObservedExit": false,
+      "MeanMachineCpuPercent": 0.07765078613142348,
+      "MaxWorkingSetBytes": 44158976.0,
+      "MaxPrivateBytes": 31899648.0,
+      "HandleDelta": 0,
+      "ThreadDelta": 0
+    }
+  ]
+}

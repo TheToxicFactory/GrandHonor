@@ -124,7 +124,18 @@ function Assert-Payload($Context, [string]$Directory) {
     return $manifest
 }
 
+function Invoke-AtReleaseRoot($Context, [scriptblock]$Action) {
+    # --manifest-path does not change Cargo's config discovery or rustup's
+    # directory-based toolchain selection. Keep the caller's location intact.
+    Push-Location -LiteralPath $Context.Root
+    try { & $Action } finally { Pop-Location }
+}
+
 function New-ReleasePayload($Context) {
+    Invoke-AtReleaseRoot $Context { New-ReleasePayloadAtRoot $Context }
+}
+
+function New-ReleasePayloadAtRoot($Context) {
     $null = New-Item -ItemType Directory -Path $Context.Obj -Force
     $target = Join-Path $Context.TargetDirectory "$($Context.Target)/release"
     $arguments = @('build', '--locked', '--release', '--manifest-path', $Context.Manifest, '--target', $Context.Target, '--target-dir', $Context.TargetDirectory)

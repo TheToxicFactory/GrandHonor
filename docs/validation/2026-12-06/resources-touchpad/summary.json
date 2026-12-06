@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 2,
+  "scenario": "synthetic-panel-open-touchpad",
+  "startUtc": "2026-12-06T10:33:27.1251366Z",
+  "durationSeconds": 15.1396558,
+  "os": "Microsoft Windows NT 10.0.26100.0",
+  "logicalProcessors": 4,
+  "powerShellVersion": "7.6.10",
+  "scope": "Process CPU/memory/handle/thread samples only; no energy, GPU or Modern Standby measurement",
+  "cpuDefinition": "Core percent: fractional delta CPU seconds / wall seconds * 100. Machine percent: core percent / logical processors. Summary is weighted by measured interval duration.",
+  "processes": [
+    {
+      "ProcessId": 8412,
+      "Name": "GrandHonor.Panel",
+      "StartUtc": "2026-12-06T10:33:22.0732599Z",
+      "Samples": 16,
+      "ObservedExit": false,
+      "MeanMachineCpuPercent": 0.0,
+      "MaxWorkingSetBytes": 43712512.0,
+      "MaxPrivateBytes": 32010240.0,
+      "HandleDelta": 2,
+      "ThreadDelta": 1
+    }
+  ]
+}

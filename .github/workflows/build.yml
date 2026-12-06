@@ -68,7 +68,12 @@ jobs:
       - name: Check resource collector on its own PowerShell process
         run: ./tools/qa/measure_resources.ps1 -TargetProcessId $PID -Scenario ci-script-selfcheck -DurationSeconds 2 -OutputDirectory obj/qa/resources-selfcheck
       - name: Build one x64 payload and ZIP
-        run: ./build.ps1
+        run: |
+          # Exercise the supported entry point from outside the checkout. The
+          # builder must still use rust-toolchain.toml and .cargo/config.toml.
+          $buildScript = Join-Path $env:GITHUB_WORKSPACE 'build.ps1'
+          Push-Location -LiteralPath $env:RUNNER_TEMP
+          try { & $buildScript } finally { Pop-Location }
       - name: Run core, panel and host tests
         run: cargo test -p grandhonor-core -p grandhonor-panel -p grandhonor --locked --target x86_64-pc-windows-msvc
       - name: Native panel smoke with synthetic state

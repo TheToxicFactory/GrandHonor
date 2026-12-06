@@ -8,7 +8,7 @@ Use Tab/Shift+Tab and Enter/Space to navigate controls, open **All sensors**, pi
 
 Short notices use the taskbar edge of the current monitor: below a top taskbar or above a bottom taskbar. **System → On-screen notices** controls them. With Windows animations off, the panel and notices appear immediately.
 
-The images below illustrate an earlier interface. They are not acceptance evidence for this candidate; current synthetic screenshots are explicitly labelled as fixtures.
+Panel captures below show the actual 2.8.3 candidate with clearly labelled synthetic data. See the [validation record](validation/2026-12-06/README.md). The on-screen notice image directly below is historical; a current physical OSD capture remains part of device acceptance.
 
 <img src="images/osd.png" width="460" alt="On-screen notices">
 
@@ -16,7 +16,7 @@ The images below illustrate an earlier interface. They are not acceptance eviden
 
 ## ⚡ Power
 
-<img src="images/power.png" width="380" align="right" alt="Power tab">
+<img src="images/fixture-battery.png" width="380" align="right" alt="Power tab">
 
 **Sensors** refresh while the Power page is visible. The battery percentage, source and current charge mode remain separate from adapter watts. The summary shows available temperatures, fans, power and usage; **All sensors** expands the remaining readings. Layout adapts to the available width rather than assigning a fixed row number. Use a pin button or the context menu on an eligible reading to show it in the tray. A dash means no fresh reading. Counter availability is independent: missing package energy does not hide an available CPU clock or GPU-memory counter. Battery values can update more slowly than processor samples.
 
@@ -48,7 +48,7 @@ The title shows **battery health** (capacity against the original), charge cycle
 
 ## 🖥 Display
 
-<img src="images/display.png" width="380" align="right" alt="Display tab">
+<img src="images/fixture-display.png" width="380" align="right" alt="Display tab">
 
 - **Refresh rate** — choose a supported rate for the built-in screen. The refresh-rate key switches it too.
 - **HDR** — switch HDR on the built-in display, choose an installed Windows HDR calibration profile, or turn on HDR on AC or while a chosen program runs. **Open HDR settings** opens the Windows page for SDR brightness, Auto HDR and calibration. With HDR on, Windows shows ordinary (SDR) apps and videos with lifted, greyish shadows. **Gamma 2.2 for SDR content** fixes this with a Windows display profile that GrandHonor makes for the built-in screen; your Windows HDR calibration stays in effect. Very dark parts of HDR videos and games also get a little deeper. Switching it off, or uninstalling GrandHonor, removes the profile. **SDR content brightness** sets how bright ordinary apps are while HDR is on, the same as the Windows slider.
@@ -71,7 +71,7 @@ In **Screen care**, drag the brightness slider to adjust the built-in screen. Op
 
 ## ⌨️ Keyboard
 
-<img src="images/keyboard.png" width="380" align="right" alt="Keyboard tab">
+<img src="images/fixture-keyboard.png" width="380" align="right" alt="Keyboard tab">
 
 - **Backlight level** — Off, Weak, Strong. The keyboard's own backlight key works as well.
 - **Turn off backlight after** — open the row showing the current value and choose 5 s to 5 min without typing, or Never.
@@ -84,7 +84,7 @@ In **Screen care**, drag the brightness slider to adjust the built-in screen. Op
 
 ## 🖱 Touchpad
 
-<img src="images/touchpad.png" width="380" align="right" alt="Touchpad tab">
+<img src="images/fixture-touchpad.png" width="380" align="right" alt="Touchpad tab">
 
 - **Haptic feedback** — how strong the touchpad's click feels.
 - **Brightness and volume at the edges** — slide along the left edge for screen brightness, along the right edge for volume.
@@ -97,7 +97,7 @@ In **Screen care**, drag the brightness slider to adjust the built-in screen. Op
 
 ## 🧰 Drivers
 
-<img src="images/drivers.png" width="380" align="right" alt="Drivers tab">
+<img src="images/fixture-drivers.png" width="380" align="right" alt="Drivers tab">
 
 A driver scan can be complete, partial or failed; a partial result names the unchecked categories and keeps successful results. An installer timeout means it may still be running. GrandHonor retains its working files and busy state until the tracked process tree exits; do not start a competing installation.
 
@@ -119,7 +119,7 @@ A driver scan can be complete, partial or failed; a partial result names the unc
 
 ## ⚙️ System
 
-<img src="images/system.png" width="380" align="right" alt="System tab">
+<img src="images/fixture-settings.png" width="380" align="right" alt="System tab">
 
 - **Tray readings** are chosen in **Power → All sensors** using a pin button or the context menu; the controls also support Tab and Enter/Space.
 

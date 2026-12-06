@@ -8,7 +8,7 @@ Stabilization candidate. Not published; physical HONOR and final desktop accepta
 - Restore application registration and shortcuts with rollback, recover interrupted backup swaps, and clean completed update staging without deleting active handoffs.
 - Refresh an open panel after external changes; bind pending/rendered actions to stable identities and reject stale requests. Add keyboard access, a pinned window, persistent battery percentage and applied/recovery details.
 - Fit the panel to the actual work area and place notices at the taskbar edge, including a top taskbar.
-- Validate truncated ZIP/ZIP64 records and bound imported settings and IPC frames. Keep independent telemetry available when one counter is absent.
+- Validate truncated ZIP/ZIP64 records and bound imported settings and IPC frames. Keep independent telemetry available when one counter is absent. Reject malformed stored settings without replacing recovery records; serialize fresh file reads and registry mirroring for writers.
 - Build one explicit x64 payload for ZIP and Setup; generate version resources, dependency/license inventory, digests and provenance; support optional verified signing in the correct order.
 - Require hardware-independent host tests on Windows, add real-panel synthetic smoke and disposable installation checks, and document repeatable device/resource acceptance.
 - Keep the unshipped video experiment outside default builds and close VPL sessions on initialization failure.

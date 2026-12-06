@@ -1,3 +1,6 @@
 # Preserve the exact upstream bytes referenced by the licence provenance manifest.
 # Windows core.autocrlf must not rewrite these pinned inputs during checkout.
 tools/release/upstream-licenses/** -text
+
+# Keep captured Windows JSON/CSV and release evidence byte-for-byte, including CRLF.
+docs/validation/** -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

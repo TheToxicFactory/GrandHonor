@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "source_head": "1e11a17a307fc1be5cb55f2f3b8cab07baef1f12",
+  "ci_merge_commit": "fda352e0240d9cbd982bb269d92c1025b3c56eae",
+  "workflow_run": 47638150179,
+  "duration_seconds": 15,
+  "warmup_seconds": 2,
+  "logical_processors": 4,
+  "late_window_definition": "Rows whose Seconds >= 10; weighted by actual IntervalSeconds, approximately the last 5–6 seconds. No extrapolation to laptop energy or sustained idle.",
+  "late_cpu_formula": "100 * sum(CpuDeltaSeconds) / sum(IntervalSeconds) / logicalProcessors",
+  "scope": "Short real Panel.exe synthetic-provider samples on Windows CI. No host, GPU, laptop energy or long-run leak conclusion.",
+  "cases": [
+    {
+      "tab": "battery",
+      "whole_mean_machine_cpu_percent": 5.734291347129256,
+      "late_mean_machine_cpu_percent": 0.19315782765184084,
+      "max_working_set_mib": 45.55859375,
+      "max_private_mib": 39.203125,
+      "handle_delta": 2,
+      "thread_delta": 1
+    },
+    {
+      "tab": "display",
+      "whole_mean_machine_cpu_percent": 0.1033267852256386,
+      "late_mean_machine_cpu_percent": 0.12916057628051697,
+      "max_working_set_mib": 41.8828125,
+      "max_private_mib": 29.4140625,
+      "handle_delta": 4,
+      "thread_delta": 2
+    },
+    {
+      "tab": "keyboard",
+      "whole_mean_machine_cpu_percent": 0.07765078613142348,
+      "late_mean_machine_cpu_percent": 0.06480236154818893,
+      "max_working_set_mib": 42.11328125,
+      "max_private_mib": 30.421875,
+      "handle_delta": 0,
+      "thread_delta": 0
+    },
+    {
+      "tab": "touchpad",
+      "whole_mean_machine_cpu_percent": 0.0,
+      "late_mean_machine_cpu_percent": 0.0,
+      "max_working_set_mib": 41.6875,
+      "max_private_mib": 30.52734375,
+      "handle_delta": 2,
+      "thread_delta": 1
+    },
+    {
+      "tab": "drivers",
+      "whole_mean_machine_cpu_percent": 0.07760454563208208,
+      "late_mean_machine_cpu_percent": 0.06463309054069716,
+      "max_working_set_mib": 41.1171875,
+      "max_private_mib": 29.27734375,
+      "handle_delta": 2,
+      "thread_delta": 1
+    },
+    {
+      "tab": "settings",
+      "whole_mean_machine_cpu_percent": 0.025879776929805195,
+      "late_mean_machine_cpu_percent": 0.06470958487399435,
+      "max_working_set_mib": 42.34375,
+      "max_private_mib": 29.5625,
+      "handle_delta": 2,
+      "thread_delta": 1
+    }
+  ]
+}

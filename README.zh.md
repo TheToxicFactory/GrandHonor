@@ -17,9 +17,11 @@ Fn 键、电池养护、风扇与传感器、屏幕色彩与驱动 —— 无需
 
 ### [⬇ 下载 GrandHonor](https://github.com/TheToxicFactory/GrandHonor/releases/latest)
 
-<img src="docs/images/overview.png" width="760" alt="GrandHonor 的电源、触控板和系统设置页面">
+<img src="docs/images/fixture-display.png" width="760" alt="GrandHonor 2.8.3 面板，含明确标记的模拟数据">
 
 </div>
+
+**2.8.3 稳定性候选版本：** 改动、已验证的构建和验收状态见 [PR #1](https://github.com/TheToxicFactory/GrandHonor/pull/1)。公开发布新版本是单独的步骤。
 
 ## 为什么选择 GrandHonor
 
@@ -44,13 +46,13 @@ Fn 键、电池养护、风扇与传感器、屏幕色彩与驱动 —— 无需
 
 ## 截图
 
-这些图片展示旧界面，不表示当前候选版本已通过验收。模拟数据截图会明确标记；真实设备测试单独记录。
+下方图片来自实际运行的 2.8.3 面板，数据明确标记为模拟数据。图片展示界面，不代表硬件测试结果。具体版本、文件哈希和测试范围见[验证记录](docs/validation/2026-12-06/README.md)。
 
 <table>
   <tr>
-    <td><img src="docs/images/power.png" alt="电源"></td>
-    <td><img src="docs/images/display.png" alt="显示"></td>
-    <td><img src="docs/images/keyboard.png" alt="键盘"></td>
+    <td><img src="docs/images/fixture-battery.png" alt="电源"></td>
+    <td><img src="docs/images/fixture-display.png" alt="显示"></td>
+    <td><img src="docs/images/fixture-keyboard.png" alt="键盘"></td>
   </tr>
   <tr>
     <td align="center"><sub>电源和传感器</sub></td>
@@ -58,9 +60,9 @@ Fn 键、电池养护、风扇与传感器、屏幕色彩与驱动 —— 无需
     <td align="center"><sub>背光和按键</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/images/drivers.png" alt="驱动"></td>
-    <td><img src="docs/images/touchpad.png" alt="触控板"></td>
-    <td><img src="docs/images/system.png" alt="系统"></td>
+    <td><img src="docs/images/fixture-drivers.png" alt="驱动"></td>
+    <td><img src="docs/images/fixture-touchpad.png" alt="触控板"></td>
+    <td><img src="docs/images/fixture-settings.png" alt="系统"></td>
   </tr>
   <tr>
     <td align="center"><sub>驱动和设备检查</sub></td>
