@@ -1,0 +1,13 @@
+
+running 8 tests
+test thermal_worker::tests::regulator_recovery_requires_three_cool_ticks ... ok
+test thermal_worker::tests::entering_maximum_clears_an_existing_or_unconfirmed_cap ... ok
+test thermal_worker::tests::maximum_retries_the_profile_without_sampling_or_disabling_boost ... ok
+test thermal_worker::tests::pause_discards_in_flight_measurement_and_stop_restores ... ok
+test thermal_worker::tests::failed_initial_profile_retries_without_a_hot_temperature ... ok
+test thermal_worker::tests::source_switch_keeps_cleanup_of_a_failed_unconfirmed_cap ... ok
+test thermal_worker::tests::failed_cap_is_reconciled_after_the_cpu_cools ... ok
+test thermal_worker::tests::stop_during_sensor_read_has_only_a_final_restore ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

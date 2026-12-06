@@ -113,7 +113,7 @@ Fn 键、电池养护、风扇与传感器、屏幕色彩与驱动 —— 无需
 
 ## 开发与验收
 
-[构建](docs/development.md) · [架构](docs/architecture.md) · [测试](docs/testing.md) · [发布](docs/release.md) · [稳定性任务状态](docs/stabilization.ru.md)
+[构建](docs/development.md) · [架构](docs/architecture.md) · [测试](docs/testing.md) · [发布](docs/release.md) · [稳定性任务状态](docs/stabilization.ru.md) · [电源、界面、视频与 NFC 审查](docs/deep-review-2026-12-06.ru.md)
 
 上方下载链接仍指向已发布版本。本分支的更改在验收完成前属于稳定性候选版本。
 

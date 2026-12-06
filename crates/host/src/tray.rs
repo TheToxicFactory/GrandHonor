@@ -298,21 +298,13 @@ pub fn run_tray_loop(activation_event: HANDLE, open_panel_at_start: bool) -> i32
     start_activation_listener(&runtime, activation_event);
     start_hardware_services(runtime.clone());
 
-    // Start-up work (WMI connections, HID discovery, settings restore) finishes within
-    // seconds; afterwards hand the pages it touched back to Windows. One-shot, not a timer.
+    // The host handles short events; request economical scheduling for this process.
     crate::footprint::enter_efficiency_mode();
     // A fresh copy of the user's settings at every start (see settings_transfer.rs).
     let _ = std::thread::Builder::new().name("settings-backup".into()).spawn(crate::settings_transfer::refresh_backup);
     crate::hw::cpu_limit::restore_original();
     crate::hw::power::restore_legacy_cpu_at_start();
     crate::presets::start();
-    let _ = std::thread::Builder::new()
-        .name("startup-trim".into())
-        .stack_size(64 * 1024)
-        .spawn(|| {
-            std::thread::sleep(std::time::Duration::from_secs(20));
-            crate::footprint::trim_working_set();
-        });
 
     if open_panel_at_start {
         unsafe {
@@ -774,8 +766,6 @@ fn restore_performance(rt: &Arc<AppRuntime>) {
     }
     if crate::hw::power::restore_performance_preference() {
         (rt.ctx.on_update_tray_icon)();
-        // The firmware call and the icon touched pages that stay unused while hidden.
-        crate::footprint::trim_working_set();
     }
 }
 
@@ -843,9 +833,6 @@ fn trigger_wake_recovery(rt: &Arc<AppRuntime>) {
             let t_bat = thread::spawn(move || rt_bat.battery_service.restore_after_resume(bat_gen));
             let _ = t_bl.join();
             let _ = t_bat.join();
-            // Recovery touched many pages (WMI, HID, display); give them back (the panel is
-            // its own process, so this costs it nothing).
-            crate::footprint::trim_working_set();
         })
         .ok();
 }
@@ -907,7 +894,7 @@ fn shutdown_runtime(rt: &Arc<AppRuntime>) {
     let _ = thread::Builder::new().name("exit-watchdog".into()).stack_size(64 * 1024).spawn(|| {
         thread::sleep(Duration::from_secs(5));
         crate::log::error("Quit took longer than 5 s; ending the process");
-        std::process::exit(0);
+        std::process::exit(1);
     });
     if rt.activation_event_raw != 0 {
         unsafe {
@@ -1275,7 +1262,6 @@ unsafe extern "system" fn wnd_proc(
                 rt_arc.touchpad_service.restart();
                 reapply_haptics();
                 reapply_gestures();
-                crate::footprint::trim_working_set();
             });
             LRESULT(0)
         }

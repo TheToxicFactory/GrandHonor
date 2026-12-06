@@ -175,6 +175,22 @@ impl Profile {
         }
     }
 
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Quiet => t("Снижает производительность CPU и расход устройств; программная температурная цель 50 °C. Это не лимит мощности в ваттах.",
+                "Reduces CPU performance and device power use; software temperature target 50 °C. This is not a wattage limit.",
+                "降低 CPU 性能和设备耗电；软件温度目标为 50 °C。这不是瓦数功率限制。"),
+            Self::Balanced => t("Компромисс скорости и расхода; программная температурная цель 60 °C.",
+                "Balances speed and energy use; software temperature target 60 °C.", "兼顾速度与耗电；软件温度目标为 60 °C。"),
+            Self::Performance => t("Запрашивает производительность Windows и HONOR; программная температурная цель 70 °C может ограничить длительную нагрузку.",
+                "Requests Windows and HONOR performance; a 70 °C software temperature target can limit sustained workloads.",
+                "请求 Windows 和 HONOR 高性能；70 °C 软件温度目标可能限制持续负载。"),
+            Self::Maximum => t("Максимальная запрошенная производительность без дополнительного температурного ограничения GrandHonor. Штатные лимиты и защита ноутбука остаются активны.",
+                "Highest requested performance without an added GrandHonor temperature cap. The laptop's own limits and protections remain active.",
+                "请求最高性能，不额外施加 GrandHonor 温度限制。笔记本自身的限制和保护仍然有效。"),
+        }
+    }
+
     pub fn next(self) -> Self {
         match self {
             Self::Quiet => Self::Balanced,
@@ -373,14 +389,44 @@ impl Applied {
             Some(t("Windows не подтвердила профиль", "Windows did not confirm the profile", "Windows 未确认配置"))
         } else if !self.cpu {
             Some(t("Не удалось применить параметры процессора", "Could not apply the processor settings", "无法应用处理器设置"))
-        } else if matches!(self.honor, HonorResult::Actual(HonorState::Performance))
-            || !matches!(self.profile, Profile::Performance | Profile::Maximum) && matches!(self.honor, HonorResult::Actual(_))
-        {
+        } else if honor_matches(self.profile, self.honor) {
             None
         } else {
             Some(self.honor.label())
         }
     }
+}
+
+fn honor_matches(profile: Profile, honor: HonorResult) -> bool {
+    matches!((profile, honor),
+        (Profile::Performance | Profile::Maximum, HonorResult::Actual(HonorState::Performance))
+        | (Profile::Quiet | Profile::Balanced, HonorResult::Actual(HonorState::Standard)))
+}
+
+/// A read-only view of the current source's Windows policy and firmware readback. The
+/// requested profile is not evidence that a package wattage limit was written or obeyed.
+pub fn applied_parameters() -> Vec<(String, String)> {
+    let _controller = CONTROL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut rows = vec![(t("Прямые лимиты PL1/PL2", "Direct PL1/PL2 limits", "直接 PL1/PL2 限制").into(),
+        t("Приложение не управляет ими: аппаратный бюджет задают прошивка и драйверы. Процент CPU не равен ваттам.",
+            "The app does not set them: firmware and drivers govern the hardware budget. CPU percentage is not watts.",
+            "应用不设置这些限制：硬件功率预算由固件和驱动控制。CPU 百分比不等于瓦数。").into())];
+    rows.push((t("Режим HONOR: чтение прошивки", "HONOR mode: firmware readback", "HONOR 模式：固件回读").into(),
+        read_honor().map_or_else(|| t("Не удалось подтвердить", "Could not confirm", "无法确认").into(),
+            |state| HonorResult::Actual(state).label().into())));
+    let Some(ac) = current_source() else {
+        rows.push((t("Источник питания", "Power source", "电源").into(),
+            t("Неизвестен; параметры CPU не определены", "Unknown; CPU parameters are unavailable", "未知；CPU 参数不可用").into()));
+        return rows;
+    };
+    rows.push((t("Программная температурная цель", "Software temperature target", "软件温度目标").into(),
+        match applied().map(|status| super::thermal::cap_celsius(status.profile)) {
+            Some(Some(cap)) => format!("{cap} °C"),
+            Some(None) => t("Нет дополнительного ограничения", "No additional cap", "无额外限制").into(),
+            None => t("Связанный профиль не активен", "Linked profile is not active", "联动配置未启用").into(),
+        }));
+    rows.extend(super::cpu_profile::policy_readback(ac));
+    rows
 }
 
 #[derive(Default)]
@@ -706,6 +752,18 @@ pub fn restore_performance_preference() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hunter_or_unknown_firmware_is_not_reported_as_a_successful_saver() {
+        for profile in Profile::ALL {
+            assert!(!honor_matches(profile, HonorResult::Unavailable));
+            assert!(!honor_matches(profile, HonorResult::Actual(HonorState::Hunter)));
+            let fast = matches!(profile, Profile::Performance | Profile::Maximum);
+            assert_eq!(honor_matches(profile, HonorResult::Actual(HonorState::Performance)), fast);
+            assert_eq!(honor_matches(profile, HonorResult::Actual(HonorState::Standard)), !fast);
+        }
+        assert_eq!(super::super::thermal::cap_celsius(Profile::Maximum), None);
+    }
 
     #[test]
     fn manual_scenario_choice_does_not_replace_the_base_profile() {

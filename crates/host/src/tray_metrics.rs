@@ -8,10 +8,16 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, PostMessageW};
 
-pub const LABELS: [(&str, &str, &str); 3] = [
+/// Bits 0–2 are the existing temperature/fan settings; new metrics append stable bits.
+pub const KEYS: [&str; 6] = ["cpu_temp", "battery_temp", "fans", "cpu_load", "gpu_load", "ram_load"];
+pub const ALL_MASK: u32 = (1 << KEYS.len()) - 1;
+pub const LABELS: [(&str, &str, &str); KEYS.len()] = [
     ("Температура процессора", "CPU temperature", "处理器温度"),
     ("Температура батареи", "Battery temperature", "电池温度"),
     ("Обороты вентиляторов", "Fan speed", "风扇转速"),
+    ("Загрузка процессора", "CPU utilization", "CPU 使用率"),
+    ("Загрузка графики", "GPU utilization", "GPU 使用率"),
+    ("Использование ОЗУ", "RAM usage", "内存使用率"),
 ];
 
 const FIRST_ID: u32 = 2;
@@ -49,6 +55,9 @@ pub fn request(hwnd: HWND, result_message: u32, tooltip: bool) {
                         // Icons: 1 = CPU temperature, 2 = battery temperature, 4 = fans.
                         sensors::refresh_tray_icons(mask & 1 != 0, mask & 4 != 0, mask & 2 != 0);
                     }
+                    if mask & 0b111000 != 0 {
+                        sensors::refresh_tray_loads(mask & 8 != 0, mask & 16 != 0, mask & 32 != 0);
+                    }
                     unsafe {
                         let _ = PostMessageW(Some(HWND(raw as *mut _)), result_message, WPARAM(tooltip as usize), LPARAM(0));
                     }
@@ -71,9 +80,16 @@ struct IconState {
     size: i32,
 }
 
+impl IconState {
+    fn same_image(self, other: Self, index: usize) -> bool {
+        self.dark == other.dark && self.size == other.size
+            && icon_text(index, self.value) == icon_text(index, other.value)
+    }
+}
+
 #[derive(Default)]
 pub struct Icons {
-    shown: [Option<IconState>; 3],
+    shown: [Option<IconState>; KEYS.len()],
     pub timer_active: bool,
 }
 
@@ -83,11 +99,15 @@ impl Icons {
     }
 
     pub fn explorer_restarted(&mut self) {
-        self.shown = [None; 3];
+        self.shown = [None; KEYS.len()];
     }
 
     pub fn refresh(&mut self, hwnd: HWND, callback: u32, mask: u32, dark: bool, size: i32) {
-        let readings = if display_on() { sensors::tray_readings() } else { [None; 3] };
+        let readings = if display_on() {
+            let [cpu, battery, fans] = sensors::tray_readings();
+            let [cpu_load, gpu_load, _, ram_load] = sensors::tray_load_readings();
+            [cpu, battery, fans, cpu_load.map(i32::from), gpu_load.map(i32::from), ram_load.map(i32::from)]
+        } else { [None; KEYS.len()] };
         for (index, (slot, value)) in self.shown.iter_mut().zip(readings).enumerate() {
             let mut data = NOTIFYICONDATAW {
                 cbSize: size_of::<NOTIFYICONDATAW>() as u32,
@@ -101,27 +121,32 @@ impl Icons {
                 }
                 continue;
             }
-            let value = if index == 2 { value.map(|rpm| (rpm + 50) / 100) } else { value };
             let next = IconState { value, dark, size };
             if *slot == Some(next) {
                 continue;
             }
-            let text = match next.value {
-                Some(tenths) if index == 2 => format!("{}.{}", tenths / 10, tenths % 10),
-                Some(degrees) => degrees.to_string(),
-                None => "-".into(),
-            };
-            let icon = crate::tray::create_icon_from_bgra(size, &pixels(size, dark, &text));
-            if icon.is_invalid() {
-                continue;
-            }
             let detail = match next.value {
-                Some(tenths) if index == 2 => format!("{} {}", tenths * 100, t("об/мин", "rpm", "转/分")),
+                Some(rpm) if index == 2 => format!("{rpm} {}", t("об/мин", "rpm", "转/分")),
+                Some(percent) if index >= 3 => format!("{percent}%"),
                 Some(degrees) => format!("{degrees} °C"),
                 None => t("Нет свежих данных", "No recent reading", "暂无最新读数").into(),
             };
             let (ru, en, zh) = LABELS[index];
             crate::tray::write_wide(&mut data.szTip, &format!("{} · {detail}", t(ru, en, zh)));
+            // RPM can vary while the compact kRPM glyph stays unchanged. Update its
+            // exact tooltip without allocating/rasterizing an identical HICON.
+            if slot.is_some_and(|previous| previous.same_image(next, index)) {
+                data.uFlags = NIF_TIP;
+                if unsafe { Shell_NotifyIconW(NIM_MODIFY, &data).as_bool() } {
+                    *slot = Some(next);
+                    continue;
+                }
+            }
+            let text = icon_text(index, next.value);
+            let icon = crate::tray::create_icon_from_bgra(size, &pixels(size, dark, &text));
+            if icon.is_invalid() {
+                continue;
+            }
             data.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
             data.uCallbackMessage = callback;
             data.hIcon = icon;
@@ -135,6 +160,17 @@ impl Icons {
                 *slot = Some(next);
             }
         }
+    }
+}
+
+fn icon_text(index: usize, value: Option<i32>) -> String {
+    match value {
+        Some(rpm) if index == 2 => {
+            let tenths = (rpm + 50) / 100;
+            format!("{}.{}", tenths / 10, tenths % 10)
+        }
+        Some(value) => value.to_string(),
+        None => "-".into(),
     }
 }
 
@@ -171,4 +207,34 @@ fn pixels(size: i32, dark: bool, text: &str) -> Vec<u32> {
         left += (width + 1) * scale;
     }
     pixels
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn added_load_icons_preserve_legacy_bits_and_percent_values() {
+        assert_eq!(&KEYS[..3], &["cpu_temp", "battery_temp", "fans"]);
+        assert_eq!(ALL_MASK & 7, 7);
+        assert_eq!(ALL_MASK, 63);
+        for index in 3..KEYS.len() {
+            assert_eq!(icon_text(index, Some(100)), "100");
+            assert_eq!(icon_text(index, Some(0)), "0");
+            assert_eq!(icon_text(index, None), "-");
+            assert_eq!(pixels(16, true, &icon_text(index, Some(100))).len(), 256);
+        }
+        assert_eq!(icon_text(2, Some(2_567)), "2.6");
+        assert_eq!(icon_text(0, Some(80)), "80");
+    }
+
+    #[test]
+    fn small_rpm_changes_only_refresh_tooltip_until_glyph_changes() {
+        let previous = IconState { value: Some(2_567), dark: true, size: 16 };
+        assert!(previous.same_image(IconState { value: Some(2_590), ..previous }, 2));
+        assert!(!previous.same_image(IconState { value: Some(2_650), ..previous }, 2));
+        assert!(!previous.same_image(IconState { dark: false, ..previous }, 2));
+        assert!(!previous.same_image(IconState { size: 20, ..previous }, 2));
+        assert!(!previous.same_image(IconState { value: None, ..previous }, 2));
+    }
 }

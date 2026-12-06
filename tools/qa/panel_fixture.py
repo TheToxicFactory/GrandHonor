@@ -40,6 +40,8 @@ state = {
     'brightness': 65, 'backlight': 1, 'schedule': False, 'haptic': 1,
     'edge_brightness': True, 'edge_volume': True, 'scrub': False,
     'pin_cpu_temp': False, 'pin_battery_temp': False, 'pin_fans': False,
+    'pin_cpu_load': False, 'pin_gpu_load': False, 'pin_ram_load': False,
+    'sdr_white': 200,
     'ac': False, 'percent': 72,
 }
 commands = {}
@@ -47,6 +49,7 @@ command_ids = {}
 job_until = 0.0
 job_result = ''
 action_count = 0
+slider_events = []
 
 
 def command(key, action):
@@ -79,16 +82,21 @@ def segment(key, labels):
     ])
 
 
-def slider(key, minimum, maximum, first, last):
-    return item('', 'slider', children=[
+def slider(key, minimum, maximum, first, last, step=1, live=False):
+    result = item('', 'slider-live' if live else 'slider', badge=f"{state[key]} нит" if live else None, children=[
         item(first if value == minimum else last if value == maximum else '',
-             command_id=command(f'{key}/{value}', lambda value=value: state.update({key: value})), selected=state[key] == value)
-        for value in range(minimum, maximum + 1)
+             command_id=command(f'{key}/{value}', lambda value=value: state.update({key: value})), selected=state[key] == value,
+             badge=f'{value} нит' if live else None)
+        for value in range(minimum, maximum + 1, step)
     ])
+    result['key'] = f'fixture:slider/{key}'
+    return result
 
 
 def page(text, children, help=None, badge=None, kind='collection'):
-    return item(text, kind, children=children, help=help, badge=badge)
+    result = item(text, kind, children=children, help=help, badge=badge)
+    result['key'] = f'fixture:page/{text}'
+    return result
 
 
 def action(key, text, help=None, kind='card', disabled=False):
@@ -108,8 +116,8 @@ def telemetry():
         'performanceActive': state['mode'] >= 2, 'hunterActive': False,
         'chargeLabel': 'До 70 %' if state['charge'] == 0 else 'До 100 %',
         'backlightLabel': ['Выкл.', 'Слабая', 'Сильная'][state['backlight']],
-        'cpuTemp': 47, 'batteryTemp': 31, 'fan1Rpm': 1800, 'fan1Target': 1900,
-        'fan2Rpm': 1760, 'fan2Target': 1900, 'powerLabel': 'Тестовые данные',
+        'cpuTemp': 47, 'batteryTemp': 31, 'fan1Rpm': 1800, 'fan1Target': None,
+        'fan2Rpm': 1760, 'fan2Target': None, 'powerLabel': 'Тестовые данные',
         'powerWatts': 18.5 if state['ac'] else -8.7, 'batteryPercent': state['percent'], 'acOnline': state['ac'],
         'cpuWatts': 4.2, 'chargerWatts': 65 if state['ac'] else None, 'cpuLoad': 14, 'gpuLoad': 5,
         'npuLoad': 0, 'ramLoad': 41, 'coresWatts': 2.1, 'gpuWatts': 0.5,
@@ -127,19 +135,28 @@ def snapshot():
     running = time.monotonic() < job_until
     power = [item('', 'metric-pins', children=[
         item(key, 'pin', command_id=command(f'pin_{key}', lambda key=key: state.update({f'pin_{key}': not state[f'pin_{key}']})), selected=state[f'pin_{key}'])
-        for key in ['cpu_temp', 'battery_temp', 'fans']
-    ]), heading('Режим', 'От батареи · тестовый профиль'),
-        segment('mode', ['Экономия', 'Баланс', 'Производительность', 'Максимум']),
-        page('Применённые параметры', [heading('FIXTURE: результат применения'),
-            heading('Windows: Баланс · CPU: применён · HONOR: баланс', 'Синтетический результат, не чтение оборудования')]),
-        heading('Лимит заряда', 'Здоровье: 97 % · 89.2 из 92.0 Вт·ч · 12 циклов — тестовые данные'),
+        for key in ['cpu_temp', 'battery_temp', 'fans', 'cpu_load', 'gpu_load', 'ram_load']
+    ]), heading('Выбран профиль', ['Экономия', 'Баланс', 'Производительность', 'Максимум'][state['mode']]),
+        page('Профиль производительности', [
+            item(label, 'profile-choice', command_id=command(f'mode/{index}', lambda value=index: state.update(mode=value)),
+                 selected=state['mode'] == index, help=help)
+            for index, (label, help) in enumerate([
+                ('Экономия', 'Меньше производительность и расход устройств; тестовый профиль.'),
+                ('Баланс', 'Повседневная работа; тестовый профиль.'),
+                ('Производительность', 'Больше производительность; тестовый профиль.'),
+                ('Максимум', 'Максимальный запрос Windows/OEM; ограничения платформы остаются.')])
+        ] + [page('Результат и восстановление', [heading('FIXTURE: результат применения'),
+            page('Параметры процессора', [heading('Синтетические параметры', 'Не чтение оборудования')])])]),
+        page('Заряд батареи', [heading('Лимит заряда', 'Здоровье: 97 % · 89.2 из 92.0 Вт·ч · 12 циклов — тестовые данные'),
         segment('charge', ['До 70 %', 'До 100 %']),
         switch('smart', 'Умная зарядка', 'После 3 ч на зарядке держать 70–90%, пока вы не отключите зарядку'),
-        switch('once', 'Зарядить до 100% один раз', 'Перед поездкой: потом лимит вернётся сам'),
+        switch('once', 'Зарядить до 100% один раз', 'Перед поездкой: потом лимит вернётся сам')]),
         page('Расход за день', [action('energy', 'Посчитать', 'Тестовая кнопка, данные не собираются')]),
     ]
     display = [heading('Частота экрана'), segment('refresh', ['60 Гц', '120 Гц']),
-        page('HDR', [switch('hdr', 'HDR'), switch('gamma', 'Гамма 2.2 для обычного изображения'),
+        page('HDR', [switch('hdr', 'HDR'), switch('gamma', 'Более тёмные тени · гамма 2.2'),
+                     heading('Яркость SDR при HDR', 'Тестовое опорное значение Windows; экран не изменяется'),
+                     slider('sdr_white', 80, 480, '80 нит', '480 нит', 4, True),
                      action('hdr_settings', 'Открыть параметры HDR Windows', 'В fixture внешнее окно не открывается')], badge='Вкл.' if state['hdr'] else 'Откл.'),
         heading('Комфорт для глаз'), segment('filter', ['Выкл.', 'Тёплый', 'Книга', 'Мягкий']),
     ]
@@ -223,9 +240,27 @@ def respond(line):
                 'telemetry': telemetry() if request.get('telemetry') and not changed else None}
     if code:
         matches = request.get('generation') == generation and request.get('revision') == revision
-        if matches and code in commands:
+        key = next((key for key, value in command_ids.items() if value == code), '')
+        phase = request.get('slider')
+        valid_phase = phase is None or phase in ('preview', 'commit') and key.startswith('sdr_white/')
+        if matches and code in commands and valid_phase:
             commands[code]()
             action_count += 1
+            if phase:
+                slider_events.append({'phase': phase, 'value': state['sdr_white'], 'time': time.monotonic()})
+                del slider_events[:-2048]
+            if phase == 'preview':
+                def confirm(items):
+                    for row in items:
+                        if row['key'] == 'fixture:slider/sdr_white':
+                            row['badge'] = f"{state['sdr_white']} нит"
+                            for child in row['children']:
+                                child['selected'] = child['command'] == code
+                        if row['children']:
+                            confirm(row['children'])
+                confirm(cached['items'])
+                last_response = 'preview'
+                return cached
             revision += 1
         else:
             cached = snapshot()
@@ -254,6 +289,18 @@ def self_test():
     assert stale['noticeIsError'] and action_count == 0
     valid = respond(json.dumps({'command': command_ids['mode/2'], 'generation': generation, 'revision': revision}))
     assert state['mode'] == 2 and action_count == 1 and valid['revision'] == 3
+    before = (generation, revision)
+    preview = respond(json.dumps({'command': command_ids['sdr_white/320'], 'generation': generation,
+                                'revision': revision, 'slider': 'preview'}))
+    assert (generation, revision) == before and state['sdr_white'] == 320
+    assert preview['generation'] == generation and slider_events[-1]['phase'] == 'preview'
+    invalid = respond(json.dumps({'command': command_ids['mode/0'], 'generation': generation,
+                                'revision': revision, 'slider': 'preview'}))
+    assert invalid['noticeIsError'] and state['mode'] == 2
+    respond(json.dumps({'command': command_ids['sdr_white/480'], 'generation': generation,
+                       'revision': revision, 'slider': 'commit'}))
+    assert state['sdr_white'] == 480 and revision == before[1] + 1
+    assert [event['phase'] for event in slider_events] == ['preview', 'commit']
     print('Fixture protocol checks passed (no GUI or hardware was run).')
 
 
@@ -270,6 +317,8 @@ def main():
     parser.add_argument('--status', help='Atomic JSON health record for the smoke runner')
     parser.add_argument('--external-after', type=float, default=None, help='Simulate Fn/AC state change after these seconds')
     parser.add_argument('--response-delay-ms', type=int, default=0)
+    parser.add_argument('--layout', help='Opt-in actual GPUI control geometry for native interaction tests')
+    parser.add_argument('--allow-dismiss', action='store_true', help='Exercise normal unpinned focus behavior')
     args = parser.parse_args()
     if args.self_test:
         self_test()
@@ -288,7 +337,17 @@ def main():
         parser.error('Native panel requires Windows. On Linux supply a working --wine launcher explicitly.')
     panel_path = Path(args.panel).resolve(strict=True)
     env = os.environ.copy()
-    env.update(GRANDHONOR_KEEP_OPEN='1', GRANDHONOR_OPEN_TAB=args.tab)
+    env['GRANDHONOR_OPEN_TAB'] = args.tab
+    # The panel deliberately recognizes presence, not the string's boolean value.
+    # An interaction run must remove it to exercise the normal activation observer.
+    if args.allow_dismiss:
+        env.pop('GRANDHONOR_KEEP_OPEN', None)
+    else:
+        env['GRANDHONOR_KEEP_OPEN'] = '1'
+    if args.layout:
+        env['GRANDHONOR_UI_LAYOUT'] = str(Path(args.layout).resolve())
+    else:
+        env.pop('GRANDHONOR_UI_LAYOUT', None)
     Path(args.log).parent.mkdir(parents=True, exist_ok=True)
     def write_status(process, phase, exit_code=None):
         if not args.status:
@@ -301,6 +360,7 @@ def main():
             'tab': args.tab, 'requests': request_count, 'actions': action_count,
             'revision': revision, 'generation': generation,
             'externalChange': external_done, 'lastResponse': last_response, 'exitCode': exit_code,
+            'state': state, 'sliderEvents': slider_events,
         }, ensure_ascii=False), encoding='utf-8')
         temporary.replace(path)
     with open(args.log, 'w', encoding='utf-8') as log:

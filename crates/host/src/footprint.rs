@@ -1,10 +1,11 @@
-//! Keeps the always-running host as small as possible.
+//! Requests economical scheduling for the resident host.
 //!
 //! - `enter_efficiency_mode` asks Windows for EcoQoS: the scheduler prefers efficient cores and
-//!   low clocks for this process. Task Manager shows it as "Efficiency mode". Event handling
-//!   (Fn keys, touchpad, power events) still runs immediately; it is only scheduled economically.
-//! - `trim_working_set` returns pages that are not in use to Windows. It is called once the host
-//!   has started and every time the panel closes, so idle RAM stays at the minimum.
+//!   low clocks for this process. It is a scheduling hint, not a latency guarantee.
+//!   Other applications' QoS is unchanged.
+//! Windows manages resident pages. Forcing EmptyWorkingSet does not free allocations
+//! and makes subsequent firmware/event reads fault pages back in. Reduce actual work
+//! and owned allocations instead of forcing the displayed working-set number down.
 
 use std::ffi::c_void;
 
@@ -28,7 +29,6 @@ unsafe extern "system" {
         info: *const c_void,
         size: u32,
     ) -> i32;
-    fn K32EmptyWorkingSet(process: *mut c_void) -> i32;
 }
 
 pub fn enter_efficiency_mode() {
@@ -44,11 +44,5 @@ pub fn enter_efficiency_mode() {
             &state as *const _ as *const c_void,
             size_of::<PowerThrottlingState>() as u32,
         );
-    }
-}
-
-pub fn trim_working_set() {
-    unsafe {
-        let _ = K32EmptyWorkingSet(GetCurrentProcess());
     }
 }

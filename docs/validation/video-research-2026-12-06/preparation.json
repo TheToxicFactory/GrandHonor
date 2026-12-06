@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "scope": "API/architecture smoke only; not a compression-quality fixture",
+  "source_model": "/workspace/scratch/1d554872c527/research/video_probe_run/remaster-student.onnx",
+  "source_sha256": "b366ac68ed8e30a5d5a4db7776219ea3bd72929a81a53ef3b6f7e8fd0703206a",
+  "openvino_build": "2026.5.0-23836-f36b4c17f38-releases/2026/5",
+  "conversion": "native read_model; save_model(compress_to_fp16=False)",
+  "original_input_shape": "[1,3,?,?]",
+  "operators": [
+    "Add",
+    "Constant",
+    "Convolution",
+    "ConvolutionBackpropData",
+    "Parameter",
+    "Relu",
+    "Result"
+  ],
+  "input": {
+    "shape": [
+      1,
+      3,
+      64,
+      64
+    ],
+    "layout": "NCHW",
+    "dtype": "float16",
+    "range": [
+      0,
+      1
+    ],
+    "source": "deterministic synthetic RGB gradient/checkerboard, no codec degradation"
+  },
+  "files": [
+    {
+      "name": "diagnostic-rgb-64.npy",
+      "bytes": 24704,
+      "sha256": "3cb234e84d6a08e4d2113f7dc2a6527442515429a44da8499a0e0ffd9d7799c8"
+    },
+    {
+      "name": "model.xml",
+      "bytes": 61491,
+      "sha256": "3845aac8ec6ace1f7056bdd7a22cd879fbe5783a100bb023f64df3eb6c068b31"
+    },
+    {
+      "name": "model.bin",
+      "bytes": 2127552,
+      "sha256": "3bc7332bbe0194310f4b7452457b048272e117594eb72a19d9e199924caf5c93"
+    }
+  ],
+  "restoration_quality_verified": false,
+  "browser_fps": null
+}

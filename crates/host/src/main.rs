@@ -296,9 +296,11 @@ fn main() -> ExitCode {
                 let _ = hw::camera::set_camera_off(false);
             }
             // The SDR gamma profile is GrandHonor's own: never leave it associated with the display.
-            hw::hdr_tone::remove_on_uninstall();
-            scheduler::remove_registered()?;
-            if recovered { Ok(()) } else { Err("Some temporary hardware settings could not be restored; their recovery journal has been retained".into()) }
+            recovered &= hw::hdr_tone::remove_on_uninstall();
+            if !recovered {
+                return Err("Some temporary hardware settings could not be restored; their recovery journal has been retained".into());
+            }
+            scheduler::remove_registered()
         }),
         CliAction::ApplyUpdate { setup } => updater::apply_update(&setup),
         CliAction::ApplyRollback => updater::apply_rollback(),
@@ -313,7 +315,7 @@ fn main() -> ExitCode {
             grandhonor_core::locale::set_language_override(grandhonor_core::locale::AppLanguage::from_code(language));
             let ctx = menu_builder::HostContext {
                 tray_hwnd: 0,
-                backlight_schedule: std::sync::Arc::new(hw::backlight::BacklightScheduleService::start()),
+                backlight_schedule: std::sync::Arc::new(hw::backlight::BacklightScheduleService::inactive()),
                 driver_panel: Default::default(),
                 on_update_tray_icon: std::sync::Arc::new(|| {}),
                 on_notify: std::sync::Arc::new(|_, _| {}),
@@ -335,10 +337,7 @@ fn main() -> ExitCode {
             std::thread::sleep(std::time::Duration::from_secs(3));
             0
         }
-        CliAction::ApplyPreset { key } => {
-            presets::apply(key);
-            0
-        }
+        CliAction::ApplyPreset { key } => run_action(false, || presets::apply_now(key).map(|_| ())),
         CliAction::SetWindowsMode { mode } => verify::set_windows_mode(mode),
         CliAction::SetRefreshRate { hz } => i32::from(!hw::display::set_refresh_rate(hz)),
     };

@@ -1,5 +1,5 @@
-//! Battery use per app for the last 24 hours, from the Windows System Resource Usage Monitor
-//! (SRUM) — the same data the Settings "Battery usage" page shows. `powercfg /srumutil` (needs
+//! Relative app energy over 24 hours before the newest accepted record of the Windows
+//! System Resource Usage Monitor (SRUM). `powercfg /srumutil` (needs
 //! administrator rights, which the host has) writes its energy table as CSV; we read it once,
 //! delete it and keep the result for five minutes. Nothing runs until the user asks for it on
 //! the page: no timer, no background thread when idle.
@@ -134,8 +134,11 @@ fn split_csv(line: &str) -> Vec<String> {
 }
 
 /// Seconds since an arbitrary epoch for "YYYY-MM-DD hh:mm[:ss]" (also with '/', '.' or 'T'),
-/// or day-first "DD.MM.YYYY hh:mm[:ss]". Only differences matter.
+/// or day-first "DD.MM.YYYY hh:mm[:ss]". Only differences matter. Month-first and localized
+/// AM/PM formats are not supported; there is no locale-based guessing.
 fn timestamp(text: &str) -> Option<i64> {
+    if text.len() > 64 || !text.chars().all(|c| c.is_ascii_digit() || c.is_ascii_whitespace()
+        || matches!(c, '-' | '/' | '.' | ':' | 'T')) { return None; }
     let nums: Vec<i64> = text
         .split(|c: char| !c.is_ascii_digit())
         .filter(|s| !s.is_empty())
@@ -147,7 +150,13 @@ fn timestamp(text: &str) -> Option<i64> {
     }
     let (y, mo, d) = if nums[0] > 31 { (nums[0], nums[1], nums[2]) } else if nums[2] > 31 { (nums[2], nums[1], nums[0]) } else { return None };
     let (h, mi, s) = (nums[3], nums[4], *nums.get(5).unwrap_or(&0));
-    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) {
+    if !(1..=9999).contains(&y) || !(1..=12).contains(&mo)
+        || !(0..=23).contains(&h) || !(0..=59).contains(&mi) || !(0..=59).contains(&s) {
+        return None;
+    }
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let days_in_month = match mo { 2 => if leap { 29 } else { 28 }, 4 | 6 | 9 | 11 => 30, _ => 31 };
+    if !(1..=days_in_month).contains(&d) {
         return None;
     }
     // Days from civil date (Howard Hinnant's algorithm).
@@ -186,7 +195,8 @@ pub fn parse(text: &str) -> Vec<AppUse> {
     let header: Vec<String> = split_csv(header).into_iter().map(|h| h.to_ascii_lowercase()).collect();
     let find = |want: &str| header.iter().position(|h| h.replace(' ', "") == want);
     let app_col = find("appid").or_else(|| header.iter().position(|h| h.contains("app"))).unwrap_or(0);
-    let time_col = find("timestamp").or_else(|| header.iter().position(|h| h.contains("time") && !h.contains("cpu")));
+    let Some(time_col) = find("timestamp").or_else(|| header.iter().position(|h| h.contains("time") && !h.contains("cpu")))
+        else { return Vec::new() };
     let energy_cols: Vec<usize> = match header.iter().position(|h| h.contains("total") && h.contains("energy")) {
         Some(total) => vec![total],
         None => header
@@ -200,37 +210,43 @@ pub fn parse(text: &str) -> Vec<AppUse> {
         return Vec::new();
     }
 
-    let rows: Vec<(String, Option<i64>, f64)> = lines
+    let rows: Vec<(String, i64, f64)> = lines
         .filter_map(|line| {
             let f = split_csv(line);
             let id = f.get(app_col)?.clone();
-            let energy: f64 = energy_cols.iter().filter_map(|&c| f.get(c)?.parse::<f64>().ok()).filter(|v| *v > 0.0).sum();
-            let time = time_col.and_then(|c| f.get(c)).and_then(|s| timestamp(s));
-            (!id.is_empty() && energy > 0.0).then_some((id, time, energy))
+            // A missing/invalid time cannot establish membership in the displayed window.
+            let time = timestamp(f.get(time_col)?)?;
+            let mut energy = 0.0f64;
+            for &column in &energy_cols {
+                let part = f.get(column)?.parse::<f64>().ok()?;
+                if !part.is_finite() { return None; }
+                if part > 0.0 { energy += part; }
+            }
+            (!id.is_empty() && energy.is_finite() && energy > 0.0).then_some((id, time, energy))
         })
         .collect();
-    let newest = rows.iter().filter_map(|r| r.1).max();
+    let Some(newest) = rows.iter().map(|row| row.1).max() else { return Vec::new() };
 
     let mut by_app: HashMap<String, (String, f64)> = HashMap::new();
     for (id, time, energy) in rows {
-        if let (Some(newest), Some(time)) = (newest, time)
-            && newest - time >= DAY_SECONDS
-        {
+        if newest - time >= DAY_SECONDS {
             continue;
         }
         let name = app_name(&id);
         if name.is_empty() {
             continue;
         }
-        by_app.entry(name.to_lowercase()).or_insert_with(|| (name, 0.0)).1 += energy;
+        let total = &mut by_app.entry(name.to_lowercase()).or_insert_with(|| (name, 0.0)).1;
+        *total += energy;
+        if !total.is_finite() { return Vec::new(); }
     }
     let total: f64 = by_app.values().map(|v| v.1).sum();
-    if total <= 0.0 {
+    if !total.is_finite() || total <= 0.0 {
         return Vec::new();
     }
     let mut list: Vec<AppUse> = by_app
         .into_values()
-        .map(|(name, energy)| AppUse { name, percent: energy * 100.0 / total })
+        .map(|(name, energy)| AppUse { name, percent: energy / total * 100.0 })
         .collect();
     list.sort_by(|a, b| b.percent.total_cmp(&a.percent).then_with(|| a.name.cmp(&b.name)));
     list.truncate(TOP);
@@ -272,11 +288,59 @@ b.exe,28.11.2026 11:00,4,0,0\n";
     #[test]
     fn utf16_and_empty() {
         let mut bytes = vec![0xFF, 0xFE];
-        for u in "AppId,TotalEnergy\nx.exe,5\n".encode_utf16() {
+        for u in "AppId,TimeStamp,TotalEnergy\nx.exe,2026-12-06 12:00:00,5\n".encode_utf16() {
             bytes.extend_from_slice(&u.to_le_bytes());
         }
         assert_eq!(parse(&decode(&bytes))[0].name, "x");
         assert!(parse("").is_empty());
         assert!(parse("AppId,UserId\nx,y\n").is_empty());
+    }
+
+    #[test]
+    fn invalid_timestamps_never_enter_or_move_the_latest_24_hour_window() {
+        let text = "AppId,TimeStamp,TotalEnergy\n\
+latest.exe,2026-12-06 12:00:00,10\n\
+recent.exe,2026-12-05 12:00:01,30\n\
+cutoff.exe,2026-12-05 12:00:00,5000\n\
+old.exe,2026-12-04 15:00:00,5000\n\
+broken.exe,not-a-time,100000\n\
+missing.exe,,100000\n\
+impossible.exe,2026-02-31 12:00:00,100000\n\
+bad-hour.exe,2026-12-07 24:00:00,100000\n";
+        let apps = parse(text);
+        assert_eq!(apps, vec![AppUse { name: "recent".into(), percent: 75.0 }, AppUse { name: "latest".into(), percent: 25.0 }]);
+        assert!(parse("AppId,TimeStamp,TotalEnergy\nx.exe,not-a-time,100\ny.exe,,200\n").is_empty());
+        assert!(parse("AppId,TotalEnergy\nx.exe,100\n").is_empty());
+    }
+
+    #[test]
+    fn timestamps_reject_impossible_calendar_and_clock_values() {
+        assert_eq!(timestamp("2026-12-06T12:30:45"), timestamp("06.12.2026 12:30:45"));
+        assert_eq!(timestamp("2026/12/06 12:30"), timestamp("2026.12.06 12:30:00"));
+        assert!(timestamp("2024-02-29 23:59:59").is_some());
+        for invalid in ["2025-02-29 12:00", "2026-04-31 12:00", "2026-12-06 24:00",
+            "2026-12-06 12:60", "2026-12-06 12:30:60", "999999999999999999-01-01 00:00",
+            "broken2026-12-06 12:30:00"] {
+            assert!(timestamp(invalid).is_none(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn nonfinite_energy_and_overflow_never_produce_a_percentage() {
+        let text = "AppId,TimeStamp,TotalEnergy\n\
+valid.exe,2026-12-06 12:00,5\n\
+infinity.exe,2026-12-06 12:00,inf\n\
+nan.exe,2026-12-06 12:00,NaN\n\
+overflow.exe,2026-12-06 12:00,1e999\n";
+        assert_eq!(parse(text), vec![AppUse { name: "valid".into(), percent: 100.0 }]);
+        assert!(parse("AppId,TimeStamp,CpuEnergy,DisplayEnergy\nx.exe,2026-12-06 12:00,2,inf\n").is_empty());
+        assert!(parse("AppId,TimeStamp,CpuEnergy,DisplayEnergy\nx.exe,2026-12-06 12:00,1e308,1e308\n").is_empty());
+        for second in ["a.exe", "b.exe"] {
+            let overflow = format!("AppId,TimeStamp,TotalEnergy\na.exe,2026-12-06 12:00,1e308\n{second},2026-12-06 12:00,1e308\n");
+            assert!(parse(&overflow).is_empty());
+        }
+        let large = parse("AppId,TimeStamp,TotalEnergy\na.exe,2026-12-06 12:00,1e307\nb.exe,2026-12-06 12:00,1e307\n");
+        assert_eq!(large.len(), 2);
+        assert!(large.iter().all(|app| app.percent == 50.0));
     }
 }

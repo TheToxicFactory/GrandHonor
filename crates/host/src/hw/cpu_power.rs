@@ -1,8 +1,8 @@
 //! Chip power from the Windows "Energy Meter" performance counters (Intel RAPL, exposed by
-//! Windows itself; no driver, no admin rights): the whole package, the processor cores (PP0),
+//! Windows' meter provider when available; no custom driver): the package, processor cores (PP0),
 //! the graphics domain (PP1) and memory (DRAM). One PDH query with all four counters is opened
-//! on first use and reused; a read costs microseconds. The NPU has no counter of its own: it is
-//! part of the package figure.
+//! on first use and reused. This backend has no separate NPU power counter and does not infer
+//! whether a particular platform's package meter includes the NPU or other SoC domains.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -48,34 +48,43 @@ fn valid_status(status: u32) -> bool {
     status <= 1
 }
 
+fn fill_missing(counters: &mut [isize; 7], mut add: impl FnMut(usize) -> Option<isize>) {
+    for (index, counter) in counters.iter_mut().enumerate() {
+        if *counter == 0 && let Some(added) = add(index) { *counter = added; }
+    }
+}
+
+fn add_missing(query: &mut Query) {
+    let paths = [
+        w!(r"\Energy Meter(rapl_package0_pkg)\Power"),
+        w!(r"\Energy Meter(rapl_package0_pp0)\Power"),
+        w!(r"\Energy Meter(rapl_package0_pp1)\Power"),
+        w!(r"\Energy Meter(rapl_package0_dram)\Power"),
+        w!(r"\Processor Information(_Total)\Processor Frequency"),
+        w!(r"\Processor Information(_Total)\% Processor Performance"),
+        w!(r"\GPU Adapter Memory(*)\Shared Usage"),
+    ];
+    fill_missing(&mut query.counters, |index| {
+        let mut counter = PDH_HCOUNTER::default();
+        (unsafe { PdhAddEnglishCounterW(PDH_HQUERY(query.query as *mut _), paths[index], 0, &mut counter) } == 0)
+            .then_some(counter.0 as isize)
+    });
+}
+
 fn open() -> Result<Query, ()> {
     unsafe {
         let mut query = PDH_HQUERY::default();
         if PdhOpenQueryW(PCWSTR::null(), 0, &mut query) != 0 {
             return Err(());
         }
-        let paths = [
-            w!(r"\Energy Meter(rapl_package0_pkg)\Power"),
-            w!(r"\Energy Meter(rapl_package0_pp0)\Power"),
-            w!(r"\Energy Meter(rapl_package0_pp1)\Power"),
-            w!(r"\Energy Meter(rapl_package0_dram)\Power"),
-            w!(r"\Processor Information(_Total)\Processor Frequency"),
-            w!(r"\Processor Information(_Total)\% Processor Performance"),
-            w!(r"\GPU Adapter Memory(*)\Shared Usage"),
-        ];
-        let mut counters = [0isize; 7];
-        for (slot, path) in counters.iter_mut().zip(paths) {
-            let mut counter = PDH_HCOUNTER::default();
-            if PdhAddEnglishCounterW(query, path, 0, &mut counter) == 0 {
-                *slot = counter.0 as isize;
-            }
-        }
-        if !useful_counters(&counters) {
-            let _ = PdhCloseQuery(query);
+        let mut query = Query { query: query.0 as isize, counters: [0; 7] };
+        add_missing(&mut query);
+        if !useful_counters(&query.counters) {
             return Err(());
         }
-        let _ = PdhCollectQueryData(query);
-        Ok(Query { query: query.0 as isize, counters })
+        // The common read path takes the first point. Rate counters remain unavailable
+        // until another real sample, instead of dividing two almost simultaneous points.
+        Ok(query)
     }
 }
 
@@ -86,9 +95,9 @@ pub struct ChipPower {
     pub cores: Option<f64>,
     pub graphics: Option<f64>,
     pub memory: Option<f64>,
-    /// Effective clock: base frequency × % performance, MHz.
+    /// Clock estimate: Processor Frequency × % performance, MHz; not per-core readback.
     pub clock_mhz: Option<u32>,
-    /// Shared memory used by the busiest graphics adapter (the integrated GPU), MB.
+    /// Largest Shared Usage counter among adapters, MiB. This does not identify the iGPU.
     pub gpu_memory_mb: Option<u32>,
 }
 
@@ -97,8 +106,11 @@ pub fn read() -> ChipPower {
     let retry = slot.query.as_ref().is_none_or(|q| q.counters.contains(&0));
     if retry && slot.attempted.is_none_or(|at| at.elapsed() >= RETRY_AFTER) {
         slot.attempted = Some(Instant::now());
-        // A failed refresh must not discard the counters that still work.
-        if let Ok(query) = open() {
+        // Missing optional domains must not reset working counters' sample baselines
+        // every 30 seconds. Add only missing handles to the existing query.
+        if let Some(query) = slot.query.as_mut() {
+            add_missing(query);
+        } else if let Ok(query) = open() {
             slot.query = Some(query);
         }
     }
@@ -139,8 +151,8 @@ pub fn read() -> ChipPower {
     }
 }
 
-/// The largest value among a wildcard counter's instances (one per graphics adapter: the iGPU,
-/// the NPU and the basic display adapter; the iGPU uses by far the most).
+/// The largest valid wildcard adapter counter. It does not identify a particular GPU,
+/// distinguish a compute accelerator or measure dedicated video memory.
 unsafe fn largest_instance(counter: isize) -> Option<f64> {
     if counter == 0 {
         return None;
@@ -162,7 +174,7 @@ unsafe fn largest_instance(counter: isize) -> Option<f64> {
             let value = &(*items.add(i)).FmtValue;
             valid_status(value.CStatus).then(|| value.Anonymous.doubleValue)
         })
-        .filter(|v| v.is_finite())
+        .filter(|v| v.is_finite() && *v >= 0.0)
         .fold(None, |best: Option<f64>, v| Some(best.map_or(v, |b| b.max(v))))
 }
 
@@ -185,5 +197,21 @@ mod tests {
         assert!(!useful_counters(&[0, 0, 0, 0, 1, 0, 0]));
         assert!(valid_status(0) && valid_status(1));
         assert!(!valid_status(0x800007d1));
+    }
+
+    #[test]
+    fn retrying_missing_domains_keeps_working_counter_handles_and_baselines() {
+        let mut counters = [10, 0, 30, 0, 50, 60, 70];
+        let mut requested = Vec::new();
+        fill_missing(&mut counters, |index| {
+            requested.push(index);
+            (index == 1).then_some(20)
+        });
+        assert_eq!(requested, [1, 3]);
+        assert_eq!(counters, [10, 20, 30, 0, 50, 60, 70]);
+        requested.clear();
+        fill_missing(&mut counters, |index| { requested.push(index); Some(40) });
+        assert_eq!(requested, [3]);
+        assert_eq!(counters, [10, 20, 30, 40, 50, 60, 70]);
     }
 }

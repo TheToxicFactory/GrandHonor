@@ -1,7 +1,8 @@
 use crate::drivers::trust::compute_sha256_hex;
 use crate::menu_builder::{HostContext, build_panel_snapshot};
 use grandhonor_core::locale::t;
-use grandhonor_core::protocol::{PANEL_TELEMETRY_COMMAND, PANEL_UPDATE_COMMAND, PanelRequest, PanelUpdate};
+use grandhonor_core::protocol::{PANEL_TELEMETRY_COMMAND, PANEL_UPDATE_COMMAND, PanelRequest, PanelUpdate, SliderPhase};
+use grandhonor_core::ui_state::{confirm_live_slider, live_slider_owner};
 use std::io::{BufReader, Write};
 use grandhonor_core::framing::{read_bounded_line, MAX_PANEL_REQUEST_BYTES, MAX_PANEL_RESPONSE_BYTES};
 use std::os::windows::fs::OpenOptionsExt;
@@ -62,7 +63,7 @@ impl PanelHost {
             match existing.try_wait() {
                 Ok(None) => {
                     let pid = existing.id();
-                    // The panel hides instead of exiting and stays warm for a minute: show it
+                    // The panel hides instead of exiting and stays warm for a short interval: show it
                     // again at once, unless it hid a moment ago (that tray click closed it).
                     if let Some((hwnd, hidden_at)) = find_hidden_panel(pid) {
                         let since = unsafe { windows::Win32::System::SystemInformation::GetTickCount() }.wrapping_sub(hidden_at);
@@ -172,7 +173,6 @@ impl PanelHost {
                     Err(err) => crate::log::error(&format!("Panel connection refused: {err}")),
                 }
                 closed_at_ms.store(crate::hw::events::monotonic_ms(), Ordering::Release);
-                crate::footprint::trim_working_set();
                 if let Ok(mut guard) = child_ref.lock()
                     && let Some(mut child) = guard.take()
                 {
@@ -265,16 +265,37 @@ fn serve_ipc(
             serde_json::to_vec(&cached)
         } else {
             let mut rejected = false;
+            let mut preview_ack = false;
             if request.command != 0 {
                 if request.matches(cached.generation, state_revision()) {
-                    if let Some(action) = commands.get(&request.command) {
-                        crate::menu_builder::run_panel_action(action);
-                        invalidate_state();
+                    let live_owner = request.slider.and_then(|_| live_slider_owner(&cached.items, request.command));
+                    if let Some(action) = commands.get(&request.command)
+                        && (request.slider.is_none() || live_owner.is_some()) {
+                        crate::menu_builder::run_panel_action(action, request.slider);
+                        preview_ack = request.slider == Some(SliderPhase::Preview);
+                        if preview_ack {
+                            // Keep the action table and revision: a display/settings event
+                            // racing this write must still force a fresh snapshot next time.
+                            // Only the setter-confirmed slider changes, without querying all
+                            // hardware and rebuilding every command for each pointer move.
+                            let notice = crate::menu_builder::take_panel_notice();
+                            if !notice.as_ref().is_some_and(|(_, error)| *error) {
+                                confirm_live_slider(&mut cached.items, live_owner.as_deref().unwrap(), request.command);
+                            }
+                            cached.notice = notice.as_ref().map(|(text, _)| text.clone());
+                            cached.notice_is_error = notice.is_some_and(|(_, error)| error);
+                        } else {
+                            invalidate_state();
+                        }
                     } else { rejected = true; }
                 } else { rejected = true; }
             }
             if disposed.load(Ordering::Acquire) { break; }
-            (cached, commands) = rebuild(&mut generation);
+            if rejected && let Err(error) = crate::hw::hdr_tone::finish_sdr_adjustment() {
+                crate::log::error(&error);
+                crate::menu_builder::post_panel_error(&error);
+            }
+            if !preview_ack { (cached, commands) = rebuild(&mut generation); }
             if rejected {
                 cached.notice = Some(t(
                     "Настройка изменилась, пока выполнялся запрос. Показано актуальное состояние; повторите действие.",
@@ -296,6 +317,12 @@ fn serve_ipc(
         if stdin.write_all(&json).is_err() || stdin.flush().is_err() {
             break;
         }
+    }
+    // A close/crash may prevent a final mouse-up request. The value was already confirmed;
+    // finish any deferred colour-profile reconciliation once before releasing this session.
+    if let Err(error) = crate::hw::hdr_tone::finish_sdr_adjustment() {
+        crate::log::error(&error);
+        crate::menu_builder::post_panel_error(&error);
     }
 }
 

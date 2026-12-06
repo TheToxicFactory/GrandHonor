@@ -74,29 +74,30 @@ pub struct BacklightScheduleService {
 }
 
 impl BacklightScheduleService {
-    pub fn start() -> Self {
-        let disposed = Arc::new(AtomicBool::new(false));
-        let wake_gen = Arc::new(AtomicU64::new(0));
-        let state = Arc::new((Mutex::new(ScheduleState::default()), Condvar::new()));
-        let apply_lock = Arc::new(Mutex::new(()));
+    /// Builds the snapshot context without starting a schedule or changing hardware.
+    pub fn inactive() -> Self {
+        Self {
+            disposed: Arc::new(AtomicBool::new(false)),
+            wake_gen: Arc::new(AtomicU64::new(0)),
+            state: Arc::new((Mutex::new(ScheduleState::default()), Condvar::new())),
+            apply_lock: Arc::new(Mutex::new(())),
+            worker: None,
+        }
+    }
 
-        let d = disposed.clone();
-        let st = state.clone();
-        let al = apply_lock.clone();
-        let worker = thread::Builder::new()
+    pub fn start() -> Self {
+        let mut service = Self::inactive();
+        let d = service.disposed.clone();
+        let st = service.state.clone();
+        let al = service.apply_lock.clone();
+        service.worker = thread::Builder::new()
             .name("backlight-schedule".into())
             .spawn(move || {
                 run_schedule_loop(d, st, al);
             })
             .ok();
 
-        Self {
-            disposed,
-            wake_gen,
-            state,
-            apply_lock,
-            worker,
-        }
+        service
     }
 
     pub fn settings_changed(&self) {

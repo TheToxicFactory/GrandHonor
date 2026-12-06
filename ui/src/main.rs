@@ -2,6 +2,7 @@
 
 mod browser_link;
 mod launcher;
+mod qa;
 mod shortcut_icon;
 
 use gpui::{
@@ -14,7 +15,7 @@ use gpui::{
 use grandhonor_core::locale::{AppLanguage, set_language_override, t};
 use grandhonor_core::protocol::{
     ControlItem, PANEL_TELEMETRY_COMMAND, PANEL_UPDATE_COMMAND, PANEL_TELEMETRY_INTERVAL_MS, PanelRequest, PanelState, PanelUpdate,
-    TelemetrySummary, now_dotnet_ticks,
+    SliderPhase, TelemetrySummary, now_dotnet_ticks,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -32,11 +33,12 @@ use grandhonor_core::ui_state::{assign_control_keys, resolve_command, find_contr
 use std::io::{self, Write};
 use std::mem::size_of;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const FLYOUT_WIDTH: f32 = 860.0;
 const FLYOUT_HEIGHT: f32 = 680.0;
 const EDGE_MARGIN: f32 = 12.0;
+const LIVE_UPDATE_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Holds a reading steady: a new value is shown only when it differs by at least `step` or
 /// has persisted for `PERSIST` samples (1.5 s at 0.5 s), so sensor noise of ±1 does not make the
@@ -85,22 +87,21 @@ impl Hold {
     }
 }
 
-/// Exponential smoothing for watts, then a Hold on the smoothed value.
+/// A steady display of the estimated CPU clock; never used for power flow or watt readings.
 #[derive(Default, Clone, Copy)]
-struct Smooth {
+struct SmoothClock {
     average: Option<f64>,
     hold: Hold,
 }
 
-impl Smooth {
+impl SmoothClock {
     fn update(&mut self, value: Option<f64>, step: f64) -> Option<f64> {
         let Some(v) = value else {
             *self = Self::default();
             return None;
         };
         let avg = match self.average {
-            // Every change eases in over about two seconds (0.5 s samples), so a step such as
-            // 4 -> 20 W (the battery controller updates in steps) is seen rising, not jumping.
+            // Clock estimates are intentionally smoothed between 0.5 s samples.
             Some(a) => a + (v - a) * 0.35,
             None => v,
         };
@@ -116,12 +117,7 @@ struct Stabilizer {
     battery_temp: Hold,
     fan1: Hold,
     fan2: Hold,
-    cpu_watts: Smooth,
-    power_watts: Smooth,
-    cores_watts: Smooth,
-    gpu_watts: Smooth,
-    dram_watts: Smooth,
-    cpu_mhz: Smooth,
+    cpu_mhz: SmoothClock,
 }
 
 impl Stabilizer {
@@ -139,12 +135,10 @@ impl Stabilizer {
         };
         t.fan1_rpm = fan(&mut self.fan1, t.fan1_rpm);
         t.fan2_rpm = fan(&mut self.fan2, t.fan2_rpm);
-        t.cpu_watts = self.cpu_watts.update(t.cpu_watts, 0.5);
-        t.power_watts = self.power_watts.update(t.power_watts, 0.5);
-        t.cores_watts = self.cores_watts.update(t.cores_watts, 0.2);
-        t.gpu_watts = self.gpu_watts.update(t.gpu_watts, 0.2);
-        t.dram_watts = self.dram_watts.update(t.dram_watts, 0.2);
-        // Clock: eased like watts, held within 50 MHz, shown in steps of 10 MHz.
+        // Keep every power reading from this sample. Mixing past and present values can
+        // show charging after AC removal, retain old watts at zero, and prolong settling.
+        // Decimal rounding belongs to text formatting, after the flow direction is chosen.
+        // Clock: held within 50 MHz, shown in steps of 10 MHz.
         t.cpu_mhz = self.cpu_mhz.update(t.cpu_mhz.map(f64::from), 50.0).map(|v| ((v / 10.0).round() * 10.0) as u32);
         t
     }
@@ -161,6 +155,10 @@ struct Panel {
     notice: Option<(String, bool)>,
     pinned: bool,
     expanded_help: HashSet<String>,
+    /// Only a live request retains a watchdog; successful polls leave no delayed wakeups.
+    request_watchdog: Option<gpui::Task<()>>,
+    telemetry_task: Option<gpui::Task<()>>,
+    hide_timer: Option<gpui::Task<()>>,
     /// Bumped by every request; the slow-host timer compares it.
     request_seq: u64,
     /// No answer within the time limit: a banner says the host is slow.
@@ -194,11 +192,16 @@ struct Panel {
     /// Identities captured by the rendered slider that began this drag.
     slider_keys: Vec<String>,
     slider_owner: Option<String>,
+    slider_live: bool,
+    slider_last_preview: Option<Instant>,
+    slider_preview_timer: Option<gpui::Task<()>>,
+    /// Display changes may transiently deactivate the flyout just after a live write.
+    live_focus_until: Option<Instant>,
     /// True while the pointer holds the knob; afterwards `slider_drag` keeps the released
     /// stop until the host's next snapshot shows it, so the knob does not jump back.
     slider_active: bool,
     /// Track bounds from the last paint.
-    slider_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<gpui::Pixels>>>>,
+    slider_bounds: std::rc::Rc<std::cell::RefCell<HashMap<String, Bounds<gpui::Pixels>>>>,
     /// Scroll position of every page, so "Back" returns to where you were.
     scroll: HashMap<String, gpui::ScrollHandle>,
 }
@@ -207,13 +210,46 @@ struct Panel {
 #[derive(Clone, Debug, PartialEq)]
 enum Pending {
     Command { key: String },
-    Stop { key: String, slider: String },
+    Stop { key: String, slider: String, phase: Option<SliderPhase> },
     Refresh,
 }
 
 enum Reply {
     Panel(PanelState),
     Update(PanelUpdate),
+}
+
+fn queue_slider_stop(queue: &mut VecDeque<Pending>, key: String, slider: String, phase: Option<SliderPhase>) {
+    // A final commit supersedes an unsent preview. A new drag must not erase the previous
+    // gesture's queued commit, even if it happens on the same slider.
+    if matches!(queue.back(), Some(Pending::Stop { slider: previous, phase: previous_phase, .. })
+        if *previous == slider && (phase != Some(SliderPhase::Preview) || *previous_phase == Some(SliderPhase::Preview))) {
+        queue.pop_back();
+    }
+    queue.push_back(Pending::Stop { key, slider, phase });
+}
+
+fn keep_after_deactivation(busy: bool, dragging: bool, recent_live_write: bool, explicit_exit: bool) -> bool {
+    !explicit_exit && (busy || dragging || recent_live_write)
+}
+
+fn live_preview_delay(phase: Option<SliderPhase>, elapsed: Option<Duration>) -> Option<Duration> {
+    if phase != Some(SliderPhase::Preview) { return None; }
+    elapsed.and_then(|elapsed| LIVE_UPDATE_INTERVAL.checked_sub(elapsed)).filter(|delay| !delay.is_zero())
+}
+
+/// A real click outside / Alt-Tab / Windows-key action still dismisses the flyout. Only
+/// unsolicited activation churn around our display write is protected by the short guard.
+fn explicit_focus_exit(window: &Window) -> bool {
+    unsafe {
+        if [0x12, 0x5B, 0x5C].into_iter().any(|key| GetAsyncKeyState(key) < 0) { return true; }
+        if ![0x01, 0x02, 0x04].into_iter().any(|key| GetAsyncKeyState(key) < 0) { return false; }
+        let Some(hwnd) = window_hwnd(window) else { return true };
+        let mut point = Point::default();
+        let mut rect = Rect::default();
+        if GetCursorPos(&mut point) == 0 || GetWindowRect(hwnd, &mut rect) == 0 { return true; }
+        point.x < rect.left || point.x >= rect.right || point.y < rect.top || point.y >= rect.bottom
+    }
 }
 
 /// A temporary window region reveals the system backdrop and its content together.
@@ -289,21 +325,22 @@ impl Drop for PanelReveal {
 }
 
 /// How long a hidden panel stays warm before its process exits.
-const WARM_FOR: Duration = Duration::from_secs(60);
+const WARM_FOR: Duration = Duration::from_secs(15);
 
 impl Panel {
-    fn navigate(&mut self, mut path: Vec<String>) {
+    fn navigate(&mut self, mut path: Vec<String>, cx: &mut Context<Self>) {
         let Some(snapshot) = &self.snapshot else { return };
         retain_page_path(&snapshot.items, &mut path);
         if path.is_empty() { return; }
         if self.path != path {
+            self.slider_finish(cx);
             self.path = path;
             self.slider_active = false;
             self.slider_drag = None;
             self.slider_sent = None;
             self.slider_keys.clear();
             self.slider_owner = None;
-            self.slider_bounds.set(None);
+            self.slider_bounds.borrow_mut().clear();
         }
     }
 
@@ -318,6 +355,7 @@ impl Panel {
     }
 
     fn close_from_control(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.slider_finish(cx);
         let from = self.reveal.as_ref().map_or(1.0, PanelReveal::progress);
         if self.reveal.is_none() {
             self.reveal = PanelReveal::begin(window);
@@ -334,12 +372,15 @@ impl Panel {
     }
 
     fn hide_warm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.slider_finish(cx);
         let Some(hwnd) = window_hwnd(window) else {
             window.remove_window();
             return;
         };
         self.reveal = None;
         self.hidden = true;
+        // A hidden window does no periodic polling. Reopening starts one fresh task.
+        self.telemetry_task = None;
         self.hide_generation += 1;
         let generation = self.hide_generation;
         let name: Vec<u16> = "GrandHonor.HiddenAt".encode_utf16().chain([0]).collect();
@@ -349,20 +390,20 @@ impl Panel {
             ShowWindow(hwnd, 0); // SW_HIDE
         }
         let timer = cx.background_executor().clone();
-        cx.spawn(async move |panel, cx| {
+        self.hide_timer = Some(cx.spawn(async move |panel, cx| {
             timer.timer(WARM_FOR).await;
             let _ = panel.update(cx, |panel, cx| {
                 if panel.hidden && panel.hide_generation == generation && unsafe { IsWindowVisible(hwnd) } == 0 {
                     cx.quit();
                 }
             });
-        })
-        .detach();
+        }));
     }
 
     fn start_telemetry(&mut self, cx: &mut Context<Self>) {
+        if self.telemetry_task.is_some() || self.hidden || self.disconnected { return; }
         let timer = cx.background_executor().clone();
-        cx.spawn(async move |panel, cx| {
+        self.telemetry_task = Some(cx.spawn(async move |panel, cx| {
             let mut tick = 0u64;
             loop {
                 timer.timer(Duration::from_millis(PANEL_TELEMETRY_INTERVAL_MS)).await;
@@ -382,13 +423,13 @@ impl Panel {
                 });
                 if !keep.unwrap_or(false) { break; }
             }
-        }).detach();
+        }));
     }
 
     /// The pointer is at `x` while it holds the slider: move the knob there and apply the stop
     /// under it when that stop changes.
     fn slider_move(&mut self, x: gpui::Pixels, cx: &mut Context<Self>) {
-        let Some(bounds) = self.slider_bounds.get() else { return };
+        let Some(bounds) = self.slider_owner.as_ref().and_then(|owner| self.slider_bounds.borrow().get(owner).copied()) else { return };
         let fraction = slider_fraction(x, bounds);
         if self.slider_drag != Some(fraction) {
             self.slider_drag = Some(fraction);
@@ -403,21 +444,15 @@ impl Panel {
         if self.slider_sent != Some(stop as u32) {
             self.slider_sent = Some(stop as u32);
             if let (Some(key), Some(slider)) = (self.slider_keys.get(stop).cloned(), self.slider_owner.clone()) {
-                self.request_stop(key, slider, cx);
+                self.request_stop(key, slider, self.slider_live.then_some(SliderPhase::Preview), cx);
             }
         }
     }
 
     /// Coalesce only adjacent moves of the same slider; retain the value's semantic key.
-    fn request_stop(&mut self, key: String, slider: String, cx: &mut Context<Self>) {
-        if self.busy || self.polling {
-            if matches!(self.pending_commands.back(), Some(Pending::Stop { slider: previous, .. }) if *previous == slider) {
-                self.pending_commands.pop_back();
-            }
-            self.pending_commands.push_back(Pending::Stop { key, slider });
-        } else {
-            self.request_by_key(&key, cx);
-        }
+    fn request_stop(&mut self, key: String, slider: String, phase: Option<SliderPhase>, cx: &mut Context<Self>) {
+        queue_slider_stop(&mut self.pending_commands, key, slider, phase);
+        self.drain_pending(cx);
     }
 
     fn unavailable_action(&mut self, cx: &mut Context<Self>) {
@@ -432,6 +467,10 @@ impl Panel {
     /// Every rendered callback captures this key. An old numerical command is never looked
     /// up in a new snapshot, even if an event arrives before the next repaint.
     fn request_by_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.request_by_key_with_phase(key, None, cx);
+    }
+
+    fn request_by_key_with_phase(&mut self, key: &str, phase: Option<SliderPhase>, cx: &mut Context<Self>) {
         if self.disconnected { return; }
         let Some(command) = self.snapshot.as_ref().and_then(|s| resolve_command(&s.items, key)) else {
             self.unavailable_action(cx);
@@ -440,7 +479,8 @@ impl Panel {
         if self.busy || self.polling {
             self.pending_commands.push_back(Pending::Command { key: key.to_string() });
         } else {
-            self.request(command, cx);
+            if phase == Some(SliderPhase::Preview) { self.slider_last_preview = Some(Instant::now()); }
+            self.request_with_phase(command, phase, cx);
         }
     }
 
@@ -454,7 +494,14 @@ impl Panel {
             let count = self.slider_keys.len();
             self.slider_drag = (count >= 2).then(|| slider_stop(fraction, count) as f32 / (count - 1) as f32);
             if self.slider_drag.is_some() {
-                self.slider_apply(fraction, cx);
+                if self.slider_live {
+                    if let (Some(key), Some(owner)) = (self.slider_keys.get(slider_stop(fraction, count)).cloned(), self.slider_owner.clone()) {
+                        // Commit even when the last preview already applied this exact stop.
+                        self.request_stop(key, owner, Some(SliderPhase::Commit), cx);
+                    }
+                } else {
+                    self.slider_apply(fraction, cx);
+                }
             }
         }
         self.slider_sent = None;
@@ -465,7 +512,12 @@ impl Panel {
     }
 
     fn request(&mut self, command: u32, cx: &mut Context<Self>) {
+        self.request_with_phase(command, None, cx);
+    }
+
+    fn request_with_phase(&mut self, command: u32, phase: Option<SliderPhase>, cx: &mut Context<Self>) {
         if self.disconnected { return; }
+        if phase == Some(SliderPhase::Commit) { self.slider_preview_timer = None; }
         let update = matches!(command, PANEL_UPDATE_COMMAND | PANEL_TELEMETRY_COMMAND);
         if self.busy || self.polling {
             if !update {
@@ -480,25 +532,29 @@ impl Panel {
         self.polling = update;
         self.busy = !update;
         self.busy_command = (!update && command != 0).then_some(command);
+        if phase.is_some() { self.live_focus_until = Some(Instant::now() + Duration::from_millis(750)); }
         self.request_seq += 1;
         let seq = self.request_seq;
         let timer = cx.background_executor().clone();
-        cx.spawn(async move |panel, cx| {
-            timer.timer(Duration::from_millis(250)).await;
-            let _ = panel.update(cx, |p, cx| { if p.request_seq == seq && p.busy { cx.notify(); } });
+        self.request_watchdog = Some(cx.spawn(async move |panel, cx| {
+            if !update {
+                timer.timer(Duration::from_millis(250)).await;
+                let _ = panel.update(cx, |p, cx| { if p.request_seq == seq && p.busy && !p.hidden { cx.notify(); } });
+            }
             timer.timer(Duration::from_secs(if update { 4 } else { 10 })).await;
             let _ = panel.update(cx, |p, cx| {
                 if p.request_seq == seq && (p.busy || p.polling) {
                     p.host_slow = true;
-                    cx.notify();
+                    if !p.hidden { cx.notify(); }
                 }
             });
-        }).detach();
+        }));
         let request = PanelRequest {
             command: if update { PANEL_UPDATE_COMMAND } else { command },
             generation: self.snapshot.as_ref().map(|s| s.generation).filter(|v| *v != 0),
             revision: self.snapshot.as_ref().map(|s| s.revision).filter(|v| *v != 0),
             telemetry: update && self.path.len() == 1 && self.tab_kind().as_deref() == Some("battery"),
+            slider: phase,
         };
         let req = cx.background_executor().spawn(async move {
             if update { exchange(&request).map(Reply::Update) } else { exchange(&request).map(Reply::Panel) }
@@ -506,6 +562,7 @@ impl Panel {
         cx.spawn(async move |panel, cx| {
             let result = req.await;
             let _ = panel.update(cx, |panel, cx| {
+                panel.request_watchdog = None;
                 let was_visibly_busy = panel.busy || panel.host_slow;
                 panel.busy = false;
                 panel.polling = false;
@@ -523,7 +580,7 @@ impl Panel {
                 if !panel.slider_active && panel.pending_commands.is_empty() && !panel.busy {
                     panel.slider_drag = None;
                 }
-                if changed || was_visibly_busy { cx.notify(); }
+                if !panel.hidden && (changed || was_visibly_busy) { cx.notify(); }
             });
         }).detach();
     }
@@ -577,10 +634,25 @@ impl Panel {
 
     fn drain_pending(&mut self, cx: &mut Context<Self>) {
         while !self.busy && !self.polling && !self.disconnected {
+            let phase = match self.pending_commands.front() { Some(Pending::Stop { phase, .. }) => *phase, _ => None };
+            if let Some(delay) = live_preview_delay(phase, self.slider_last_preview.map(|last| last.elapsed())) {
+                if self.slider_preview_timer.is_none() {
+                    let timer = cx.background_executor().clone();
+                    self.slider_preview_timer = Some(cx.spawn(async move |panel, cx| {
+                        timer.timer(delay).await;
+                        let _ = panel.update(cx, |panel, cx| {
+                            panel.slider_preview_timer = None;
+                            panel.drain_pending(cx);
+                        });
+                    }));
+                }
+                return;
+            }
             let Some(pending) = self.pending_commands.pop_front() else { break };
             match pending {
                 Pending::Refresh => self.request(0, cx),
-                Pending::Command { key } | Pending::Stop { key, .. } => self.request_by_key(&key, cx),
+                Pending::Command { key } => self.request_by_key(&key, cx),
+                Pending::Stop { key, phase, .. } => self.request_by_key_with_phase(&key, phase, cx),
             }
         }
     }
@@ -1042,8 +1114,13 @@ fn control(
     action: impl Fn(&mut Window, &mut App) + 'static + Clone,
 ) -> Stateful<Div> {
     let kb_action = action.clone();
+    let id = id.into();
+    let qa_id = qa::enabled().then(|| id.to_string());
     div()
         .id(id)
+        .when_some(qa_id, |el, id| el.relative().child(gpui::canvas(
+            move |bounds, window, _| qa::control(id, bounds, window), |_, _, _, _| {},
+        ).absolute().left_0().right_0().top_0().bottom_0()))
         .cursor_pointer()
         .focusable()
         .tab_stop(true)
@@ -1136,7 +1213,8 @@ struct Ctx<'a> {
     motion: &'a Motion,
     /// Knob position of a slider being dragged.
     slider_drag: Option<f32>,
-    slider_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<gpui::Pixels>>>>,
+    slider_owner: Option<&'a str>,
+    slider_bounds: std::rc::Rc<std::cell::RefCell<HashMap<String, Bounds<gpui::Pixels>>>>,
     /// The command being run (its control alone shows the busy state).
     busy_command: Option<u32>,
     /// Monotonic snapshot number: part of animated element ids, so a change restarts them.
@@ -1147,6 +1225,7 @@ struct Ctx<'a> {
 
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        qa::begin(&self.path, self.busy, self.slider_active);
         if let Some(reveal) = &self.reveal {
             if reveal.step() {
                 window.request_animation_frame();
@@ -1181,7 +1260,7 @@ impl Render for Panel {
                     "escape" if panel.path.len() > 1 => {
                         let mut path = panel.path.clone();
                         path.pop();
-                        panel.navigate(path);
+                        panel.navigate(path, cx);
                         cx.notify();
                     }
                     "escape" => panel.close_from_control(window, cx),
@@ -1250,6 +1329,7 @@ impl Render for Panel {
             path: &self.path,
             motion: &self.motion,
             slider_drag: self.slider_drag,
+            slider_owner: self.slider_owner.as_deref(),
             slider_bounds: self.slider_bounds.clone(),
             busy_command: self.busy_command.filter(|_| self.busy),
             generation: self.generation,
@@ -1304,7 +1384,7 @@ impl Render for Panel {
                             });
                             p.tab_generation += 1;
                         }
-                        p.navigate(vec![key.clone()]);
+                        p.navigate(vec![key.clone()], cx);
                         if show_telemetry {
                             p.request(PANEL_TELEMETRY_COMMAND, cx);
                         }
@@ -1415,7 +1495,7 @@ impl Render for Panel {
                     .child(
                         control(("crumb", level), palette, move |_, cx| {
                             let _ = entity.update(cx, |p, cx| {
-                                p.navigate(path.clone());
+                                p.navigate(path.clone(), cx);
                                 cx.notify();
                             });
                         })
@@ -1591,6 +1671,8 @@ impl Render for Panel {
             .child(pane);
 
         root.child(div().size_full().flex().child(nav).child(page))
+            .when(qa::enabled(), |el| el.child(gpui::canvas(|_, _, _| {}, |_, _, _, _| qa::finish())
+                .absolute().size(px(1.))))
     }
 }
 
@@ -1738,7 +1820,7 @@ fn row_role(item: &ControlItem) -> Role {
         return Role::Spacer;
     }
     match kind {
-        Some("group-grid" | "row-2" | "segment" | "slider" | "grid-hours" | "cta" | "primary" | "banner") => Role::Block,
+        Some("group-grid" | "row-2" | "segment" | "slider" | "slider-live" | "grid-hours" | "cta" | "primary" | "banner") => Role::Block,
         _ if item.children.is_none()
             && item.command.is_none()
             && !item.disabled
@@ -1755,7 +1837,7 @@ fn render_block(item: &ControlItem, index: usize, prefix: &str, ctx: &Ctx, cx: &
         Some("group-grid") => render_two_col_grid(item, index, prefix, ctx, cx).into_any_element(),
         Some("row-2") => render_two_col_row(item, index, prefix, ctx, cx).into_any_element(),
         Some("segment") => render_segment_bar(item, index, ctx, cx).into_any_element(),
-        Some("slider") => render_slider(item, index, ctx, cx).into_any_element(),
+        Some("slider" | "slider-live") => render_slider(item, index, ctx, cx).into_any_element(),
         Some("grid-hours") => render_hour_grid(item, index, ctx, cx).into_any_element(),
         Some("banner") => render_banner(item, ctx.palette).into_any_element(),
         _ => render_cta(item, index, ctx, cx).into_any_element(),
@@ -1849,7 +1931,7 @@ fn render_row(item: &ControlItem, _index: usize, prefix: &str, ctx: &Ctx, cx: &C
         control(id, palette, move |_, cx| {
             let _ = entity.update(cx, |p, cx| {
                 if nested {
-                    p.navigate(page_path.clone());
+                    p.navigate(page_path.clone(), cx);
                     cx.notify();
                 } else if action.is_some() {
                     p.request_by_key(&action_key, cx);
@@ -1904,7 +1986,12 @@ fn render_row(item: &ControlItem, _index: usize, prefix: &str, ctx: &Ctx, cx: &C
                         .child(item.text.clone()),
                 )
                 .when_some(item.help.clone(), |el, help| {
-                    el.child(help_line(help, &item.key, palette.muted, ctx, cx))
+                    if kind == Some("profile-choice") {
+                        el.child(div().text_size(px(12.)).line_height(px(17.))
+                            .text_color(rgba(palette.muted)).child(help))
+                    } else {
+                        el.child(help_line(help, &item.key, palette.muted, ctx, cx))
+                    }
                 }),
         )
         .when_some(item.badge.clone(), |c, b| c.child(badge_pill(b, is_driver_update, palette)))
@@ -2299,19 +2386,25 @@ fn render_slider(container: &ControlItem, _base_idx: usize, ctx: &Ctx, cx: &Cont
     let children = container.children.as_deref().unwrap_or(&[]);
     let count = children.len().max(2);
     let selected = children.iter().position(|c| c.selected).unwrap_or(0);
-    let dragging = ctx.slider_drag.is_some();
-    let fill = ctx.slider_drag.unwrap_or(selected as f32 / (count - 1) as f32);
+    let active_drag = (ctx.slider_owner == Some(container.key.as_str())).then_some(ctx.slider_drag).flatten();
+    let dragging = active_drag.is_some();
+    let fill = active_drag.unwrap_or(selected as f32 / (count - 1) as f32);
     let knob = 20.0;
     let dot = if dragging { 10.0 } else { 12.0 };
     let enabled = !ctx.busy || dragging;
 
     let owner = container.key.clone();
+    let live = container.kind.as_deref() == Some("slider-live");
+    let bounds_owner = owner.clone();
     let mouse_owner = owner.clone();
     let release_owner = owner.clone();
     let keys: Vec<String> = children.iter().map(|item| item.key.clone()).collect();
     let mouse_keys = keys.clone();
     let bounds_cell = ctx.slider_bounds.clone();
-    let measure = gpui::canvas(move |bounds, _, _| bounds_cell.set(Some(bounds)), |_, _, _, _| {})
+    let measure = gpui::canvas(move |bounds, window, _| {
+        if qa::enabled() { qa::control(format!("slider:{bounds_owner}"), bounds, window); }
+        bounds_cell.borrow_mut().insert(bounds_owner.clone(), bounds);
+    }, |_, _, _, _| {})
         .absolute()
         .left_0()
         .right_0()
@@ -2351,12 +2444,13 @@ fn render_slider(container: &ControlItem, _base_idx: usize, ctx: &Ctx, cx: &Cont
                 gpui::MouseButton::Left,
                 cx.listener(move |panel, ev: &gpui::MouseDownEvent, _, cx| {
                     if !panel.snapshot.as_ref().is_some_and(|s| find_control(&s.items, &mouse_owner)
-                        .is_some_and(|item| item.kind.as_deref() == Some("slider"))) {
+                        .is_some_and(|item| matches!(item.kind.as_deref(), Some("slider" | "slider-live")))) {
                         panel.unavailable_action(cx);
                         return;
                     }
                     panel.slider_keys = mouse_keys.clone();
                     panel.slider_owner = Some(mouse_owner.clone());
+                    panel.slider_live = live;
                     panel.slider_active = true;
                     panel.slider_sent = None;
                     panel.slider_move(ev.position.x, cx);
@@ -2384,9 +2478,10 @@ fn render_slider(container: &ControlItem, _base_idx: usize, ctx: &Ctx, cx: &Cont
                     _ => return,
                 };
                 panel.slider_owner = Some(owner.clone());
+                panel.slider_live = live;
                 panel.slider_keys = keys.clone();
                 panel.slider_drag = Some(next as f32 / last as f32);
-                panel.request_stop(keys[next].clone(), owner.clone(), cx);
+                panel.request_stop(keys[next].clone(), owner.clone(), live.then_some(SliderPhase::Commit), cx);
                 cx.notify();
                 cx.stop_propagation();
             }))
@@ -2394,10 +2489,14 @@ fn render_slider(container: &ControlItem, _base_idx: usize, ctx: &Ctx, cx: &Cont
     let caption = |text: &str| div().text_size(px(12.)).text_color(rgba(palette.muted)).child(text.to_string());
     let first = children.first().map(|c| c.text.as_str()).unwrap_or("");
     let last = children.last().map(|c| c.text.as_str()).unwrap_or("");
+    let value = if dragging {
+        children.get(slider_stop(fill, count)).and_then(|child| child.badge.clone())
+    } else { container.badge.clone() };
     div()
         .flex()
         .flex_col()
         .gap_1()
+        .when_some(value, |el, value| el.child(div().text_size(px(14.)).font(numeric_font(FontWeight::MEDIUM)).child(value)))
         .child(track)
         .when(!first.is_empty() || !last.is_empty(), |el| {
             el.child(div().flex().justify_between().px(px(2.)).child(caption(first)).child(caption(last)))
@@ -2505,21 +2604,18 @@ fn telemetry_overview(
 
     let reading = |value: Option<i32>| value.filter(|_| live).map(|v| v.to_string());
     let watts = |value: Option<f64>| value.filter(|_| live).map(|w| format!("{w:.1}"));
-    let fan_note = |target: Option<i32>| {
-        target.map(|rpm| format!("{} {rpm}", t("цель", "target", "目标")))
-    };
     // The battery's own power flow (BatteryStatus): charging = into the battery; on battery =
     // what the whole laptop draws. Fresh only, like every other reading.
     let power = telemetry.power_watts.filter(|_| live);
     let (power_title, power_state) = match power {
         Some(w) if w > 0.05 => (t("Заряд батареи", "Charging", "充电"), t("в батарею", "into battery", "充入电池")),
-        Some(w) if w < -0.05 => (t("Расход", "Draw", "耗电"), t("от батареи", "on battery", "电池供电")),
+        Some(w) if w < -0.05 => (t("От батареи", "Battery draw", "电池功耗"), t("разряд", "discharging", "放电")),
         Some(_) if telemetry.ac_online == Some(true) => (t("Не заряжается", "Not charging", "未充电"), t("от сети", "on AC", "接通电源")),
         _ => (t("Батарея", "Battery", "电池"), t("без нагрузки", "idle", "空闲")),
     };
     let charger = telemetry.charger_watts.filter(|_| live);
     let power_note = power.map(|_| match charger {
-        Some(w) => format!("{} {w} {}", t("от зарядки", "charger", "充电器"), t("Вт", "W", "瓦")),
+        Some(w) => format!("{} {w} {}", t("USB-C0 сообщает", "USB-C0 reports", "USB-C0 报告"), t("Вт", "W", "瓦")),
         None => power_state.to_string(),
     });
     // State of charge never competes with charger wattage for the same text line.
@@ -2583,7 +2679,7 @@ fn telemetry_overview(
             t("Процессор", "CPU", "处理器"),
             reading(telemetry.cpu_temp),
             "°C",
-            watts(telemetry.cpu_watts).map(|w| format!("{w} {w_unit} {}", t("чип", "chip", "芯片"))),
+            watts(telemetry.cpu_watts).map(|w| format!("{w} {w_unit} · {}", t("пакет ЦП", "CPU package", "处理器封装"))),
             Some("cpu_temp"),
         ))
         .child(divider())
@@ -2604,19 +2700,17 @@ fn telemetry_overview(
     let fan = match (telemetry.fan1_rpm, telemetry.fan2_rpm) {
         (Some(a), Some(b)) => Some(a.max(b)),
         (a, b) => a.or(b),
-    }
-    .filter(|_| live);
-    let fan_target = telemetry.fan1_target.max(telemetry.fan2_target).filter(|_| live);
+    }.filter(|_| live);
     let bottom = div()
         .flex()
         .child(match fan {
-            Some(0) => cell(t("Вентиляторы", "Fans", "风扇"), Some(t("стоят", "off", "停止").to_string()), "", None, Some("fans")),
-            other => cell(t("Вентиляторы", "Fans", "风扇"), other.map(|v| v.to_string()), rpm, fan_note(fan_target), Some("fans")),
+            Some(0) => cell(t("Вентиляторы · макс.", "Fans · highest", "风扇 · 最高"), Some(t("стоят", "off", "停止").to_string()), "", None, Some("fans")),
+            other => cell(t("Вентиляторы · макс.", "Fans · highest", "风扇 · 最高"), other.map(|v| v.to_string()), rpm, None, Some("fans")),
         })
         .child(divider())
-        .child(cell(t("Частота ЦП", "CPU clock", "CPU 频率"), telemetry.cpu_mhz.filter(|_| live).map(|m| format!("{:.2}", f64::from(m) / 1000.0)), t("ГГц", "GHz", "GHz"), None, None))
+        .child(cell(t("Оценка частоты ЦП", "Estimated CPU clock", "CPU 频率估计"), telemetry.cpu_mhz.filter(|_| live).map(|m| format!("{:.2}", f64::from(m) / 1000.0)), t("ГГц", "GHz", "GHz"), None, None))
         .child(divider())
-        .child(cell(t("Память графики", "Graphics memory", "显存"), telemetry.gpu_memory_mb.filter(|_| live).map(|mb| format!("{:.1}", f64::from(mb) / 1024.0)), t("ГБ", "GB", "GB"), None, None));
+        .child(cell(t("Общая память адаптера", "Shared adapter memory", "适配器共享内存"), telemetry.gpu_memory_mb.filter(|_| live).map(|mb| format!("{:.1}", f64::from(mb) / 1024.0)), "GiB", Some(t("максимум среди адаптеров", "largest adapter reading", "适配器中的最大读数").into()), None));
 
     let mut power_row = div().flex();
     for (index, (label, value)) in [
@@ -2631,16 +2725,19 @@ fn telemetry_overview(
     }
 
     let mut load_row = div().flex();
-    for (index, (label, value)) in [
-        (t("ЦП", "CPU", "CPU"), telemetry.cpu_load),
-        (t("ГП", "GPU", "GPU"), telemetry.gpu_load),
-        (t("NPU", "NPU", "NPU"), telemetry.npu_load),
-        (t("ОЗУ", "RAM", "内存"), telemetry.ram_load),
-    ].into_iter().enumerate() {
+    let mut loads = vec![
+        (t("Загрузка ЦП", "CPU usage", "CPU 使用率"), telemetry.cpu_load, Some("cpu_load")),
+        (t("Загрузка ГП", "GPU usage", "GPU 使用率"), telemetry.gpu_load, Some("gpu_load")),
+        (t("ОЗУ занято", "RAM used", "内存使用率"), telemetry.ram_load, Some("ram_load")),
+    ];
+    if telemetry.npu_load.is_some() {
+        loads.push(("NPU", telemetry.npu_load, None));
+    }
+    for (index, (label, value, key)) in loads.into_iter().enumerate() {
         if index != 0 {
             load_row = load_row.child(divider());
         }
-        load_row = load_row.child(cell(label, value.filter(|_| live).map(|v| v.to_string()), "%", None, None));
+        load_row = load_row.child(cell(label, value.filter(|_| live).map(|v| v.to_string()), "%", None, key));
     }
 
     let line = || div().h(px(1.)).mx(px(14.)).bg(rgba(palette.separator));
@@ -2694,29 +2791,9 @@ fn telemetry_overview(
                     .px(px(16.))
                     .text_size(px(12.))
                     .text_color(rgba(palette.tertiary))
-                    .child(t("«В трей» под температурой или вентиляторами закрепляет значок; правый клик делает то же самое", "Use ‘Pin to tray’ below a temperature or the fans; right-click is a shortcut", "使用温度或风扇下方的“固定到托盘”；右键单击是快捷方式")),
+                    .child(t("«В трей» закрепляет показание; правый клик делает то же самое. Ватты CPU package, потока батареи и USB-C — разные величины, их нельзя складывать.", "‘Pin to tray’ pins a reading; right-click is a shortcut. CPU package, battery-flow and reported USB-C watts measure different things and must not be added together.", "“固定到托盘”可固定读数，右键单击也是快捷方式。处理器封装、电池功率流和 USB-C 报告功率是不同的量，不能直接相加。")),
             )
         })
-}
-
-/// A number whose changed digits roll in from above, like a flip clock: each character is its
-/// own element keyed by position and value, so only the digits that changed animate (once).
-fn rolling_number(key: &str, text: &str, palette: Palette, color: u32) -> Div {
-    let mut row = div().flex().overflow_hidden().h(px(28.)).text_color(rgba(color));
-    let len = text.chars().count();
-    for (pos, ch) in text.chars().enumerate() {
-        // Counted from the right, so a number gaining a digit keeps its units in place.
-        let id = SharedString::from(format!("{key}:{}:{ch}", len - pos));
-        row = row.child(
-            div()
-                .child(ch.to_string())
-                .with_animation(id, Animation::new(Duration::from_millis(220)).with_easing(ease_out), |el, d| {
-                    el.relative().top(px((1.0 - d) * -14.0)).opacity(0.25 + 0.75 * d)
-                }),
-        );
-    }
-    let _ = palette;
-    row
 }
 
 fn telemetry_reading(
@@ -2729,7 +2806,10 @@ fn telemetry_reading(
 ) -> Div {
     let has_value = value.is_some();
     let color = if has_value { palette.text } else { palette.tertiary };
-    let number = rolling_number(label, &value.unwrap_or_else(|| "—".into()), palette, color);
+    // Sensor changes need one new frame, not a 220 ms animation for every changed digit.
+    // The parent uses tabular figures, so replacing the text does not shift other digits.
+    let number = div().h(px(28.)).text_color(rgba(color))
+        .child(value.unwrap_or_else(|| "—".into()));
     div()
         .flex_1()
         .min_w_0()
@@ -2900,6 +2980,9 @@ unsafe extern "system" {
     fn ShowWindow(window: isize, cmd: i32) -> i32;
     fn SetPropW(window: isize, name: *const u16, data: isize) -> i32;
     fn IsWindowVisible(window: isize) -> i32;
+    fn GetAsyncKeyState(key: i32) -> i16;
+    fn GetCursorPos(point: *mut Point) -> i32;
+    fn GetWindowRect(window: isize, rect: *mut Rect) -> i32;
 }
 
 /// Re-applied when the theme changes: dark or light title colours (they also pick the tone of
@@ -3166,8 +3249,8 @@ fn main() {
                 cx.new(|cx| {
                     let focus = cx.focus_handle();
                     focus.focus(window);
-                    // Like Windows flyouts, close as soon as the user clicks elsewhere:
-                    // the panel process then exits and frees its memory and GPU resources.
+                    // Like Windows flyouts, hide when the user clicks elsewhere. A short
+                    // warm interval permits quick reopening before the process exits.
                     // GRANDHONOR_KEEP_OPEN=1 keeps it open (screenshots only).
                     cx.observe_window_activation(window, move |panel: &mut Panel, window, cx| {
                         if window.is_window_active() {
@@ -3179,17 +3262,19 @@ fn main() {
                             if panel.hidden {
                                 setup_window_chrome(window);
                                 panel.hidden = false;
+                                panel.hide_timer = None;
                                 panel.reveal = PanelReveal::begin(window);
                                 panel.request(0, cx);
+                                panel.start_telemetry(cx);
                             }
-                        } else if panel.was_active && !capture && !panel.busy && !panel.pinned {
-                            // While an action runs the host may show a file dialog or a
-                            // question: the panel stays and takes the focus back afterwards.
-                            // Otherwise it hides and stays warm for 60 s, so the next tray
-                            // click opens it at once; then the process exits and frees memory.
-                            panel.hide_warm(window, cx);
-                        } else if panel.busy && !panel.pinned {
-                            panel.refocus_after_busy = true;
+                        } else if panel.was_active && !capture && !panel.pinned {
+                            let recent = panel.live_focus_until.is_some_and(|until| Instant::now() < until);
+                            if keep_after_deactivation(panel.busy, panel.slider_active, recent, explicit_focus_exit(window)) {
+                                panel.refocus_after_busy = true;
+                                cx.notify();
+                            } else {
+                                panel.hide_warm(window, cx);
+                            }
                         }
                     })
                     .detach();
@@ -3203,6 +3288,9 @@ fn main() {
                         notice: None,
                         pinned: false,
                         expanded_help: HashSet::new(),
+                        request_watchdog: None,
+                        telemetry_task: None,
+                        hide_timer: None,
                         request_seq: 0,
                         host_slow: false,
                         refocus_after_busy: false,
@@ -3219,11 +3307,15 @@ fn main() {
                         slider_sent: None,
                         slider_keys: Vec::new(),
                         slider_owner: None,
+                        slider_live: false,
+                        slider_last_preview: None,
+                        slider_preview_timer: None,
+                        live_focus_until: None,
                         slider_active: false,
                         slider_bounds: Default::default(),
                         scroll: HashMap::new(),
                         stable: Stabilizer::default(),
-            sensors_expanded: false,
+                        sensors_expanded: false,
                         hidden: false,
                         hide_generation: 0,
                         reveal: PanelReveal::begin(window),
@@ -3261,6 +3353,42 @@ fn show_capture_window(window: &Window, bounds: Bounds<gpui::Pixels>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_slider_queue_keeps_final_commit_between_distinct_drags() {
+        let mut queue = VecDeque::new();
+        let owner = "white".to_string();
+        queue_slider_stop(&mut queue, "80".into(), owner.clone(), Some(SliderPhase::Preview));
+        queue_slider_stop(&mut queue, "120".into(), owner.clone(), Some(SliderPhase::Preview));
+        assert_eq!(queue.len(), 1);
+        queue_slider_stop(&mut queue, "120".into(), owner.clone(), Some(SliderPhase::Commit));
+        assert_eq!(queue.front(), Some(&Pending::Stop { key: "120".into(), slider: owner.clone(), phase: Some(SliderPhase::Commit) }));
+        queue_slider_stop(&mut queue, "200".into(), owner.clone(), Some(SliderPhase::Preview));
+        assert_eq!(queue.len(), 2);
+        queue.push_back(Pending::Command { key: "another-action".into() });
+        queue_slider_stop(&mut queue, "240".into(), owner, Some(SliderPhase::Preview));
+        assert_eq!(queue.len(), 4); // no coalescing across an unrelated action
+    }
+
+    #[test]
+    fn display_activation_churn_is_guarded_without_capturing_an_explicit_exit() {
+        assert!(keep_after_deactivation(false, true, false, false));
+        assert!(keep_after_deactivation(false, false, true, false));
+        assert!(keep_after_deactivation(true, false, false, false));
+        assert!(!keep_after_deactivation(false, false, false, false));
+        assert!(!keep_after_deactivation(false, true, true, true));
+        assert!(!keep_after_deactivation(true, false, true, true));
+    }
+
+    #[test]
+    fn live_preview_throttle_has_a_fixed_bound_and_never_delays_release() {
+        assert_eq!(live_preview_delay(Some(SliderPhase::Preview), None), None);
+        assert_eq!(live_preview_delay(Some(SliderPhase::Preview), Some(Duration::ZERO)), Some(LIVE_UPDATE_INTERVAL));
+        assert_eq!(live_preview_delay(Some(SliderPhase::Preview), Some(Duration::from_millis(49))), Some(Duration::from_millis(1)));
+        assert_eq!(live_preview_delay(Some(SliderPhase::Preview), Some(LIVE_UPDATE_INTERVAL)), None);
+        assert_eq!(live_preview_delay(Some(SliderPhase::Preview), Some(Duration::from_secs(1))), None);
+        assert_eq!(live_preview_delay(Some(SliderPhase::Commit), Some(Duration::ZERO)), None);
+    }
 
     fn item(text: &str, children: Option<Vec<ControlItem>>) -> ControlItem {
         ControlItem { key: String::new(), text: text.into(), help: None, badge: None, command: None, selected: false, children, kind: None, disabled: false }
@@ -3353,5 +3481,28 @@ mod tests {
         assert_eq!(s.apply(t.clone()).fan1_rpm, Some(2280));
         t.fan1_rpm = Some(0);
         assert_eq!(s.apply(t).fan1_rpm, Some(0));
+    }
+
+    #[test]
+    fn watts_follow_current_samples_without_wrong_direction_or_a_history_tail() {
+        let mut stable = Stabilizer::default();
+        for (battery, on_ac, package) in [
+            (Some(50.0), Some(true), Some(4.2)),
+            (Some(-8.0), Some(false), Some(20.0)),
+            (Some(0.0), Some(true), Some(0.0)),
+            (None, None, None),
+            (Some(18.5), Some(true), Some(6.8)),
+        ] {
+            let input = TelemetrySummary { power_watts: battery, ac_online: on_ac,
+                cpu_watts: package, cores_watts: package, gpu_watts: package, dram_watts: package,
+                ..Default::default() };
+            let shown = stable.apply(input);
+            assert_eq!(shown.power_watts, battery);
+            assert_eq!(shown.ac_online, on_ac);
+            assert_eq!(shown.cpu_watts, package);
+            assert_eq!(shown.cores_watts, package);
+            assert_eq!(shown.gpu_watts, package);
+            assert_eq!(shown.dram_watts, package);
+        }
     }
 }

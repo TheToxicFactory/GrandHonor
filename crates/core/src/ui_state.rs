@@ -116,6 +116,50 @@ pub fn retain_page_path(items: &[ControlItem], path: &mut Vec<String>) {
     path.truncate(valid);
 }
 
+/// Only a command explicitly built inside a live slider can request the preview path.
+/// Ordinary buttons must keep their normal state invalidation and full reconciliation.
+pub fn live_slider_owner(items: &[ControlItem], command: u32) -> Option<String> {
+    fn walk(items: &[ControlItem], command: u32, disabled: bool, found: &mut Vec<(String, String)>) {
+        for item in items {
+            let disabled = disabled || item.disabled;
+            if let Some(children) = &item.children {
+                if item.kind.as_deref() == Some("slider-live") && !disabled {
+                    for child in children {
+                        if !child.disabled && child.command == Some(command) {
+                            found.push((item.key.clone(), child.key.clone()));
+                        }
+                    }
+                }
+                walk(children, command, disabled, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(items, command, false, &mut found);
+    let [(owner, key)] = found.as_slice() else { return None };
+    find_control(items, owner)?;
+    (resolve_command(items, key) == Some(command)).then(|| owner.clone())
+}
+
+/// Update just the confirmed live control in the cached snapshot. Its action table and
+/// invalidation revision remain unchanged; unrelated concurrent changes stay detectable.
+pub fn confirm_live_slider(items: &mut [ControlItem], owner: &str, command: u32) -> bool {
+    for item in items {
+        if item.key == owner && item.kind.as_deref() == Some("slider-live") {
+            let Some(children) = &mut item.children else { return false };
+            if !children.iter().any(|child| child.command == Some(command)) { return false; }
+            for child in children {
+                child.selected = child.command == Some(command);
+                if child.selected { item.badge = child.badge.clone(); }
+            }
+            return true;
+        }
+        if let Some(children) = &mut item.children
+            && confirm_live_slider(children, owner, command) { return true; }
+    }
+    false
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskbarEdge { Left, Top, Right, Bottom }
 
@@ -306,8 +350,34 @@ mod tests {
     }
 
     #[test]
+    fn live_preview_only_confirms_the_whitelisted_slider_and_keeps_other_controls() {
+        let mut first = item("80", None, Some(1), None);
+        first.key = "white/80".into();
+        first.selected = true;
+        first.badge = Some("80 nits".into());
+        let mut second = item("84", None, Some(2), None);
+        second.key = "white/84".into();
+        second.badge = Some("84 nits".into());
+        let mut slider = page("white", "", vec![first, second]);
+        slider.kind = Some("slider-live".into());
+        let mut button = item("Erase", Some("danger"), Some(3), None);
+        button.key = "erase".into();
+        let mut items = vec![slider, button];
+        let unchanged = items[1].clone();
+        assert_eq!(live_slider_owner(&items, 2).as_deref(), Some("white"));
+        assert_eq!(live_slider_owner(&items, 3), None);
+        assert!(confirm_live_slider(&mut items, "white", 2));
+        assert_eq!(items[0].badge.as_deref(), Some("84 nits"));
+        assert!(!items[0].children.as_ref().unwrap()[0].selected);
+        assert!(items[0].children.as_ref().unwrap()[1].selected);
+        assert_eq!(serde_json::to_value(&items[1]).unwrap(), serde_json::to_value(&unchanged).unwrap());
+        items[0].disabled = true;
+        assert_eq!(live_slider_owner(&items, 2), None);
+    }
+
+    #[test]
     fn stale_generation_or_revision_never_matches_an_action_table() {
-        let request = PanelRequest { command: 4, generation: Some(7), revision: Some(12), telemetry: false };
+        let request = PanelRequest { command: 4, generation: Some(7), revision: Some(12), ..Default::default() };
         assert!(request.matches(7, 12));
         assert!(!request.matches(8, 12));
         assert!(!request.matches(7, 13));

@@ -159,6 +159,23 @@ measure the resident host, establish leak freedom or predict laptop battery life
 Use `-ResourceSampleSeconds` and `-WarmupSeconds` for a longer observation and retain
 the CSVs. `./tools/qa/test_resources.ps1` verifies fractional CPU-time arithmetic.
 
+The separate resident-host smoke starts the actual hardware host in a disposable,
+elevated Windows session, with fresh preferences and no selected power profile:
+
+```powershell
+./tools/qa/host_smoke.ps1 -HostPath dist/GrandHonor/GrandHonor.exe -DisposableEnvironment -OutputDirectory obj/qa/host
+```
+
+It refuses an existing installation, running process, settings file or automatic
+backup. Two cases run with no tray metrics and all six metrics, each with a ten-second
+warmup and fifteen seconds of process samples. It sends WM_CLOSE only to the hidden
+host window owned by the launched PID and requires a normal exit. Startup may still
+attempt vendor hardware calls; do not run this harness on a working personal laptop.
+It tests a VM's resident-process cost and lifecycle, not calibrated sensors, physical
+HONOR power savings or the visual placement of every Explorer icon. A forced quit
+watchdog is a failure, not a successful exit. The real panel interaction fixture is
+a separate check; its instrumentation is disabled during resource sampling.
+
 GPU allocation, battery energy and Modern Standby require separate Windows tools
 and a physical device. Record the power source, brightness, refresh, network state,
 background work and interval. SleepStudy/power reports may supplement those captures.

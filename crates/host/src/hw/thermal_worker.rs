@@ -11,7 +11,7 @@ pub(super) struct Target {
     pub profile: u32,
     pub ac: bool,
     pub scheme: u128,
-    pub cap: i32,
+    pub cap: Option<i32>,
 }
 
 pub(super) trait Effects {
@@ -127,7 +127,9 @@ fn run(shared: Arc<(Mutex<State>, Condvar)>, mut effects: impl Effects, interval
         if !timeout.timed_out() || state.stopping || state.paused || state.revision != revision { continue; }
         let Some(target) = state.target else { continue };
         drop(state);
-        let temperature = effects.temperature();
+        // Profiles without an extra software target still retry pending writes, but do
+        // not poll the EC or impose a hidden processor cap of their own.
+        let temperature = target.cap.and_then(|_| effects.temperature());
         let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
         if state.stopping || state.paused || state.revision != revision { continue; }
         state.restore.retain(|target| !effects.apply(*target, 0));
@@ -136,7 +138,9 @@ fn run(shared: Arc<(Mutex<State>, Condvar)>, mut effects: impl Effects, interval
             if !state.applied { continue; }
         }
         let limit = state.limit;
-        let next = temperature.map_or(limit, |temp| next_limit(limit, &mut state.cool_ticks, temp, target.cap));
+        let next = target.cap.map_or(0, |cap| {
+            temperature.map_or(limit, |temp| next_limit(limit, &mut state.cool_ticks, temp, cap))
+        });
         if next != limit || state.cap_pending {
             state.cap_pending = !effects.apply(target, next);
             if !state.cap_pending {
@@ -153,7 +157,7 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
 
-    const TARGET: Target = Target { profile: 3, ac: true, scheme: 42, cap: 70 };
+    const TARGET: Target = Target { profile: 3, ac: true, scheme: 42, cap: Some(70) };
     struct Mock {
         entered: mpsc::Sender<()>,
         release: mpsc::Receiver<()>,
@@ -229,6 +233,51 @@ mod tests {
         assert!(!worker.update(TARGET, |_, _| false));
         assert_eq!(wait.recv_timeout(Duration::from_secs(2)).unwrap(), 0);
         assert!(worker.state.0.lock().unwrap().applied);
+        assert!(worker.stop());
+    }
+
+    #[test]
+    fn maximum_retries_the_profile_without_sampling_or_disabling_boost() {
+        struct Maximum { done: mpsc::Sender<u32> }
+        impl Effects for Maximum {
+            fn temperature(&mut self) -> Option<i32> { panic!("Maximum has no software thermal target") }
+            fn apply(&mut self, _: Target, limit: u32) -> bool {
+                assert_eq!(limit, 0);
+                let _ = self.done.send(limit);
+                true
+            }
+        }
+        let (done, wait) = mpsc::channel();
+        let worker = Worker::start(move || Maximum { done }, Duration::from_millis(1)).unwrap();
+        let maximum = Target { profile: 4, cap: None, ..TARGET };
+        assert!(!worker.update(maximum, |_, limit| { assert_eq!(limit, 0); false }));
+        assert_eq!(wait.recv_timeout(Duration::from_secs(2)).unwrap(), 0);
+        assert!(worker.stop());
+    }
+
+    #[test]
+    fn entering_maximum_clears_an_existing_or_unconfirmed_cap() {
+        struct Maximum;
+        impl Effects for Maximum {
+            fn temperature(&mut self) -> Option<i32> { panic!("paused") }
+            fn apply(&mut self, _: Target, limit: u32) -> bool { assert_eq!(limit, 0); true }
+        }
+        let worker = Worker::start(|| Maximum, Duration::from_secs(2)).unwrap();
+        worker.pause(true);
+        assert!(worker.update(TARGET, |_, _| true));
+        {
+            let mut state = worker.state.0.lock().unwrap();
+            state.limit = 40;
+            state.cap_pending = true;
+        }
+        let maximum = Target { profile: 4, cap: None, ..TARGET };
+        let mut writes = Vec::new();
+        assert!(worker.update(maximum, |target, limit| { writes.push((target, limit)); true }));
+        assert_eq!(writes, [(maximum, 0)]);
+        let state = worker.state.0.lock().unwrap();
+        assert_eq!(state.limit, 0);
+        assert!(!state.cap_pending);
+        drop(state);
         assert!(worker.stop());
     }
 

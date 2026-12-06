@@ -43,6 +43,26 @@ impl Gpu {
         unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut tex))? };
         Ok(tex.unwrap())
     }
+
+    /// Complete this immediate context's producer/consumer work before crossing a pool or
+    /// VPL ownership boundary. This synchronous correctness baseline is not a FPS claim.
+    pub fn wait_for_completion(&self) -> std::result::Result<(), String> {
+        unsafe {
+            let mut query = None;
+            self.device.CreateQuery(&D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 }, Some(&mut query)).map_err(|e| e.to_string())?;
+            let query = query.ok_or("D3D11 completion fence unavailable")?;
+            self.context.End(&query);
+            self.context.Flush();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            loop {
+                let mut complete = 0u32;
+                self.context.GetData(&query, Some(&mut complete as *mut _ as *mut _), 4, 0).map_err(|e| format!("D3D11 completion fence: {e}"))?;
+                if complete != 0 { return Ok(()); }
+                if std::time::Instant::now() >= deadline { return Err("D3D11 completion fence timed out".into()); }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+    }
 }
 
 /// Writes a BGRA texture to a 32-bit BMP (diagnostics only, see `GRANDHONOR_VIDEO_DUMP`).

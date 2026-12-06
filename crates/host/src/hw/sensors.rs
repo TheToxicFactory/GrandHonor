@@ -15,7 +15,6 @@ const KEYBOARD_BACKLIGHT_GET_COMMAND: u64 = 0x0000_1306;
 const BATTERY_THRESHOLDS_GET_COMMAND: u64 = 0x0000_1103;
 const PERFORMANCE_MODE_GET_COMMAND: u64 = 0x0000_0E04;
 
-const FAN_PLAUSIBLE_MAX_RPM: i32 = 8000;
 const SMART_MODE: i32 = 0;
 const PERFORMANCE_MODE: i32 = 1;
 const HUNTER_MODE: i32 = 3;
@@ -67,6 +66,7 @@ struct Sample {
 
 static SAMPLE: Mutex<Option<Sample>> = Mutex::new(None);
 static SAMPLE_GATE: Mutex<()> = Mutex::new(());
+static LOAD_SAMPLE: Mutex<Option<(Instant, [Option<u8>; 4])>> = Mutex::new(None);
 
 fn recent(at: Option<Instant>, age: Duration) -> bool {
     at.is_some_and(|at| at.elapsed() < age)
@@ -79,8 +79,8 @@ fn sample_cached() -> Sample {
 pub fn read_and_store(_request_id: &str) -> Result<SensorSnapshot, WmiError> {
     refresh(true, Duration::ZERO, false).map(|sample| sample.values)
 }
-/// Charger contract from the HONOR USB-C controller, refreshed with the slow readings:
-/// watts (0 = none) and when they were read. Shown only while fresh and on AC.
+/// Reported USB-C0 voltage × current, refreshed with the slow readings. It is not a
+/// measurement of total laptop consumption or proof of the negotiated input contract.
 static CHARGER_WATTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static CHARGER_READ_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Port 0 (USB-C) voltage in mV and current in mA, as HONOR's HardwareSdk reads them
@@ -98,7 +98,7 @@ fn read_charger(session: &mut HonorWmiSession) {
         (v > 0).then_some(v)
     };
     let watts = match (value(session, USB0_VOLTAGE_COMMAND), value(session, USB0_CURRENT_COMMAND)) {
-        // A sane USB-C PD contract: 5–48 V, up to 5 A.
+        // A plausible reported USB-C voltage/current: 5–48 V, up to 5 A.
         (Some(mv), Some(ma)) if (4_500..=48_500).contains(&mv) && ma <= 5_000 => (mv * ma + 500_000) / 1_000_000,
         _ => 0,
     };
@@ -117,12 +117,27 @@ fn fresh_charger_watts() -> Option<u32> {
 
 /// One live sample for the open Power tab (every 0.5 s): CPU temperature and both fans are
 /// read from the firmware each time (3 BIOS calls); the rest comes from a full read that is
-/// repeated every five seconds. Every returned value is from the latest successful read.
+/// repeated every 2.5 seconds. Missing or expired readings remain unavailable.
 pub fn sample_live() -> TelemetrySummary {
     let _ = refresh(false, Duration::from_millis(400), false);
     let mut telemetry = build_telemetry(true).1;
-    [telemetry.cpu_load, telemetry.gpu_load, telemetry.npu_load, telemetry.ram_load] = super::utilization::sample();
+    [telemetry.cpu_load, telemetry.gpu_load, telemetry.npu_load, telemetry.ram_load] = sample_loads([true; 4]);
     telemetry
+}
+
+fn sample_loads(requested: [bool; 4]) -> [Option<u8>; 4] {
+    let values = if requested == [true; 4] { super::utilization::sample() }
+        else { super::utilization::sample_selected(requested) };
+    if let Ok(mut sample) = LOAD_SAMPLE.lock() { *sample = Some((Instant::now(), values)); }
+    values
+}
+
+/// Windows counters are sampled on the existing tray worker; no HONOR/EC access is needed
+/// just to display utilization, and the values continue while the panel is closed.
+pub fn refresh_tray_loads(cpu: bool, gpu: bool, ram: bool) { sample_loads([cpu, gpu, false, ram]); }
+
+pub fn tray_load_readings() -> [Option<u8>; 4] {
+    super::sensor_values::fresh_loads(LOAD_SAMPLE.lock().ok().and_then(|sample| *sample), Instant::now(), TRAY_FRESH_FOR)
 }
 
 /// Tray icons without the panel: only the readings that are shown, only when due, and never
@@ -262,23 +277,8 @@ fn read_fan(session: &mut HonorWmiSession, index: u8) -> (Option<i32>, Option<i3
     match session.call(FAN_SPEED_GET_COMMAND | ((index as u64) << 16)) {
         // Byte 0 is the firmware status (HONOR's HardwareSdk discards the reading unless it is 0);
         // 0 rpm with status 0 is real: the fans stop when the laptop is cool.
-        Ok(out) if out.first() != Some(&0) => (None, None),
-        Ok(out) => {
-            let actual = if out.len() >= 3 {
-                Some(i32::from(u16::from_le_bytes([out[1], out[2]])))
-            } else {
-                None
-            };
-            let target = if out.len() >= 5 {
-                Some(i32::from(u16::from_le_bytes([out[3], out[4]])))
-            } else {
-                None
-            };
-            (
-                actual.filter(|&rpm| rpm <= FAN_PLAUSIBLE_MAX_RPM),
-                target,
-            )
-        }
+        // GFNS defines only the tachometer; bytes 3+ are not target-speed readback.
+        Ok(out) => (super::sensor_values::fan_rpm(&out), None),
         Err(err) => {
             crate::log::error_with(&format!("Could not read fan {} speed", index + 1), &err);
             (None, None)
@@ -306,12 +306,7 @@ pub fn battery_temperature() -> Option<i32> {
 fn read_temperature(session: &mut HonorWmiSession, zone: u8) -> Option<i32> {
     match session.call(TEMPERATURE_GET_COMMAND | ((zone as u64) << 16)) {
         // Status in byte 0, sign in byte 1 (1 = below zero), degrees in byte 2, as HONOR reads it.
-        Ok(out) if out.first() != Some(&0) || out.get(1) == Some(&1) => None,
-        Ok(out) => out
-            .get(2)
-            .copied()
-            .map(i32::from)
-            .filter(|&deg| deg > 0 && deg <= 125),
+        Ok(out) => super::sensor_values::temperature(&out),
         Err(err) => {
             crate::log::error_with(&format!("Could not read temperature zone 0x{zone:02X}"), &err);
             None
@@ -347,18 +342,22 @@ fn read_value(
     }
 }
 
+fn firmware_telemetry(sample: &Sample) -> (String, bool, bool) {
+    let mode = recent(sample.slow, FRESH_FOR).then_some(sample.values.performance_mode).flatten();
+    let label = match mode {
+        Some(HUNTER_MODE) => "HUNTER",
+        Some(PERFORMANCE_MODE) => t("Производительный HONOR", "HONOR Performance", "HONOR 高性能"),
+        Some(SMART_MODE) => t("Обычный HONOR", "HONOR Standard", "HONOR 标准"),
+        _ => t("Режим HONOR не подтверждён", "HONOR mode unconfirmed", "HONOR 模式未确认"),
+    };
+    (label.into(), mode == Some(PERFORMANCE_MODE), mode == Some(HUNTER_MODE))
+}
+
 pub fn build_telemetry(include_power_watts: bool) -> (String, TelemetrySummary) {
-    let state = settings::read_tooltip_state();
     let sample = sample_cached();
     let slow = recent(sample.slow, FRESH_FOR).then_some(&sample.values);
-
-    let mode_label = if state.hunter_mode_active {
-        "HUNTER".to_string()
-    } else if state.performance_mode_active {
-        t("Производительный HONOR", "HONOR Performance", "HONOR 高性能").to_string()
-    } else {
-        t("Обычный HONOR", "HONOR Standard", "HONOR 标准").to_string()
-    };
+    // Persisted flags are useful as preference/history, but are not firmware readback.
+    let (mode_label, performance_active, hunter_active) = firmware_telemetry(&sample);
 
     let backlight_level = slow
         .and_then(|s| s.keyboard_backlight_mode)
@@ -440,8 +439,8 @@ pub fn build_telemetry(include_power_watts: bool) -> (String, TelemetrySummary) 
     let summary = TelemetrySummary {
         sampled_ticks: sample.fast.map(|_| sample.values.sampled_ticks),
         mode_label,
-        performance_active: state.performance_mode_active,
-        hunter_active: state.hunter_mode_active,
+        performance_active,
+        hunter_active,
         charge_label,
         backlight_label,
         cpu_temp,
@@ -509,4 +508,30 @@ fn format_power_watts(watts: f64) -> String {
     }
     let sign = if watts > 0.0 { "+" } else { "" };
     format!("{sign}{watts:.1}{}", t(" Вт", " W", " 瓦"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn firmware_mode_requires_fresh_readback_instead_of_saved_flags() {
+        let mut sample = Sample::default();
+        let unknown = firmware_telemetry(&sample);
+        assert_eq!((unknown.1, unknown.2), (false, false));
+        sample.slow = Some(Instant::now());
+        for (mode, performance, hunter) in [(SMART_MODE, false, false), (PERFORMANCE_MODE, true, false), (HUNTER_MODE, false, true)] {
+            sample.values.performance_mode = Some(mode);
+            let actual = firmware_telemetry(&sample);
+            assert_ne!(actual.0, unknown.0);
+            assert_eq!((actual.1, actual.2), (performance, hunter));
+        }
+        sample.values.performance_mode = Some(2);
+        assert_eq!(firmware_telemetry(&sample), unknown);
+        sample.values.performance_mode = None;
+        assert_eq!(firmware_telemetry(&sample), unknown);
+        sample.values.performance_mode = Some(HUNTER_MODE);
+        sample.slow = Some(Instant::now() - FRESH_FOR - Duration::from_secs(1));
+        assert_eq!(firmware_telemetry(&sample), unknown);
+    }
 }

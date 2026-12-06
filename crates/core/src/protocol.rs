@@ -12,6 +12,12 @@ pub const PANEL_UPDATE_COMMAND: u32 = u32::MAX - 1;
 /// The open Power tab asks for a live sample this often.
 pub const PANEL_TELEMETRY_INTERVAL_MS: u64 = 500;
 
+/// A live slider applies its value while dragging, then performs any expensive final
+/// reconciliation once. Preview is a real, confirmed setting change, not a local mock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SliderPhase { Preview, Commit }
+
 /// Requests are generation-bound: a numeric command from an old menu must never execute a
 /// different action after a conditional section changes the menu's command numbering.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -24,6 +30,8 @@ pub struct PanelRequest {
     pub revision: Option<u64>,
     #[serde(default)]
     pub telemetry: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slider: Option<SliderPhase>,
 }
 
 impl PanelRequest {
@@ -281,7 +289,7 @@ pub struct TelemetrySummary {
     /// CPU package power in watts (Windows Energy Meter / RAPL).
     #[serde(default)]
     pub cpu_watts: Option<f64>,
-    /// Charger power agreed over USB-C PD (volts × amps of the contract), when one is connected.
+    /// OEM USB-C0 reported volts × amps. Not a verified PD contract or total laptop draw.
     #[serde(default)]
     pub charger_watts: Option<u32>,
     #[serde(default)]
@@ -301,10 +309,10 @@ pub struct TelemetrySummary {
     /// Memory (RAPL DRAM), watts.
     #[serde(default)]
     pub dram_watts: Option<f64>,
-    /// Effective processor clock (base frequency × % performance), MHz.
+    /// Estimated clock from PDH Processor Frequency × % Processor Performance, MHz.
     #[serde(default)]
     pub cpu_mhz: Option<u32>,
-    /// Shared memory the integrated graphics uses now, MB.
+    /// Largest adapter Shared Usage reported by PDH, MiB. Not dedicated VRAM or proved iGPU.
     #[serde(default)]
     pub gpu_memory_mb: Option<u32>,
     /// Battery time left as Windows estimates it, minutes (on battery only).
@@ -373,6 +381,20 @@ pub struct DriverTransferResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_slider_phase_is_optional_but_strictly_typed() {
+        let old: PanelRequest = serde_json::from_str(r#"{"command":5}"#).unwrap();
+        assert_eq!(old.slider, None);
+        for (text, phase) in [("preview", SliderPhase::Preview), ("commit", SliderPhase::Commit)] {
+            let json = format!(r#"{{"command":5,"slider":"{text}"}}"#);
+            let request: PanelRequest = serde_json::from_str(&json).unwrap();
+            assert_eq!(request.slider, Some(phase));
+            assert_eq!(serde_json::from_str::<PanelRequest>(&serde_json::to_string(&request).unwrap()).unwrap().slider, Some(phase));
+        }
+        assert!(serde_json::from_str::<PanelRequest>(r#"{"command":5,"slider":"force"}"#).is_err());
+        assert!(serde_json::from_str::<PanelRequest>(r#"{"command":5,"slider":true}"#).is_err());
+    }
 
     #[test]
     fn telemetry_accepts_older_json_without_new_fields() {

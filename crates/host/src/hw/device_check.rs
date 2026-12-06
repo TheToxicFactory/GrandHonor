@@ -77,11 +77,12 @@ pub enum Group {
     Camera,
     Microphone,
     Touchpad,
+    Nfc,
     Sleep,
 }
 
 impl Group {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Audio,
         Self::Fingerprint,
         Self::WiFi,
@@ -95,6 +96,7 @@ impl Group {
         Self::Camera,
         Self::Microphone,
         Self::Touchpad,
+        Self::Nfc,
         Self::Sleep,
     ];
 
@@ -113,6 +115,7 @@ impl Group {
             Self::Camera => t("Камера", "Camera", "摄像头"),
             Self::Microphone => t("Микрофон", "Microphone", "麦克风"),
             Self::Touchpad => t("Тачпад", "Touchpad", "触控板"),
+            Self::Nfc => "NFC",
             Self::Sleep => t("Сон", "Sleep", "睡眠"),
         }
     }
@@ -440,7 +443,51 @@ fn scan() {
         Outcome::new(Status::Interactive),
         Some(Manual::Touchpad),
     );
+    nfc_checks(inventory);
     push(Group::Sleep, "sleep.requests", t("Что мешает уснуть", "What keeps it awake", "阻止睡眠的项目"), sleep_requests(), None);
+}
+
+/// The HONOR tag is a System-class ACPI peripheral, not necessarily a Windows
+/// proximity provider. A working PnP node does not prove NDEF read/write support.
+fn is_honor_nfc(instance: &str) -> bool {
+    let mut parts = instance.split('\\');
+    parts.next().is_some_and(|part| part.eq_ignore_ascii_case("ACPI"))
+        && parts.next().is_some_and(|part| part.eq_ignore_ascii_case("NTAG0001"))
+        && parts.next().is_some_and(|part| !part.is_empty())
+        && parts.next().is_none()
+}
+
+fn nfc_content_access(devices: Option<&[&devices::PresentDevice]>) -> Outcome {
+    match devices {
+        None => Outcome::new(Status::Unavailable),
+        Some([]) => Outcome::detail(
+            Status::Unsupported,
+            t("NFC-устройство HONOR не обнаружено", "HONOR NFC device not detected", "未检测到 HONOR NFC 设备"),
+        ),
+        Some(_) => Outcome::detail(
+            Status::Unavailable,
+            t(
+                "Устройство найдено. Чтение метки, её защита и перезапись через драйвер ещё не проверены. Содержимое не изменялось.",
+                "Device found. Tag reading, protection and writing through the driver have not been verified. No tag content was changed.",
+                "已发现设备。尚未验证驱动能否读取、保护或写入标签，未更改标签内容。",
+            ),
+        ),
+    }
+}
+
+fn nfc_checks(inventory: Option<&[devices::PresentDevice]>) {
+    let devices = inventory.map(|items| {
+        items.iter().filter(|item| is_honor_nfc(&item.device.instance_id)).collect::<Vec<_>>()
+    });
+    let devices = devices.as_deref();
+    device_pair(Group::Nfc, "nfc", devices);
+    push(
+        Group::Nfc,
+        "nfc.content",
+        t("Ссылка и действия при касании", "Link and tap actions", "链接与触碰操作"),
+        nfc_content_access(devices),
+        None,
+    );
 }
 
 /// Programs, drivers and services holding the laptop awake or the screen on right now, as
@@ -527,6 +574,7 @@ fn device_pair(group: Group, key: &str, devices: Option<&[&devices::PresentDevic
         "audio" => ("audio.driver", "audio.status"),
         "fingerprint" => ("fingerprint.driver", "fingerprint.status"),
         "bluetooth" => ("bluetooth.driver", "bluetooth.status"),
+        "nfc" => ("nfc.driver", "nfc.status"),
         _ => ("graphics.driver", "graphics.status"),
     };
     push(
@@ -884,4 +932,34 @@ fn check_internet() {
         row.outcome = outcome.clone();
     }
     report.internet = Some(outcome);
+}
+
+#[cfg(test)]
+mod nfc_tests {
+    use super::*;
+
+    #[test]
+    fn nfc_matches_the_exact_acpi_hardware_id() {
+        assert!(is_honor_nfc(r"ACPI\NTAG0001\0"));
+        assert!(is_honor_nfc(r"acpi\ntag0001\instance"));
+        for id in [r"USB\NTAG0001\0", r"ACPI\NTAG00010\0", r"ACPI\NTAG0001", r"ACPI\NTAG0001\", r"ACPI\NTAG0001\0\other"] {
+            assert!(!is_honor_nfc(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn pnp_success_does_not_claim_that_a_tag_can_be_reprogrammed() {
+        let device = devices::PresentDevice {
+            class: GUID::zeroed(),
+            device: devices::Device { instance_id: r"ACPI\NTAG0001\0".into(), name: "NFC".into(), problem: 0 },
+            has_driver: true,
+            status_known: true,
+        };
+        let available = [&device];
+        assert_eq!(device_driver(Some(&available)).status, Status::Passed);
+        assert_eq!(device_status(Some(&available)).status, Status::Passed);
+        assert_eq!(nfc_content_access(Some(&available)).status, Status::Unavailable);
+        assert_eq!(nfc_content_access(None).status, Status::Unavailable);
+        assert_eq!(nfc_content_access(Some(&[])).status, Status::Unsupported);
+    }
 }

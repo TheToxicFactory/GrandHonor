@@ -1,6 +1,6 @@
 //! Battery health from the battery driver itself (`IOCTL_BATTERY_QUERY_INFORMATION`, the source
 //! of `powercfg /batteryreport`): design capacity, current full-charge capacity and cycle count.
-//! Read on demand when the panel is built; nothing is cached or polled.
+//! Read on demand when the panel is built and cached for one minute; no background poll.
 
 use std::mem::size_of;
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
@@ -129,7 +129,7 @@ unsafe fn query(handle: windows::Win32::Foundation::HANDLE) -> Option<BatteryHea
             None,
         )
         .ok()?;
-        if tag == 0 {
+        if returned < size_of::<u32>() as u32 || tag == 0 {
             return None;
         }
         let q = BatteryQueryInformation { tag, level: BATTERY_INFORMATION_LEVEL, at_rate: 0 };
@@ -145,17 +145,28 @@ unsafe fn query(handle: windows::Win32::Foundation::HANDLE) -> Option<BatteryHea
             None,
         )
         .ok()?;
-        // Capacities in mWh only when the battery reports absolute values (BATTERY_CAPACITY_RELATIVE unset).
-        const BATTERY_CAPACITY_RELATIVE: u32 = 0x4000_0000;
-        if info.capabilities & BATTERY_CAPACITY_RELATIVE != 0 || info.designed_capacity == 0 || info.full_charged_capacity == 0 {
+        if returned < size_of::<BatteryInformation>() as u32 {
             return None;
         }
-        Some(BatteryHealth {
-            design_mwh: info.designed_capacity,
-            full_mwh: info.full_charged_capacity,
-            cycles: (info.cycle_count > 0).then_some(info.cycle_count),
-        })
+        health_from_info(&info)
     }
+}
+
+fn health_from_info(info: &BatteryInformation) -> Option<BatteryHealth> {
+    // Relative capacities have no mWh unit. Peripheral batteries and unknown capacity
+    // sentinels must not turn into laptop health percentages or capacity-history points.
+    const BATTERY_SYSTEM_BATTERY: u32 = 0x8000_0000;
+    const BATTERY_CAPACITY_RELATIVE: u32 = 0x4000_0000;
+    let capacity = |value| value != 0 && value != u32::MAX;
+    if info.capabilities & BATTERY_SYSTEM_BATTERY == 0
+        || info.capabilities & BATTERY_CAPACITY_RELATIVE != 0
+        || !capacity(info.designed_capacity) || !capacity(info.full_charged_capacity)
+    { return None; }
+    Some(BatteryHealth {
+        design_mwh: info.designed_capacity,
+        full_mwh: info.full_charged_capacity,
+        cycles: (info.cycle_count > 0).then_some(info.cycle_count),
+    })
 }
 
 #[cfg(test)]
@@ -168,5 +179,24 @@ mod tests {
         assert_eq!(h.percent(), 96);
         let new = BatteryHealth { design_mwh: 90_000, full_mwh: 91_000, cycles: None };
         assert_eq!(new.percent(), 100);
+    }
+
+    #[test]
+    fn health_rejects_unknown_relative_and_non_system_capacity() {
+        let mut info = BatteryInformation { capabilities: 0x8000_0000,
+            designed_capacity: 90_000, full_charged_capacity: 86_000, ..Default::default() };
+        assert_eq!(health_from_info(&info), Some(BatteryHealth { design_mwh: 90_000, full_mwh: 86_000, cycles: None }));
+        for invalid in [0, u32::MAX] {
+            info.full_charged_capacity = invalid;
+            assert_eq!(health_from_info(&info), None);
+            info.full_charged_capacity = 86_000;
+            info.designed_capacity = invalid;
+            assert_eq!(health_from_info(&info), None);
+            info.designed_capacity = 90_000;
+        }
+        for flags in [0, 0x4000_0000, 0xc000_0000] {
+            info.capabilities = flags;
+            assert_eq!(health_from_info(&info), None);
+        }
     }
 }

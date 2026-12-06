@@ -113,7 +113,7 @@ HONOR PC Manager показывает рекламу, тормозит и час
 
 ## Разработка и приёмка
 
-[Сборка](docs/development.md) · [Архитектура](docs/architecture.md) · [Проверки](docs/testing.md) · [Выпуск](docs/release.md) · [Статус всех задач](docs/stabilization.ru.md)
+[Сборка](docs/development.md) · [Архитектура](docs/architecture.md) · [Проверки](docs/testing.md) · [Выпуск](docs/release.md) · [Статус всех задач](docs/stabilization.ru.md) · [Ревью питания, UI, видео и NFC](docs/deep-review-2026-12-06.ru.md)
 
 Ссылка скачивания выше ведёт на опубликованный выпуск. Изменения этой ветки остаются кандидатом стабилизации до завершения приёмки.
 

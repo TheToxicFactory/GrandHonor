@@ -229,7 +229,7 @@ fn has_npu_name(text: &[u16]) -> bool {
         || name.eq_ignore_ascii_case("Intel(R) AI Boost")
 }
 
-fn adapters() -> [Vec<Accelerator>; 2] {
+fn adapters(want_gpu: bool, want_npu: bool) -> [Vec<Accelerator>; 2] {
     unsafe {
         let Ok(factory) = DXCoreCreateAdapterFactory::<IDXCoreAdapterFactory>() else {
             return Default::default();
@@ -250,19 +250,19 @@ fn adapters() -> [Vec<Accelerator>; 2] {
                 .ok()?;
             (!raw.is_null()).then(|| IDXCoreAdapterList::from_raw(raw))
         };
-        let mut npus = workload(3, 4).map(enumerate).unwrap_or_default();
-        if npus.is_empty() {
+        let mut npus = if want_npu { workload(3, 4).map(enumerate).unwrap_or_default() } else { Vec::new() };
+        if want_npu && npus.is_empty() {
             npus = compute_only_npus(&factory).unwrap_or_default();
         }
         [
-            workload(0, 1)
+            if want_gpu { workload(0, 1)
                 .or_else(|| {
                     factory
                         .CreateAdapterList(&[DXCORE_ADAPTER_ATTRIBUTE_D3D11_GRAPHICS])
                         .ok()
                 })
                 .map(enumerate)
-                .unwrap_or_default(),
+                .unwrap_or_default() } else { Vec::new() },
             npus,
         ]
     }
@@ -273,6 +273,9 @@ struct Sampler {
     cpu: Option<(Instant, [u64; 3])>,
     devices: Option<[Vec<Accelerator>; 2]>,
     sampled: Option<(Instant, [Option<u8>; 4])>,
+    requested: [bool; 4],
+    attempted: Option<Instant>,
+    devices_at: Option<Instant>,
 }
 
 thread_local! { static SAMPLER: RefCell<Sampler> = RefCell::new(Sampler::default()); }
@@ -308,32 +311,36 @@ fn ram() -> Option<u8> {
 }
 
 pub fn sample() -> [Option<u8>; 4] {
-    let readings = sample_once();
+    sample_selected([true; 4])
+}
+
+/// A pinned CPU or RAM icon does not need to enumerate or query graphics/NPU engines.
+pub fn sample_selected(requested: [bool; 4]) -> [Option<u8>; 4] {
+    let (readings, prime) = sample_once(requested, false);
     // A fresh sampler (first read, or after a pause) has no baseline yet: take a second point
     // shortly after instead of showing dashes for the next second.
-    if readings[0].is_none() {
+    if prime {
         std::thread::sleep(Duration::from_millis(120));
-        return sample_once();
+        return sample_once(requested, true).0;
     }
     readings
 }
 
-fn sample_once() -> [Option<u8>; 4] {
+fn sample_once(requested: [bool; 4], force: bool) -> ([Option<u8>; 4], bool) {
     SAMPLER.with(|slot| {
         let mut sampler = slot.borrow_mut();
         let now = Instant::now();
-        if let Some((at, values)) = sampler.sampled
+        if sampler.requested != requested || sampler.attempted.is_some_and(|at| now.duration_since(at) >= Duration::from_secs(3)) {
+            *sampler = Sampler { requested, ..Sampler::default() };
+        }
+        if !force && let Some((at, values)) = sampler.sampled
             && now.duration_since(at) < Duration::from_millis(850)
         {
-            return values;
+            return (values, false);
         }
-        if sampler
-            .sampled
-            .is_some_and(|(at, _)| now.duration_since(at) >= Duration::from_secs(3))
-        {
-            *sampler = Sampler::default();
-        }
-        let times = cpu_time();
+        let prime = sampler.attempted.is_none() && requested[..3].iter().any(|wanted| *wanted);
+        sampler.attempted = Some(now);
+        let times = requested[0].then(cpu_time).flatten();
         let previous = std::mem::replace(&mut sampler.cpu, times.map(|times| (now, times)));
         let cpu = previous.zip(times).and_then(|((_, previous), current)| {
             let idle = current[0].checked_sub(previous[0])?;
@@ -342,36 +349,47 @@ fn sample_once() -> [Option<u8>; 4] {
                 .checked_add(current[2].checked_sub(previous[2])?)?;
             percent(u128::from(total.checked_sub(idle)?), u128::from(total))
         });
-        let devices = sampler.devices.get_or_insert_with(adapters);
-        if devices
-            .iter()
-            .flatten()
-            .any(|device| !unsafe { device.adapter.IsValid() })
-        {
-            *devices = adapters();
-        }
+        let accelerators = if requested[1] || requested[2] {
+            let missing = sampler.devices.as_ref().is_none_or(|devices| {
+                requested[1] && devices[0].is_empty() || requested[2] && devices[1].is_empty()
+            });
+            let invalid = sampler.devices.as_ref().is_some_and(|devices| devices.iter().flatten().any(|device| !unsafe { device.adapter.IsValid() }));
+            if sampler.devices.is_none() || invalid || missing && sampler.devices_at.is_none_or(|at| now.duration_since(at) >= Duration::from_secs(30)) {
+                sampler.devices = Some(adapters(requested[1], requested[2]));
+                sampler.devices_at = Some(now);
+            }
+            sampler.devices.as_mut().map_or([None; 2], |devices| [
+                devices[0].iter_mut().filter_map(Accelerator::busy_engine).max(),
+                devices[1].iter_mut().filter_map(Accelerator::busy_engine).max(),
+            ])
+        } else { [None; 2] };
         let readings = [
             cpu,
-            devices[0]
-                .iter_mut()
-                .filter_map(Accelerator::busy_engine)
-                .max(),
-            devices[1]
-                .iter_mut()
-                .filter_map(Accelerator::busy_engine)
-                .max(),
-            ram(),
+            accelerators[0], accelerators[1], requested[3].then(ram).flatten(),
         ];
-        // Only a complete reading is reused for the next 850 ms; an empty one is retried.
-        if readings[0].is_some() {
-            sampler.sampled = Some((now, readings));
-        }
-        readings
+        // The priming call explicitly bypasses this cache after its second sample point.
+        sampler.sampled = Some((now, readings));
+        (readings, prime)
     })
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ram_only_sampling_does_not_open_accelerators_or_prime_cpu() {
+        super::reset();
+        let readings = super::sample_selected([false, false, false, true]);
+        assert_eq!(&readings[..3], &[None; 3]);
+        assert!(readings[3].is_some_and(|load| load <= 100));
+        super::SAMPLER.with(|sampler| {
+            let sampler = sampler.borrow();
+            assert!(sampler.devices.is_none());
+            assert!(sampler.cpu.is_none());
+        });
+        assert_eq!(super::sample_selected([false; 4]), [None; 4]);
+        super::reset();
+    }
+
     #[test]
     fn usage_handles_idle_unknown_and_rounding() {
         assert_eq!(super::percent(0, 100), Some(0));

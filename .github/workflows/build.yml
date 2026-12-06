@@ -65,6 +65,13 @@ jobs:
           ./tools/qa/test_resources.ps1
           python tools/qa/panel_fixture.py --self-test
           if ($LASTEXITCODE -ne 0) { throw 'Panel fixture tests failed.' }
+          python -m unittest discover -s tools/video -p test_probe.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'Video probe contract tests failed.' }
+          New-Item -ItemType Directory -Force obj/qa/video | Out-Null
+          rustc --edition=2021 --test crates/video/src/contracts.rs -o obj/qa/video/contracts-test.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Video contract compilation failed.' }
+          ./obj/qa/video/contracts-test.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Video cadence/resolution contracts failed.' }
       - name: Check resource collector on its own PowerShell process
         run: ./tools/qa/measure_resources.ps1 -TargetProcessId $PID -Scenario ci-script-selfcheck -DurationSeconds 2 -OutputDirectory obj/qa/resources-selfcheck
       - name: Build one x64 payload and ZIP
@@ -78,6 +85,10 @@ jobs:
         run: cargo test -p grandhonor-core -p grandhonor-panel -p grandhonor --locked --target x86_64-pc-windows-msvc
       - name: Native panel smoke with synthetic state
         run: ./tools/qa/panel_smoke.ps1 -PanelPath dist/GrandHonor/GrandHonor.Panel.exe -OutputDirectory obj/qa/panel
+      - name: Native resident host resources and quit in disposable session
+        run: ./tools/qa/host_smoke.ps1 -HostPath dist/GrandHonor/GrandHonor.exe -OutputDirectory obj/qa/host
+      - name: Read-only NFC inventory on the runner
+        run: ./tools/qa/collect_nfc.ps1 -OutputPath obj/qa/nfc/capabilities.json
       - name: Install Inno Setup
         run: |
           $setup = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.1-x64.exe'

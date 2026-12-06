@@ -20,12 +20,6 @@ fn gate() -> &'static Mutex<()> {
     GATE.get_or_init(|| Mutex::new(()))
 }
 
-#[derive(Clone, Debug)]
-pub struct TooltipState {
-    pub performance_mode_active: bool,
-    pub hunter_mode_active: bool,
-}
-
 struct OwnedRegKey(HKEY);
 
 impl Drop for OwnedRegKey {
@@ -148,7 +142,7 @@ pub enum StoredValue {
 }
 
 /// Runtime state, not user choices: never exported or imported.
-const RUNTIME_VALUES: [&str; 19] = [
+const RUNTIME_VALUES: [&str; 22] = [
     // Firmware and tray state, not the user's choice: never exported or imported.
     "SmartChargeHolding",
     "BatteryProtectionMode",
@@ -167,6 +161,9 @@ const RUNTIME_VALUES: [&str; 19] = [
     "CpuCapOriginalDc",
     "SensorSnapshot",
     "HdrRecoveryV1",
+    "HdrGammaOwnedProfiles",
+    "HdrGammaProfile",
+    "HdrGammaBase",
     "SaverRecoveryV1",
     "CpuProfileOwnedV1",
 ];
@@ -310,8 +307,8 @@ pub fn hdr_gamma() -> bool {
     read_u32("HdrGamma") == Some(1)
 }
 
-pub fn set_hdr_gamma(on: bool) {
-    write_u32("HdrGamma", on.then_some(1));
+pub fn set_hdr_gamma(on: bool) -> bool {
+    store::set("HdrGamma", on.then_some(StoredValue::Dword(1)))
 }
 
 /// File name of the display profile GrandHonor installed for SDR gamma 2.2.
@@ -319,8 +316,8 @@ pub fn hdr_gamma_profile() -> Option<String> {
     read_str("HdrGammaProfile")
 }
 
-pub fn set_hdr_gamma_profile(name: Option<&str>) {
-    write_str("HdrGammaProfile", name);
+pub fn set_hdr_gamma_profile(name: Option<&str>) -> bool {
+    store::set("HdrGammaProfile", name.map(|value| StoredValue::Text(value.into())))
 }
 
 /// The display's default HDR profile before GrandHonor's, restored when the option is off.
@@ -328,8 +325,8 @@ pub fn hdr_gamma_base() -> Option<String> {
     read_str("HdrGammaBase")
 }
 
-pub fn set_hdr_gamma_base(name: Option<&str>) {
-    write_str("HdrGammaBase", name);
+pub fn set_hdr_gamma_base(name: Option<&str>) -> bool {
+    store::set("HdrGammaBase", name.map(|value| StoredValue::Text(value.into())))
 }
 
 pub fn hdr_programs() -> Vec<String> {
@@ -346,7 +343,7 @@ pub fn set_hdr_programs(programs: &[String]) -> bool {
 }
 
 pub fn tray_metrics() -> u32 {
-    read_u32("TrayMetrics").unwrap_or(0) & 7
+    read_u32("TrayMetrics").unwrap_or(0) & crate::tray_metrics::ALL_MASK
 }
 
 pub fn media_seek_enabled() -> bool {
@@ -399,7 +396,7 @@ pub fn set_automatic_update_checks(enabled: bool) {
 }
 
 pub fn toggle_tray_metric(metric: u32) {
-    write_u32("TrayMetrics", Some(tray_metrics() ^ metric));
+    write_u32("TrayMetrics", Some(tray_metrics() ^ (metric & crate::tray_metrics::ALL_MASK)));
 }
 
 pub fn monochrome_tray() -> bool {
@@ -1219,13 +1216,6 @@ pub fn set_profile_write_tick(tick: u32) {
     write_u32("ProfileWriteTick", Some(tick));
 }
 
-pub fn read_tooltip_state() -> TooltipState {
-    TooltipState {
-        performance_mode_active: read_u32("PerformanceModeActive").is_some_and(|v| v != 0),
-        hunter_mode_active: read_u32("HunterModeActive").is_some_and(|v| v != 0),
-    }
-}
-
 #[cfg(test)]
 mod store_tests {
     use super::{StoredValue, store};
@@ -1242,6 +1232,11 @@ mod store_tests {
         assert_eq!(store::parse("not json"), None);
         assert!(super::is_user_setting("TouchpadEdgeGesture.Brightness"));
         assert!(!super::is_user_setting("PerformanceModeActive"));
+        for name in ["HdrGammaOwnedProfiles", "HdrGammaProfile", "HdrGammaBase"] {
+            assert!(!super::is_user_setting(name));
+            assert!(!super::is_user_setting(&name.to_lowercase()));
+        }
+        assert!(super::is_user_setting("HdrGamma"));
         assert!(!super::is_user_setting("../x"));
     }
 

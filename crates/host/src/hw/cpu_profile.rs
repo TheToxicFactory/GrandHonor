@@ -58,17 +58,18 @@ const fn row(group: GUID, setting: u128, quiet: (u32, u32), balanced: (u32, u32)
     Row { group, setting: GUID::from_u128(setting), quiet, balanced, performance, maximum }
 }
 
-/// The four presets as documented settings of the active Windows scheme. A setting this
-/// laptop's scheme lacks is skipped. Saver caps every core class's clock and parks most cores;
+/// The four presets use settings present in the active Windows scheme. A setting this
+/// laptop's scheme lacks is skipped. Saver requests lower CPU clocks and core parking;
 /// Balanced caps the clock on battery only; Performance follows HONOR's "Honor Performance"
 /// scheme except the 100 % minimum state; Maximum also drops device power saving.
 /// No firmware power limit is set here: HONOR's tables (DTT) stay in charge of watts.
-const ROWS: [Row; 19] = [
+const ROWS: [Row; 24] = [
     // Energy performance preference, 0 = fastest … 100 = most efficient, per core class.
     row(SUB_PROCESSOR, 0x36687f9e_e3a5_4dbf_b1dc_15eb381c6863, (85, 90), (50, 60), (20, 30), (0, 10)),
     row(SUB_PROCESSOR, 0x36687f9e_e3a5_4dbf_b1dc_15eb381c6864, (85, 90), (50, 60), (20, 30), (0, 10)),
+    // Class 2 is in current Microsoft winnt.h (older windows-rs metadata omits it).
     row(SUB_PROCESSOR, 0x36687f9e_e3a5_4dbf_b1dc_15eb381c6865, (80, 90), (33, 50), (10, 30), (0, 10)),
-    // Boost mode: 0 off, 2 aggressive.
+    // Boost mode: 0 off, 2 enabled/aggressive depending on the processor interface.
     row(SUB_PROCESSOR, 0xbe337238_0d82_4146_a960_4f3749d470c7, (0, 0), (2, 0), (2, 2), (2, 2)),
     // Boost policy, % of the boost headroom used.
     row(SUB_PROCESSOR, 0x45bcc044_d885_43e2_8605_ee0ec6e96b59, (20, 10), (85, 40), (100, 85), (100, 100)),
@@ -77,15 +78,23 @@ const ROWS: [Row; 19] = [
     // Load thresholds to raise and to lower performance, %.
     row(SUB_PROCESSOR, 0x06cadf0e_64ed_448a_8927_ce7bf90eb35d, (90, 90), (60, 90), (30, 45), (10, 20)),
     row(SUB_PROCESSOR, 0x12a0ab44_fe28_4fa9_b3bd_4b64f44960a6, (40, 40), (20, 30), (10, 15), (5, 10)),
-    // Maximum processor frequency in MHz (0 = no limit) for each core class.
+    // Maximum processor frequency in MHz (0 = no limit) for the exposed classes.
     row(SUB_PROCESSOR, 0x75b0ae3f_bce0_45a7_8c89_c9611c25e100, (1400, 1200), (0, 2200), (0, 0), (0, 0)),
     row(SUB_PROCESSOR, 0x75b0ae3f_bce0_45a7_8c89_c9611c25e101, (1400, 1200), (0, 2200), (0, 0), (0, 0)),
     row(SUB_PROCESSOR, 0x75b0ae3f_bce0_45a7_8c89_c9611c25e102, (1400, 1200), (0, 2200), (0, 0), (0, 0)),
-    // Maximum processor state, %: the lever the temperature cap uses (the MHz caps above are
-    // not honoured on Panther Lake with HWP; measured 2026-11-29: 800 MHz cap, still 3.1 GHz).
-    // Saver also caps it (measured on battery, turbo off, full load: 100 % 11.6 W, 50 % 8.6 W,
-    // 35 % 6.5 W), so Saver is clearly below Balanced, which turbo-off alone holds at 11.6 W.
+    // Maximum processor state, %: the software temperature policy's performance request.
+    // It is not a watt limit; the physical effect depends on HWP and firmware. Saver also
+    // requests a lower maximum. Historical watt/clock anecdotes are not calibration data.
     row(SUB_PROCESSOR, 0xbc5038f7_23e0_4960_96da_33abaf5935ec, (70, 50), (100, 100), (100, 100), (100, 100)),
+    // Windows exposes separate maximum states for processor efficiency classes 1 and 2.
+    // Capping only the unsuffixed setting leaves the others at their previous maximum.
+    row(SUB_PROCESSOR, 0xbc5038f7_23e0_4960_96da_33abaf5935ed, (70, 50), (100, 100), (100, 100), (100, 100)),
+    row(SUB_PROCESSOR, 0xbc5038f7_23e0_4960_96da_33abaf5935ee, (70, 50), (100, 100), (100, 100), (100, 100)),
+    // A previous OEM/custom plan may have a 100% minimum. Permit idle downscaling for
+    // every exposed class, including Maximum; load/boost policy remains independent.
+    row(SUB_PROCESSOR, 0x893dee8e_2bef_41e0_89c6_b55d0929964c, (5, 5), (5, 5), (5, 5), (5, 5)),
+    row(SUB_PROCESSOR, 0x893dee8e_2bef_41e0_89c6_b55d0929964d, (5, 5), (5, 5), (5, 5), (5, 5)),
+    row(SUB_PROCESSOR, 0x893dee8e_2bef_41e0_89c6_b55d0929964e, (5, 5), (5, 5), (5, 5), (5, 5)),
     // Cooling policy: 0 passive (slow the processor first), 1 active (fans first).
     row(SUB_PROCESSOR, 0x94d3a615_a899_4ac5_ae2b_e4d8f634367f, (0, 0), (1, 0), (1, 1), (1, 1)),
     // PCI Express link power management: 0 off, 1 moderate, 2 maximum saving.
@@ -119,6 +128,11 @@ pub fn apply_profile_on_scheme(percent: u32, ac: bool, profile: Profile, scheme:
 }
 
 const MAX_STATE: GUID = GUID::from_u128(0xbc5038f7_23e0_4960_96da_33abaf5935ec);
+const MAX_STATE_1: GUID = GUID::from_u128(0xbc5038f7_23e0_4960_96da_33abaf5935ed);
+const MAX_STATE_2: GUID = GUID::from_u128(0xbc5038f7_23e0_4960_96da_33abaf5935ee);
+const MIN_STATE: GUID = GUID::from_u128(0x893dee8e_2bef_41e0_89c6_b55d0929964c);
+const MIN_STATE_1: GUID = GUID::from_u128(0x893dee8e_2bef_41e0_89c6_b55d0929964d);
+const MIN_STATE_2: GUID = GUID::from_u128(0x893dee8e_2bef_41e0_89c6_b55d0929964e);
 const BOOST_MODE: GUID = GUID::from_u128(0xbe337238_0d82_4146_a960_4f3749d470c7);
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -136,12 +150,12 @@ impl Row {
         if limit == 0 {
             return preset;
         }
-        // While the temperature cap holds the processor back, turbo is off too: measured on
-        // ZQC-P, the maximum state alone (30 %) still left 27 W and 74 °C; turbo off gives 11 W.
+        // The soft temperature policy disables boost while reducing maximum state.
+        // Firmware remains responsible for safety; this requests no calibrated watt limit.
         if self.setting == BOOST_MODE {
             return 0;
         }
-        if self.setting != MAX_STATE {
+        if !matches!(self.setting, MAX_STATE | MAX_STATE_1 | MAX_STATE_2) {
             return preset;
         }
         if preset == 0 { limit } else { preset.min(limit) }
@@ -501,6 +515,42 @@ pub fn active_scheme_id() -> Option<GUID> {
     ActiveScheme::get().map(|scheme| scheme.0)
 }
 
+/// Current Windows setting values, not inferred watts or a claim that HWP/firmware obeys
+/// every policy. A missing class/setting stays unavailable instead of becoming zero.
+pub fn policy_readback(ac: bool) -> Vec<(String, String)> {
+    use grandhonor_core::locale::t;
+    let _writes = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(scheme) = ActiveScheme::get() else {
+        return vec![(t("Схема питания Windows", "Windows power scheme", "Windows 电源计划").into(),
+            t("Недоступна", "Unavailable", "不可用").into())];
+    };
+    let mut rows = vec![(t("Схема питания Windows", "Windows power scheme", "Windows 电源计划").into(), format!("{:?}", scheme.0))];
+    for (name, settings, unit) in [
+        (t("Максимальное состояние CPU", "Maximum CPU state", "CPU 最大状态"), &[MAX_STATE, MAX_STATE_1, MAX_STATE_2][..], "%"),
+        (t("Минимальное состояние CPU", "Minimum CPU state", "CPU 最小状态"), &[MIN_STATE, MIN_STATE_1, MIN_STATE_2][..], "%"),
+        (t("Предпочтение энергии CPU (меньше — быстрее)", "CPU energy preference (lower is faster)", "CPU 能效偏好（越低越快）"),
+            &ROWS[..3].iter().map(|row| row.setting).collect::<Vec<_>>(), "%"),
+        (t("Ограничение частоты CPU в Windows", "Windows CPU frequency limit", "Windows CPU 频率限制"),
+            &ROWS.iter().filter(|row| is_clock_cap(&row.setting)).map(|row| row.setting).collect::<Vec<_>>(), " MHz"),
+    ] {
+        let value = settings.iter().enumerate().map(|(class, setting)| {
+            let value = scheme.read(setting, ac).map_or_else(|| "—".to_string(), |v| format!("{v}{unit}"));
+            format!("{} {class}: {value}", t("класс", "class", "类"))
+        }).collect::<Vec<_>>().join(" · ");
+        rows.push((name.into(), value));
+    }
+    let boost = scheme.read(&BOOST_MODE, ac).map_or_else(|| "—".into(), |mode| {
+        if mode == 0 { t("Выключен", "Disabled", "禁用").into() }
+        else { format!("{} ({mode})", t("Разрешён политикой Windows", "Allowed by Windows policy", "Windows 策略允许")) }
+    });
+    rows.push(("CPU boost".into(), boost));
+    rows.push((t("Значение частоты 0", "Frequency value 0", "频率值 0").into(),
+        t("Нет ограничения этой настройкой. HWP и прошивка могут не использовать ограничение MHz.",
+            "This setting imposes no frequency cap. HWP and firmware may ignore the MHz setting.",
+            "此设置不限制频率。HWP 和固件可能忽略 MHz 设置。").into()));
+    rows
+}
+
 fn apply_to_scheme(profiles: [Option<Option<Profile>>; 2], scheme: Option<ActiveScheme>, limit: u32, thermal_only: bool) -> bool {
     let _writes = WRITES.lock().unwrap_or_else(|e| e.into_inner());
     let Some(scheme) = scheme.or_else(ActiveScheme::get) else { return false };
@@ -557,7 +607,7 @@ fn apply_to_scheme(profiles: [Option<Option<Profile>>; 2], scheme: Option<Active
     let mut ok = [false; 2];
     let mut foreign_thermal = false;
     for (row, (orig_ac, orig_dc)) in ROWS.iter().zip(&originals) {
-        if thermal_only && !matches!(row.setting, MAX_STATE | BOOST_MODE) { continue; }
+        if thermal_only && !matches!(row.setting, MAX_STATE | MAX_STATE_1 | MAX_STATE_2 | BOOST_MODE) { continue; }
         for (index, original) in [orig_ac, orig_dc].into_iter().enumerate() {
             let (Some(profile), Some(original)) = (profiles[index], original) else { continue };
             let ac = index == 0;
@@ -682,5 +732,21 @@ mod tests {
         assert!(ROWS[0].value(Profile::Quiet, true) > ROWS[0].value(Profile::Balanced, true));
         // Quiet turns boost off.
         assert_eq!(ROWS[3].value(Profile::Quiet, false), 0);
+    }
+
+    #[test]
+    fn saver_and_thermal_limits_cover_all_three_documented_efficiency_classes() {
+        let row = |setting| ROWS.iter().find(|row| row.setting == setting).unwrap();
+        for setting in [MAX_STATE, MAX_STATE_1, MAX_STATE_2] {
+            assert_eq!(row(setting).value(Profile::Quiet, true), 70);
+            assert_eq!(row(setting).value(Profile::Quiet, false), 50);
+            assert_eq!(row(setting).value_with_limit(Profile::Quiet, false, 40), 40);
+            assert_eq!(row(setting).value_with_limit(Profile::Quiet, false, 90), 50);
+            assert_eq!(row(setting).value(Profile::Maximum, true), 100);
+        }
+        for setting in [MIN_STATE, MIN_STATE_1, MIN_STATE_2] {
+            assert!(Profile::ALL.into_iter().all(|profile| row(setting).value(profile, true) < 30));
+        }
+        assert_ne!(row(BOOST_MODE).value(Profile::Maximum, true), 0);
     }
 }

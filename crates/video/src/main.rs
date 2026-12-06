@@ -6,8 +6,10 @@
 #![windows_subsystem = "windows"]
 
 mod badge;
+mod contracts;
 mod gpu;
 mod overlay;
+mod probe;
 mod sharpen;
 mod vpl;
 
@@ -15,6 +17,10 @@ mod vpl;
 const EXTENSION_ORIGIN: &str = "chrome-extension://hkhjfheinfpppebmejofemdgpimphgpd/";
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--probe-vpl") {
+        let Some(path) = std::env::args_os().nth(2) else { std::process::exit(2); };
+        std::process::exit(probe::run(std::path::Path::new(&path)));
+    }
     if std::env::args().nth(1).as_deref() != Some(EXTENSION_ORIGIN) {
         return;
     }

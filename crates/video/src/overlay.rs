@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use windows::core::{w, Interface, BOOL};
-use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
+use windows::Graphics::Capture::{Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
@@ -29,6 +29,7 @@ use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemIntero
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::badge::Badge;
+use crate::contracts::{self, Rate, Timeline, MAX_PENDING_AGE, MAX_PENDING_FRAMES};
 use crate::gpu::{align16, Gpu};
 use crate::vpl::{Filter, Stage, NV12, RGB4};
 
@@ -55,12 +56,14 @@ struct PageState {
     inner_w: f64,
     inner_h: f64,
     upscale: bool,
+    restore: bool,
     frame_gen: bool,
     badge: bool,
     stats: bool,
     ru: bool,
     /// The video's own frame rate and the frame generation target (60 or 120).
     fps: f64,
+    exact_rate: Option<Rate>,
     frame_target: u32,
     /// Sharpening after processing, 0 off to 3 strong.
     sharpness: u32,
@@ -77,8 +80,11 @@ fn parse(v: &Value) -> Option<PageState> {
         nat_w: f("natW") as u32, nat_h: f("natH") as u32, dpr: f("dpr").max(0.5),
         x: f("x"), y: f("y"), w: f("w"), h: f("h"), scale: f("scale"), inner_w: f("innerW"), inner_h: f("innerH"),
         upscale: b("upscale"), frame_gen: b("frameGen"), badge: b("badge"), stats: b("stats"), ru: b("ru"),
+        restore: v.get("restore").and_then(Value::as_bool).unwrap_or_else(|| b("upscale")),
         sharpness: (f("sharpness") as u32).min(3), stack: b("stack"),
         fps: f("fps"), frame_target: if f("frameRate") >= 100.0 { 120 } else { 60 },
+        exact_rate: v.get("fpsNum").and_then(Value::as_u64).zip(v.get("fpsDen").and_then(Value::as_u64))
+            .and_then(|(n, d)| Rate::new(u32::try_from(n).ok()?, u32::try_from(d).ok()?).ok()),
     })
 }
 
@@ -198,6 +204,28 @@ struct Capture {
     device: IDirect3DDevice,
 }
 
+/// A checked-out WGC frame owns the right to read its pool texture. A COM texture
+/// reference alone does not stop the capture pool from reusing those pixels.
+struct CapturedFrame {
+    frame: Option<Direct3D11CaptureFrame>,
+    texture: ID3D11Texture2D,
+    timestamp90k: u64,
+    copy_pending: bool,
+}
+
+impl Drop for CapturedFrame {
+    fn drop(&mut self) {
+        if let Some(frame) = self.frame.take() {
+            if self.copy_pending {
+                // A failed/timed-out GPU fence makes releasing this pool frame unsafe.
+                // The caller aborts the experiment; retain this one frame until process exit.
+                log("capture copy did not complete; retaining checked-out frame until process exit");
+                std::mem::forget(frame);
+            } else { let _ = frame.Close(); }
+        }
+    }
+}
+
 impl Capture {
     fn start(gpu: &Gpu, hwnd: HWND) -> Result<Capture, String> {
         unsafe {
@@ -216,24 +244,28 @@ impl Capture {
     }
 
     /// The newest captured frame, if a new one arrived (older queued frames are dropped).
-    fn latest(&mut self) -> Option<ID3D11Texture2D> {
+    fn latest(&mut self) -> Option<CapturedFrame> {
         let mut newest = None;
         while let Ok(frame) = self.pool.TryGetNextFrame() {
             if let Some(old) = newest.replace(frame) { let _ = old.Close(); }
         }
         let frame = newest?;
-        let size = frame.ContentSize().ok()?;
+        let size = match frame.ContentSize() { Ok(size) => size, Err(_) => { let _ = frame.Close(); return None; } };
         if size.Width != self.size.Width || size.Height != self.size.Height {
             self.size = size;
-            let _ = self.pool.Recreate(&self.device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size);
             let _ = frame.Close();
+            let _ = self.pool.Recreate(&self.device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size);
             return None;
         }
-        let tex = unsafe {
-            frame.Surface().ok()?.cast::<IDirect3DDxgiInterfaceAccess>().ok()?.GetInterface::<ID3D11Texture2D>().ok()?
-        };
-        let _ = frame.Close();
-        Some(tex)
+        let result = (|| {
+            let timestamp90k = contracts::capture_timestamp90k(frame.SystemRelativeTime().ok()?.Duration).ok()?;
+            let texture = unsafe { frame.Surface().ok()?.cast::<IDirect3DDxgiInterfaceAccess>().ok()?.GetInterface::<ID3D11Texture2D>().ok()? };
+            Some((timestamp90k, texture))
+        })();
+        match result {
+            Some((timestamp90k, texture)) => Some(CapturedFrame { frame: Some(frame), texture, timestamp90k, copy_pending: false }),
+            None => { let _ = frame.Close(); None }
+        }
     }
 }
 
@@ -290,15 +322,21 @@ impl Converter {
         }
     }
 
-    fn convert(&self, gpu: &Gpu, frame: &ID3D11Texture2D, x: u32, y: u32) -> Result<(), String> {
+    fn convert(&self, gpu: &Gpu, frame: &mut CapturedFrame, x: u32, y: u32) -> Result<(), String> {
         unsafe {
             let bx = D3D11_BOX { left: x, top: y, front: 0, right: x + self.sw, bottom: y + self.sh, back: 1 };
-            gpu.context.CopySubresourceRegion(&self.bgra, 0, 0, 0, 0, frame, 0, Some(&bx));
+            frame.copy_pending = true;
+            gpu.context.CopySubresourceRegion(&self.bgra, 0, 0, 0, 0, &frame.texture, 0, Some(&bx));
+            gpu.wait_for_completion()?;
+            frame.copy_pending = false;
+            if let Some(owner) = frame.frame.take() { let _ = owner.Close(); }
             let stream = D3D11_VIDEO_PROCESSOR_STREAM { Enable: true.into(), pInputSurface: std::mem::ManuallyDrop::new(Some(self.input.clone())), ..Default::default() };
             let mut streams = [stream];
             let r = self.vctx.VideoProcessorBlt(&self.vp, &self.output, 0, &streams);
             std::mem::ManuallyDrop::drop(&mut streams[0].pInputSurface);
-            r.map_err(|e| format!("convert: {e}"))
+            r.map_err(|e| format!("convert: {e}"))?;
+            // Intel ImportFrameSurface requires the external producer to have completed.
+            gpu.wait_for_completion()
         }
     }
 }
@@ -309,7 +347,7 @@ thread_local! { static STAGE_MS: std::cell::Cell<(f64, f64)> = const { std::cell
 struct Sendable<T>(T);
 unsafe impl<T> Send for Sendable<T> {}
 
-type Key = (u32, u32, u32, u32, bool, u32, u32);
+type Key = (u32, u32, u32, u32, bool, Rate, u32);
 
 struct Pipeline {
     /// (in w, in h, out w, out h, AI upscaling, source fps, generated fps or 0)
@@ -325,20 +363,20 @@ impl Pipeline {
         let fi = target > 0;
         let device = gpu.device.as_raw();
         let env = |k: &str, d: u32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
-        // Algorithm 1: on the B390 it looks the same as 2 at about half the GPU power.
-        let algorithm = env("GRANDHONOR_SR_ALG", 1);
-        let fi_mode = env("GRANDHONOR_FI_MODE", 3);
-        let sr_mode = env("GRANDHONOR_SR_MODE", 1);
+        // Experimental modes must pass Query; no hardware power/FPS claim is implied.
+        let algorithm = env("GRANDHONOR_SR_ALG", 0);
+        let fi_mode = env("GRANDHONOR_FI_MODE", 2); // speed, not the former quality default
+        let sr_mode = env("GRANDHONOR_SR_MODE", 3); // learned compression-artifact removal
         unsafe {
-            let fi_stage = if fi { Some(Stage::new(device, "fi", Filter::Interpolation { mode: fi_mode, out_fps: target }, in_w, in_h, fps, in_w, in_h, NV12)?) } else { None };
-            let rate = if fi { target } else { fps };
+            let fi_stage = if fi { Some(Stage::new(device, "fi", Filter::Interpolation { mode: fi_mode, out_fps: Rate::new(target, 1)? }, in_w, in_h, fps, in_w, in_h, NV12)?) } else { None };
+            let rate = if fi { Rate::new(target, 1)? } else { fps };
             let last = if sr {
                 Stage::new(device, "sr", Filter::SuperResolution { mode: sr_mode, algorithm }, in_w, in_h, rate, out_w, out_h, RGB4)?
             } else {
                 Stage::new(device, "plain", Filter::Plain, in_w, in_h, rate, out_w, out_h, RGB4)?
             };
             let between = gpu.texture(align16(in_w), align16(in_h), DXGI_FORMAT_NV12, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, true).map_err(|e| e.to_string())?;
-            log(&format!("pipeline {in_w}x{in_h} -> {out_w}x{out_h} sr={sr} (alg {algorithm}, mode {sr_mode}) fi {fps}->{target} (mode {fi_mode}): session {:.0}+{:.0} ms, init sr {:.0} ms fi {:.0} ms",
+            log(&format!("pipeline {in_w}x{in_h} -> {out_w}x{out_h} sr={sr} (alg {algorithm}, mode {sr_mode}) fi {fps:?}->{target} (mode {fi_mode}): session {:.0}+{:.0} ms, init sr {:.0} ms fi {:.0} ms",
                 last.create_ms, fi_stage.as_ref().map(|s| s.create_ms).unwrap_or(0.0), last.init_ms, fi_stage.as_ref().map(|s| s.init_ms).unwrap_or(0.0)));
             Ok(Pipeline { key, fi: fi_stage, last, between })
         }
@@ -352,14 +390,24 @@ impl Pipeline {
             let t = Instant::now();
             let mids = fi.process(nv12.as_raw(), order, ts)?;
             STAGE_MS.with(|s| s.set((s.get().0 + t.elapsed().as_secs_f64() * 1000.0, s.get().1)));
-            for (k, m) in mids.iter().enumerate() {
-                let (tex, index) = m.texture()?;
-                let tex = ID3D11Texture2D::from_raw_borrowed(&tex).unwrap();
-                let bx = D3D11_BOX { left: 0, top: 0, front: 0, right: self.key.0, bottom: self.key.1, back: 1 };
-                gpu.context.CopySubresourceRegion(&self.between, 0, 0, 0, 0, tex, index, Some(&bx));
-                let t = Instant::now();
-                all.extend(self.last.process(self.between.as_raw(), order * 8 + k as u32, ts)?);
-                STAGE_MS.with(|s| s.set((s.get().0, s.get().1 + t.elapsed().as_secs_f64() * 1000.0)));
+            let result = (|| -> Result<(), String> {
+                for (k, m) in mids.iter().enumerate() {
+                    let (tex, index) = m.texture()?;
+                    let tex = ID3D11Texture2D::from_raw_borrowed(&tex).unwrap();
+                    let bx = D3D11_BOX { left: 0, top: 0, front: 0, right: self.key.0, bottom: self.key.1, back: 1 };
+                    gpu.context.CopySubresourceRegion(&self.between, 0, 0, 0, 0, tex, index, Some(&bx));
+                    // Finish reading the FI pool surface and writing the next import source.
+                    gpu.wait_for_completion()?;
+                    let t = Instant::now();
+                    all.extend(self.last.process(self.between.as_raw(), order.wrapping_mul(16).wrapping_add(k as u32), m.timestamp90k()?)?);
+                    STAGE_MS.with(|s| s.set((s.get().0, s.get().1 + t.elapsed().as_secs_f64() * 1000.0)));
+                }
+                Ok(())
+            })();
+            if let Err(error) = result {
+                // Abort without returning a possibly still-read source to its VPL pool.
+                std::mem::forget(mids);
+                return Err(error);
             }
             Ok(all)
         }
@@ -468,32 +516,40 @@ impl Layer {
             if let (Some(badge), Some(text)) = (&mut self.badge, &self.label) {
                 if let Err(e) = badge.draw(&back, w, text, self.badge_px, self.badge_offset) { log(&format!("badge: {e}")); self.badge = None; }
             }
-            let _ = self.swap.Present(0, DXGI_PRESENT(0));
+            self.swap.Present(0, DXGI_PRESENT(0)).ok().map_err(|e| format!("present: {e}"))?;
         }
         Ok(())
     }
 }
 
 /// Shows every queued frame whose time has come (only the newest if several are late).
-fn present_due(gpu: &Gpu, layer: &mut Layer, queue: &mut std::collections::VecDeque<(Instant, crate::vpl::Output)>, w: u32, h: u32) -> Result<(), String> {
+fn present_due(gpu: &Gpu, layer: &mut Layer, queue: &mut std::collections::VecDeque<(Instant, crate::vpl::Output)>, w: u32, h: u32) -> Result<bool, String> {
     let now = Instant::now();
     let mut ready = None;
     while queue.front().is_some_and(|(due, _)| *due <= now) {
-        ready = queue.pop_front().map(|(_, out)| out);
+        if let Some((due, output)) = queue.pop_front() {
+            if now.duration_since(due) <= MAX_PENDING_AGE { ready = Some(output); }
+        }
     }
     if let Some(out) = ready {
         let (tex, index) = unsafe { out.texture()? };
         let tex = unsafe { ID3D11Texture2D::from_raw_borrowed(&tex).unwrap() };
-        layer.present(gpu, tex, index, w, h)?;
+        let result = layer.present(gpu, tex, index, w, h).and_then(|_| gpu.wait_for_completion());
+        if let Err(error) = result {
+            // Present/copy is asynchronous: do not recycle the VPL pool surface on failure.
+            std::mem::forget(out);
+            return Err(error);
+        }
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 /// The VSR badge text drawn on the layer: what runs, and with details the sizes, rates and GPU time.
 fn badge_text(s: &PageState, generating: u32, src: (u32, u32), dst: (u32, u32), live: Option<(f64, f64, f64)>) -> String {
     let frames = if s.ru { format!("кадры до {generating}") } else { format!("frames to {generating}") };
-    let ai = if s.ru { "ИИ Intel" } else { "Intel AI" };
-    let mode = match (s.upscale, generating > 0) {
+    let ai = if s.ru { "Intel · захват окна · эксперимент" } else { "Intel · window capture · experiment" };
+    let mode = match (s.restore, generating > 0) {
         (true, true) => format!("{ai} · {frames}"),
         (true, false) => ai.to_string(),
         (false, _) => format!("{frames} · Intel"),
@@ -518,7 +574,13 @@ fn run_inner(gpu: Gpu) -> Result<(), String> {
     log(&format!("start, args {:?}", std::env::args().collect::<Vec<_>>()));
     let shared = Arc::new(Mutex::new(Shared { state: None, closed: false }));
     { let s = shared.clone(); std::thread::spawn(move || reader(s)); }
-    std::thread::spawn(|| { let t = Instant::now(); crate::vpl::warm_up(); log(&format!("VPL ready in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0)); });
+    std::thread::spawn(|| {
+        let t = Instant::now();
+        match crate::vpl::warm_up() {
+            Ok(()) => log(&format!("VPL dispatcher/session ready in {:.0} ms (filters not yet queried)", t.elapsed().as_secs_f64() * 1000.0)),
+            Err(error) => log(&format!("VPL unavailable: {error}")),
+        }
+    });
     let browser_pid = parent_pid();
     let mut layer = Layer::new(&gpu)?;
     let mut capture: Option<Capture> = None;
@@ -529,7 +591,9 @@ fn run_inner(gpu: Gpu) -> Result<(), String> {
     let mut order = 0u32;
     let mut idle_since = Instant::now();
     let mut rate = (Instant::now(), 0u32, 30.0f64); // window start, captured frames, measured fps
-    let clock = Instant::now();
+    let mut timeline = Timeline::default();
+    let mut presentation_anchor = Instant::now();
+    let mut last_capture_timestamp = None;
     let mut stats = (Instant::now(), 0u32, 0u32, 0.0f64);
     let mut live = (Instant::now(), 0u32, 0u32, 0.0f64);
     let mut live_shown: Option<(f64, f64, f64)> = None;
@@ -537,6 +601,10 @@ fn run_inner(gpu: Gpu) -> Result<(), String> {
     let mut last_why = (Instant::now(), "");
     // Tests only: show the layer even when another window covers the browser.
     let force = std::env::var_os("GRANDHONOR_VIDEO_FORCE").is_some();
+    // A window capture has a compositor clock, not the video's decoded PTS/audio clock.
+    // Do not silently advertise that as synchronized VFI. This opt-in is laboratory only.
+    let capture_cadence_experiment = std::env::var("GRANDHONOR_VIDEO_ALLOW_CAPTURE_CADENCE").as_deref() == Ok("1");
+    let mut cadence_warning_logged = false;
     loop {
         unsafe {
             let mut msg = MSG::default();
@@ -568,6 +636,10 @@ fn run_inner(gpu: Gpu) -> Result<(), String> {
         };
         idle_since = Instant::now();
         if capture.as_ref().map(|c| c.hwnd) != Some(top) {
+            queue.clear();
+            pipeline = None;
+            timeline = Timeline::default();
+            last_capture_timestamp = None;
             capture = Some(Capture::start(&gpu, top)?);
             log("capture started");
         }
@@ -579,13 +651,18 @@ fn run_inner(gpu: Gpu) -> Result<(), String> {
             right: origin.x + ((s.x + s.w) * dpr).round() as i32, bottom: origin.y + ((s.y + s.h) * dpr).round() as i32,
         };
         let (box_w, box_h) = (((target.right - target.left) as u32) & !1, ((target.bottom - target.top) as u32) & !1);
-        let upscale = s.upscale;
+        let restore = s.restore;
         // With AI upscaling the captured player is scaled back to the video's own size first.
-        let (in_w, in_h) = if upscale { (s.nat_w & !1, s.nat_h & !1) } else { (box_w, box_h) };
-        // Intel SR needs at least 1.5x; below that it renders larger and the layer scales down.
-        let (out_w, out_h) = if upscale && (box_w as f64) < in_w as f64 * 1.5 {
-            (((in_w as f64 * 1.5).ceil() as u32 + 7) & !7, ((in_h as f64 * 1.5).ceil() as u32 + 1) & !1)
-        } else { (box_w, box_h) };
+        let (in_w, in_h) = if restore { (s.nat_w & !1, s.nat_h & !1) } else { (box_w, box_h) };
+        if restore && (box_w < in_w || box_h < in_h) {
+            // A 1080p window cannot supply the decoded pixels of a 4K source.
+            queue.clear();
+            layer.hide();
+            if shown { shown = false; reply(serde_json::json!({"type":"shown", "shown":false, "reason":"decoded_frame_bridge_required"})); }
+            std::thread::sleep(Duration::from_millis(30));
+            continue;
+        }
+        let (out_w, out_h) = contracts::output_size(in_w, in_h, restore && s.upscale)?;
         let mut bounds = RECT::default();
         unsafe { let _ = DwmGetWindowAttribute(top, DWMWA_EXTENDED_FRAME_BOUNDS, &mut bounds as *mut _ as *mut _, std::mem::size_of::<RECT>() as u32); }
         let (crop_x, crop_y) = ((target.left - bounds.left).max(0) as u32, (target.top - bounds.top).max(0) as u32);
@@ -596,11 +673,13 @@ fn run_inner(gpu: Gpu) -> Result<(), String> {
             let _ = cap.latest();
             continue;
         }
-        let Some(frame) = cap.latest() else {
-            present_due(&gpu, &mut layer, &mut queue, out_w, out_h)?;
+        let Some(mut frame) = cap.latest() else {
+            if present_due(&gpu, &mut layer, &mut queue, out_w, out_h)? { live.2 += 1; stats.2 += 1; }
             std::thread::sleep(Duration::from_millis(2));
             continue;
         };
+        if last_capture_timestamp == Some(frame.timestamp90k) { continue; }
+        last_capture_timestamp = Some(frame.timestamp90k);
         rate.1 += 1;
         if rate.0.elapsed() >= Duration::from_secs(1) {
             rate.2 = rate.1 as f64 / rate.0.elapsed().as_secs_f64();
@@ -611,23 +690,32 @@ fn run_inner(gpu: Gpu) -> Result<(), String> {
         }
         // Frame generation up to the chosen rate (60 or 120), from the video's own frame rate as
         // the page measures it (the capture also changes when the player's controls move).
-        let src_fps = if s.fps >= 10.0 { s.fps.round() as u32 } else { 30 };
-        let goal = if s.frame_gen && s.frame_target as f64 > src_fps as f64 * 1.15 { s.frame_target } else { 0 };
+        let src_fps = s.exact_rate.or_else(|| Rate::from_decimal(s.fps).ok()).unwrap_or(Rate { num: 30, den: 1 });
+        if s.frame_gen && !cadence_warning_logged {
+            log(if capture_cadence_experiment {
+                "VFI capture-cadence experiment explicitly enabled; no media PTS/audio synchronization or decoded-frame guarantee"
+            } else {
+                "VFI disabled: decoded-frame/media-PTS/audio bridge is absent; capture-cadence experiment requires explicit laboratory opt-in"
+            });
+            cadence_warning_logged = true;
+        }
+        let goal = if capture_cadence_experiment && s.exact_rate.is_some() && s.frame_gen
+            && s.frame_target as f64 > src_fps.hz() * 1.15 { s.frame_target } else { 0 };
         let fi = goal > 0;
-        if !upscale && !fi {
+        if !restore && !fi {
             // Nothing to do for this video (fast video without upscaling): stay out of the way.
             if shown { queue.clear(); layer.hide(); shown = false; reply(serde_json::json!({ "type": "shown", "shown": false })); }
             continue;
         }
-        let key: Key = (in_w, in_h, out_w, out_h, upscale, src_fps, goal);
+        let key: Key = (in_w, in_h, out_w, out_h, restore, src_fps, goal);
         // The quick pipeline starts at once; frame generation (about 1 s to set up) is built on a
         // worker and swapped in when ready.
-        let quick: Key = (in_w, in_h, out_w, out_h, upscale, src_fps, 0);
+        let quick: Key = (in_w, in_h, out_w, out_h, restore, src_fps, 0);
         if pending.as_ref().is_some_and(|(k, _)| *k != key) { pending = None; }
         if let Some((k, handle)) = pending.take() {
             if handle.is_finished() {
                 match handle.join().map_err(|_| "worker panicked".to_string()).and_then(|p| p.0) {
-                    Ok(p) => { queue.clear(); drop(pipeline.take()); pipeline = Some(p); log(&format!("frame generation on {k:?}")); }
+                    Ok(p) => { queue.clear(); timeline = Timeline::default(); drop(pipeline.take()); pipeline = Some(p); log(&format!("frame generation on {k:?}")); }
                     Err(e) => log(&format!("frame generation failed: {e}")),
                 }
             } else {
@@ -638,6 +726,7 @@ fn run_inner(gpu: Gpu) -> Result<(), String> {
         if have != Some(key) && have != Some(quick) {
             // Frames still queued belong to the old sessions: release them first.
             queue.clear();
+            timeline = Timeline::default();
             drop(pipeline.take());
             pipeline = Some(Pipeline::new(&gpu, quick)?);
         }
@@ -649,7 +738,7 @@ fn run_inner(gpu: Gpu) -> Result<(), String> {
             })));
         }
         let conv = converter.as_ref().unwrap();
-        conv.convert(&gpu, &frame, crop_x, crop_y)?;
+        conv.convert(&gpu, &mut frame, crop_x, crop_y)?;
         if std::env::var("GRANDHONOR_VIDEO_DUMP_AT").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(120) == order {
             if let Some(dir) = std::env::var_os("GRANDHONOR_VIDEO_DUMP") {
                 let dir = std::path::PathBuf::from(dir);
@@ -663,30 +752,32 @@ fn run_inner(gpu: Gpu) -> Result<(), String> {
                 log("dumped frames");
             }
         }
-        let ts = (clock.elapsed().as_secs_f64() * 90000.0) as u64;
+        let ts = frame.timestamp90k;
         let work = Instant::now();
         let outputs = pipeline.as_ref().unwrap().run(&gpu, &conv.nv12, order, ts)?;
-        live.1 += 1; live.2 += outputs.len() as u32; live.3 += work.elapsed().as_secs_f64() * 1000.0;
+        live.1 += 1; live.3 += work.elapsed().as_secs_f64() * 1000.0;
         if live.0.elapsed() >= Duration::from_secs(1) {
             let secs = live.0.elapsed().as_secs_f64();
             live_shown = Some((live.1 as f64 / secs, live.2 as f64 / secs, live.3 / live.1.max(1) as f64));
             live = (Instant::now(), 0, 0, 0.0);
         }
-        stats.1 += 1; stats.2 += outputs.len() as u32; stats.3 += work.elapsed().as_secs_f64() * 1000.0;
+        stats.1 += 1; stats.3 += work.elapsed().as_secs_f64() * 1000.0;
         if stats.0.elapsed() >= Duration::from_secs(5) {
             let secs = stats.0.elapsed().as_secs_f64();
             let (fi_ms, sr_ms) = STAGE_MS.with(|s| s.replace((0.0, 0.0)));
-            log(&format!("{:.1} in/s, {:.1} out/s, {:.1} ms per input (fi {:.1}, last {:.1}), {:?}", stats.1 as f64 / secs, stats.2 as f64 / secs,
+            log(&format!("{:.1} captured/s, {:.1} submitted/s (not decoded-video/displayed FPS), {:.1} ms per input (fi {:.1}, last {:.1}), {:?}", stats.1 as f64 / secs, stats.2 as f64 / secs,
                 stats.3 / stats.1.max(1) as f64, fi_ms / stats.1.max(1) as f64, sr_ms / stats.1.max(1) as f64, pipeline.as_ref().unwrap().key));
             stats = (Instant::now(), 0, 0, 0.0);
         }
-        order += 1;
-        let n = outputs.len();
-        // The first output goes on screen now; the rest are spaced evenly over the source frame
-        // and shown from the loop, so capture and processing never wait for them.
-        let step = (1.0 / src_fps as f64) / n as f64;
-        for (k, out) in outputs.into_iter().enumerate() {
-            let due = Instant::now() + Duration::from_secs_f64(step * k as f64);
+        order = order.wrapping_add(1);
+        // Consume VPL output timestamps, including interpolated timestamps. Spacing by
+        // returned vector length incorrectly changes cadence for 24/25/29.97 Hz inputs.
+        for out in outputs {
+            let Some((reset, offset)) = timeline.push(out.timestamp90k()?)? else { continue; };
+            if reset { queue.clear(); presentation_anchor = Instant::now(); }
+            let due = presentation_anchor.checked_add(offset).ok_or("presentation deadline overflow")?;
+            if due + MAX_PENDING_AGE < Instant::now() { continue; }
+            while queue.len() >= MAX_PENDING_FRAMES { queue.pop_front(); }
             queue.push_back((due, out));
         }
         let generating = pipeline.as_ref().map_or(0, |p| p.key.6);
@@ -696,7 +787,7 @@ fn run_inner(gpu: Gpu) -> Result<(), String> {
         // The extension's own NPU badge may sit in the corner of the captured picture: go below it.
         layer.badge_offset = if s.stack { (26.0 * s.dpr * scale) as f32 } else { 0.0 };
         layer.sharpness = s.sharpness;
-        present_due(&gpu, &mut layer, &mut queue, out_w, out_h)?;
+        if present_due(&gpu, &mut layer, &mut queue, out_w, out_h)? { live.2 += 1; stats.2 += 1; }
         if !shown && layer.size == (out_w, out_h) {
             layer.place(target);
             shown = true;

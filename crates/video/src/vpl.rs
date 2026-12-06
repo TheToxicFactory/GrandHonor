@@ -4,6 +4,7 @@
 
 use std::ffi::c_void;
 use std::ptr::null_mut;
+use crate::contracts::Rate;
 
 pub type Session = *mut c_void;
 
@@ -122,6 +123,8 @@ pub struct ExtSuperResolution {
     pub SRMode: u32,
     pub SRAlgorithm: u32,
     pub reserved1: [u32; 15],
+    // Explicit C padding: aligned() storage is compared as initialized u64 words.
+    pub padding1: u32,
     pub reserved2: [*mut c_void; 4],
 }
 
@@ -130,6 +133,7 @@ pub struct ExtFrameInterpolation {
     pub Header: ExtBufferHeader,
     pub FIMode: u32,
     pub EnableScd: u16,
+    pub padding1: u16,
     pub reserved1: [u32; 24],
     pub reserved2: [*mut c_void; 8],
 }
@@ -178,6 +182,9 @@ const _: () = {
     assert!(std::mem::size_of::<FrameSurface>() == 184);
     assert!(std::mem::size_of::<ExtSuperResolution>() == 112);
     assert!(std::mem::size_of::<ExtFrameInterpolation>() == 176);
+    assert!(std::mem::offset_of!(ExtSuperResolution, reserved2) == 80);
+    assert!(std::mem::offset_of!(ExtFrameInterpolation, reserved1) == 16);
+    assert!(std::mem::offset_of!(ExtFrameInterpolation, reserved2) == 112);
     assert!(std::mem::size_of::<SurfaceHeader>() == 48);
     assert!(std::mem::size_of::<SurfaceInterface>() == 184);
 };
@@ -188,7 +195,6 @@ pub const WRN_DEVICE_BUSY: i32 = 2;
 const HANDLE_D3D11_DEVICE: u32 = 3;
 const HANDLE_MEMORY_INTERFACE: u32 = 1001;
 const SURFACE_TYPE_D3D11_TEX2D: u32 = 2;
-const SURFACE_FLAG_IMPORT_SHARED: u32 = 0x10;
 const SURFACE_FLAG_IMPORT_COPY: u32 = 0x20;
 const SURFACE_COMPONENT_VPP_INPUT: u32 = 3;
 const IOPATTERN_VIDEO: u16 = 0x11;
@@ -201,42 +207,57 @@ extern "C" {
     fn MFXSetConfigFilterProperty(config: *mut c_void, name: *const u8, value: Variant) -> i32;
     fn MFXCreateSession(loader: *mut c_void, index: u32, session: *mut Session) -> i32;
     fn MFXClose(session: Session) -> i32;
+    fn MFXQueryVersion(session: Session, version: *mut u32) -> i32;
     fn MFXVideoCORE_SetHandle(session: Session, kind: u32, hdl: *mut c_void) -> i32;
     fn MFXVideoCORE_GetHandle(session: Session, kind: u32, hdl: *mut *mut c_void) -> i32;
     fn MFXVideoCORE_SyncOperation(session: Session, syncp: *mut c_void, wait: u32) -> i32;
     fn MFXVideoVPP_Init(session: Session, par: *mut VideoParam) -> i32;
+    fn MFXVideoVPP_Query(session: Session, input: *mut VideoParam, output: *mut VideoParam) -> i32;
+    fn MFXVideoVPP_GetVideoParam(session: Session, par: *mut VideoParam) -> i32;
     fn MFXVideoVPP_Close(session: Session) -> i32;
     fn MFXVideoVPP_RunFrameVPPAsync(session: Session, input: *mut FrameSurface, output: *mut FrameSurface, aux: *mut c_void, syncp: *mut *mut c_void) -> i32;
     fn MFXMemory_GetSurfaceForVPPOut(session: Session, surface: *mut *mut FrameSurface) -> i32;
 }
 
-/// One dispatcher for the whole process: it finds the runtime once (about 1.8 s), sessions after
-/// that come quickly.
-pub fn loader() -> *mut c_void {
-    static LOADER: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *LOADER.get_or_init(|| unsafe {
+/// One validated dispatcher for the process. API availability alone is not device support.
+pub fn loader() -> Result<*mut c_void, String> {
+    static LOADER: std::sync::OnceLock<Result<usize, String>> = std::sync::OnceLock::new();
+    LOADER.get_or_init(|| unsafe {
         let loader = MFXLoad();
+        if loader.is_null() { return Err("MFXLoad returned null".into()); }
         // Hardware Intel runtime on D3D11, adapter 0: these filters let the dispatcher skip
         // querying every runtime (its "low latency" path).
         for (name, value) in [(&b"mfxImplDescription.Impl\0"[..], 2u32), (b"mfxImplDescription.VendorID\0", 0x8086),
                               (b"mfxImplDescription.AccelerationMode\0", 0x0300), (b"DXGIAdapterIndex\0", 0)] {
             let cfg = MFXCreateConfig(loader);
+            if cfg.is_null() {
+                MFXUnload(loader);
+                return Err("MFXCreateConfig returned null".into());
+            }
             let v = Variant { version: 0x0101, kind: 5, data: value as u64 };
-            let _ = MFXSetConfigFilterProperty(cfg, name.as_ptr(), v);
+            let status = MFXSetConfigFilterProperty(cfg, name.as_ptr(), v);
+            if status != 0 {
+                MFXUnload(loader);
+                return Err(format!("VPL filter {}: {status}", String::from_utf8_lossy(&name[..name.len()-1])));
+            }
         }
-        loader as usize
-    }) as *mut c_void
+        Ok(loader as usize)
+    }).clone().map(|loader| loader as *mut c_void)
 }
 
 /// Finds the runtime ahead of time so the first real session starts at once.
-pub fn warm_up() {
+pub fn warm_up() -> Result<(), String> {
     unsafe {
         let mut session: Session = null_mut();
-        if MFXCreateSession(loader(), 0, &mut session) == 0 { MFXClose(session); }
+        let status = MFXCreateSession(loader()?, 0, &mut session);
+        if status != 0 || session.is_null() { return Err(format!("VPL warm-up session: {status}")); }
+        MFXClose(session);
     }
+    Ok(())
 }
 
-/// Copies a plain struct into 8-byte aligned storage that lives as long as the session.
+/// Copies these explicitly padded, fully initialized extension structs into aligned storage.
+/// Do not use for a type containing implicit Rust padding: comparing that storage is invalid.
 fn aligned<T>(value: &T) -> Box<[u64]> {
     let mut words = vec![0u64; std::mem::size_of::<T>().div_ceil(8)];
     unsafe { std::ptr::copy_nonoverlapping(value as *const T as *const u8, words.as_mut_ptr() as *mut u8, std::mem::size_of::<T>()) };
@@ -255,19 +276,35 @@ pub enum Filter {
     Plain,
     SuperResolution { mode: u32, algorithm: u32 },
     /// Generated frames up to `out_fps` (the input rate is the stage's `in_fps`).
-    Interpolation { mode: u32, out_fps: u32 },
+    Interpolation { mode: u32, out_fps: Rate },
 }
 
-fn frame(info: &mut FrameInfo, w: u32, h: u32, fps: u32, fourcc: u32) {
+fn frame(info: &mut FrameInfo, w: u32, h: u32, fps: Rate, fourcc: u32) {
     info.FourCC = fourcc;
+    info.BitDepthLuma = 8;
+    info.BitDepthChroma = 8;
     info.ChromaFormat = if fourcc == RGB4 { 3 } else { 1 };
     info.PicStruct = 1;
     info.Width = ((w + 15) & !15) as u16;
     info.Height = ((h + 15) & !15) as u16;
     info.CropW = w as u16;
     info.CropH = h as u16;
-    info.FrameRateExtN = fps.max(1);
-    info.FrameRateExtD = 1;
+    info.FrameRateExtN = fps.num;
+    info.FrameRateExtD = fps.den;
+}
+
+fn same_frame(a: &FrameInfo, b: &FrameInfo) -> bool {
+    (a.FourCC, a.Width, a.Height, a.CropX, a.CropY, a.CropW, a.CropH,
+     a.FrameRateExtN, a.FrameRateExtD, a.PicStruct, a.ChromaFormat)
+        == (b.FourCC, b.Width, b.Height, b.CropX, b.CropY, b.CropW, b.CropH,
+            b.FrameRateExtN, b.FrameRateExtD, b.PicStruct, b.ChromaFormat)
+        && (a.BitDepthLuma, a.BitDepthChroma, a.Shift) == (b.BitDepthLuma, b.BitDepthChroma, b.Shift)
+}
+
+fn same_configuration(a: &VideoParam, b: &VideoParam) -> bool {
+    same_frame(&a.vpp.In, &b.vpp.In) && same_frame(&a.vpp.Out, &b.vpp.Out)
+        && a.IOPattern == b.IOPattern && a.AsyncDepth == b.AsyncDepth
+        && a.Protected == b.Protected && a.NumExtParam == b.NumExtParam
 }
 
 /// One VPP stage. Input is an NV12 D3D11 texture we own; output stays inside VPL until read.
@@ -280,6 +317,7 @@ pub struct Stage {
     pub out_h: u32,
     pub init_ms: f64,
     pub create_ms: f64,
+    pub api_version: u32,
     _ext: Box<[u64]>,
 }
 
@@ -288,13 +326,18 @@ pub struct Output {
 }
 
 impl Output {
+    pub fn timestamp90k(&self) -> Result<u64, String> {
+        let ts = unsafe { (*self.surface).Data.TimeStamp };
+        if ts == u64::MAX { Err("VPL output has no presentation timestamp".into()) } else { Ok(ts) }
+    }
+
     /// The D3D11 texture holding the output frame and its subresource index.
     pub unsafe fn texture(&self) -> Result<(*mut c_void, u32), String> {
         let iface = &*(*self.surface).FrameInterface;
         let mut res: *mut c_void = null_mut();
         let mut kind = 0u32;
         let st = (iface.GetNativeHandle)(self.surface, &mut res, &mut kind);
-        if st != 0 {
+        if st != 0 || res.is_null() {
             return Err(format!("GetNativeHandle {st}"));
         }
         Ok((res, 0))
@@ -326,17 +369,22 @@ impl Drop for PendingSession {
 }
 
 impl Stage {
-    pub unsafe fn new(device: *mut c_void, name: &'static str, filter: Filter, in_w: u32, in_h: u32, in_fps: u32,
+    pub unsafe fn new(device: *mut c_void, name: &'static str, filter: Filter, in_w: u32, in_h: u32, in_fps: Rate,
                       out_w: u32, out_h: u32, out_fourcc: u32) -> Result<Stage, String> {
+        crate::contracts::output_size(in_w, in_h, false)?;
+        crate::contracts::output_size(out_w, out_h, false)?;
         let t0 = std::time::Instant::now();
-        let loader = loader();
+        let loader = loader()?;
         let mut session: Session = null_mut();
         let st = MFXCreateSession(loader, 0, &mut session);
         let create_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        if st != 0 {
+        if st != 0 || session.is_null() {
             return Err(format!("{name}: MFXCreateSession {st}"));
         }
         let mut pending = PendingSession { session, initialized: false };
+        let mut api_version = 0;
+        let st = MFXQueryVersion(session, &mut api_version);
+        if st != 0 { return Err(format!("{name}: QueryVersion {st}")); }
         let st = MFXVideoCORE_SetHandle(session, HANDLE_D3D11_DEVICE, device);
         if st != 0 {
             return Err(format!("{name}: SetHandle {st}"));
@@ -369,13 +417,31 @@ impl Stage {
             par.ExtParam = list.as_mut_ptr();
             par.NumExtParam = 1;
         }
+        // Query the exact dimensions/rates/formats and AI extension. A warning can mean
+        // the driver skipped a filter or changed a requested parameter; never label that AI.
+        let requested: VideoParam = std::ptr::read(&par);
+        let requested_ext = ext.clone();
+        let mut checked: VideoParam = std::ptr::read(&par);
+        let mut checked_ext = ext.clone();
+        let mut checked_list = [checked_ext.as_mut_ptr() as *mut c_void];
+        if !checked_ext.is_empty() { checked.ExtParam = checked_list.as_mut_ptr(); }
+        let st = MFXVideoVPP_Query(session, &mut par, &mut checked);
+        if st != 0 || !same_configuration(&requested, &checked) || requested_ext != checked_ext
+            || !same_configuration(&requested, &par) || requested_ext != ext {
+            return Err(format!("{name}: exact VPP Query unsupported/adjusted ({st}), {in_w}x{in_h} -> {out_w}x{out_h}"));
+        }
         let t = std::time::Instant::now();
         let st = MFXVideoVPP_Init(session, &mut par);
         let init_ms = t.elapsed().as_secs_f64() * 1000.0;
-        if st < 0 {
-            return Err(format!("{name}: VPP Init {st} ({in_w}x{in_h} -> {out_w}x{out_h})"));
+        pending.initialized = st >= 0;
+        if st != 0 { return Err(format!("{name}: exact VPP Init {st} ({in_w}x{in_h} -> {out_w}x{out_h})")); }
+        if !same_configuration(&requested, &par) || requested_ext != ext {
+            return Err(format!("{name}: VPP Init changed the requested configuration"));
         }
-        pending.initialized = true;
+        let st = MFXVideoVPP_GetVideoParam(session, &mut checked);
+        if st != 0 || !same_configuration(&requested, &checked) || requested_ext != checked_ext {
+            return Err(format!("{name}: effective VPP configuration differs from request ({st})"));
+        }
         let mut memory: *mut c_void = null_mut();
         let st = MFXVideoCORE_GetHandle(session, HANDLE_MEMORY_INTERFACE, &mut memory);
         if st != 0 || memory.is_null() {
@@ -383,19 +449,26 @@ impl Stage {
         }
         // Transfer ownership only after every fallible initialization step succeeded.
         pending.session = null_mut();
-        Ok(Stage { session, loader, memory: memory as *mut MemoryInterface, name, out_w, out_h, init_ms, create_ms, _ext: ext })
+        Ok(Stage { session, loader, memory: memory as *mut MemoryInterface, name, out_w, out_h, init_ms, create_ms, api_version, _ext: ext })
     }
 
     unsafe fn import(&self, texture: *mut c_void) -> Result<*mut FrameSurface, String> {
         let mut desc: SurfaceD3D11Tex2D = std::mem::zeroed();
         desc.SurfaceInterface.Header.SurfaceType = SURFACE_TYPE_D3D11_TEX2D;
-        desc.SurfaceInterface.Header.SurfaceFlags = SURFACE_FLAG_IMPORT_SHARED | SURFACE_FLAG_IMPORT_COPY;
+        // The application reuses its conversion texture on the next input. Shared import
+        // would let VPP retain those same pixels after MORE_DATA/Release. COPY removes that
+        // dependency; producer D3D11 work must already be complete before this call.
+        desc.SurfaceInterface.Header.SurfaceFlags = SURFACE_FLAG_IMPORT_COPY;
         desc.SurfaceInterface.Header.StructSize = std::mem::size_of::<SurfaceD3D11Tex2D>() as u32;
         desc.texture2D = texture;
         let mut surface: *mut FrameSurface = null_mut();
         let st = ((*self.memory).ImportFrameSurface)(self.memory, SURFACE_COMPONENT_VPP_INPUT, &mut desc.SurfaceInterface.Header, &mut surface);
-        if st != 0 {
+        if st != 0 || surface.is_null() || (*surface).FrameInterface.is_null() {
             return Err(format!("{}: ImportFrameSurface {st}", self.name));
+        }
+        if desc.SurfaceInterface.Header.SurfaceFlags != SURFACE_FLAG_IMPORT_COPY {
+            ((*(*surface).FrameInterface).Release)(surface);
+            return Err(format!("{}: runtime did not confirm COPY-only input import", self.name));
         }
         Ok(surface)
     }
@@ -406,10 +479,14 @@ impl Stage {
         (*input).Data.FrameOrder = order;
         (*input).Data.TimeStamp = timestamp90k;
         let mut outputs = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
         let result = loop {
+            if outputs.len() >= 16 || std::time::Instant::now() >= deadline {
+                break Err(format!("{}: bounded processing budget exceeded", self.name));
+            }
             let mut out: *mut FrameSurface = null_mut();
             let st = MFXMemory_GetSurfaceForVPPOut(self.session, &mut out);
-            if st != 0 {
+            if st != 0 || out.is_null() || (*out).FrameInterface.is_null() {
                 break Err(format!("{}: GetSurfaceForVPPOut {st}", self.name));
             }
             let mut sync: *mut c_void = null_mut();
@@ -420,7 +497,7 @@ impl Stage {
                 continue;
             }
             if !sync.is_null() {
-                let s = MFXVideoCORE_SyncOperation(self.session, sync, 2000);
+                let s = MFXVideoCORE_SyncOperation(self.session, sync, 500);
                 if s != 0 {
                     break Err(format!("{}: SyncOperation {s}", self.name));
                 }

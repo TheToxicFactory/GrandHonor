@@ -8,7 +8,11 @@
 event subscriptions, settings, driver installation and update recovery. The tray and
 OSD use Win32. `GrandHonor.Panel.exe` is a separate GPUI process launched with the
 interactive user's normal token. Closing its window leaves the host running; a
-hidden panel may remain warm for up to a minute before it exits.
+hidden panel may remain warm for up to 15 seconds before it exits. Hidden panels
+stop periodic IPC polling; an active request owns one cancellable timeout, rather
+than creating a detached watchdog thread for each round trip. Live telemetry does
+not animate digits between samples. Windows manages the working set: the host no
+longer forcibly evicts resident pages during normal lifecycle events.
 
 `grandhonor-core` contains protocol types and pure decisions: archive parsing,
 versions, URL restrictions, SMBIOS parsing, panel geometry and stable control keys.
@@ -89,8 +93,8 @@ effect calls, including a failed final restore.
 Processor ownership records retain both the intended value and the predecessor of
 an interrupted write. Restoration compares the current value with that ownership,
 preserving a later external edit. A released marker survives the interval between
-clearing separate ownership/original records. Thermal ticks change only the two
-settings they own, not every processor row. Failed initial applies are retried by
+clearing separate ownership/original records. Thermal ticks change the exposed maximum-state settings for processor
+efficiency classes 0, 1 and 2, plus boost mode, rather than every processor row. Failed initial applies are retried by
 the existing two-second worker even when the CPU is cool.
 
 Legacy cap backups lack a scheme identity; older profile backups also lack reliable
@@ -100,6 +104,11 @@ keep current settings. The latter saves a diagnostic copy under
 `%APPDATA%\\GrandHonor Recovery` before clearing only the unowned legacy records.
 It performs no CPU writes and does not clear newly owned recovery records. A failed
 save/clear remains an error; uninstall cannot silently discard unresolved recovery.
+
+Maximum has no additional software temperature cap or periodic temperature read;
+the worker still retries a failed initial profile write. The other three profiles
+retain their documented software targets, independent of firmware safety. These
+Windows policy values are not a PL1/PL2 watt interface.
 
 The two-second regulator continues while only the display is off, because background
 work can still heat the processor. Suspend pauses it. User/display resume restarts

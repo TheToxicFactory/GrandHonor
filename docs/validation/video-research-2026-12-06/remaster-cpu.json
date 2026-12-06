@@ -1,0 +1,696 @@
+{
+  "schema": 1,
+  "probe": "GrandHonor OpenVINO image graph",
+  "unshipped": true,
+  "status": "model_execution_verified",
+  "date_utc": "2026-12-06T12:35:15.669224+00:00",
+  "requested_device": "CPU",
+  "warmup": 2,
+  "iterations": 5,
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "python": "3.12.16 (main, Oct 26 2026, 14:08:45) [Clang 23.1.3 ]",
+  "scope": "One explicit, hashed local model + one prepared tensor. Not browser throughput or restoration-quality validation.",
+  "licensing": "No model/runtime redistributed by this probe; caller must verify selected artifact rights.",
+  "stage": "completed",
+  "model": {
+    "path": "/workspace/scratch/1d554872c527/research/video_probe_run/remaster-student.xml",
+    "files": [
+      {
+        "file": "remaster-student.bin",
+        "bytes": 2127552,
+        "sha256": "3bc7332bbe0194310f4b7452457b048272e117594eb72a19d9e199924caf5c93"
+      },
+      {
+        "file": "remaster-student.xml",
+        "bytes": 61491,
+        "sha256": "3845aac8ec6ace1f7056bdd7a22cd879fbe5783a100bb023f64df3eb6c068b31"
+      }
+    ]
+  },
+  "input": {
+    "path": "/workspace/scratch/1d554872c527/research/video_probe_run/diagnostic-rgb-64.npy",
+    "sha256": "3cb234e84d6a08e4d2113f7dc2a6527442515429a44da8499a0e0ffd9d7799c8",
+    "layout": "NCHW",
+    "shape": [
+      1,
+      3,
+      64,
+      64
+    ],
+    "dtype": "float16",
+    "minimum": 0.0,
+    "maximum": 1.0,
+    "normalization": "provided by caller; no implicit image conversion"
+  },
+  "packages": {
+    "openvino": "2026.5.0",
+    "numpy": "2.3.5",
+    "onnx": "1.23.2"
+  },
+  "openvino_build": "2026.5.0-23836-f36b4c17f38-releases/2026/5",
+  "available_devices": [
+    "CPU"
+  ],
+  "device_properties": {
+    "FULL_DEVICE_NAME": "INTEL(R) XEON(R) PLATINUM 8573C",
+    "SUPPORTED_PROPERTIES": {
+      "SUPPORTED_PROPERTIES": "RO",
+      "AVAILABLE_DEVICES": "RO",
+      "RANGE_FOR_ASYNC_INFER_REQUESTS": "RO",
+      "RANGE_FOR_STREAMS": "RO",
+      "EXECUTION_DEVICES": "RO",
+      "FULL_DEVICE_NAME": "RO",
+      "OPTIMIZATION_CAPABILITIES": "RO",
+      "DEVICE_TYPE": "RO",
+      "DEVICE_ARCHITECTURE": "RO",
+      "COMPATIBILITY_CHECK": "RO",
+      "NUM_STREAMS": "RW",
+      "INFERENCE_NUM_THREADS": "RW",
+      "PERF_COUNT": "RW",
+      "INFERENCE_PRECISION_HINT": "RW",
+      "PERFORMANCE_HINT": "RW",
+      "EXECUTION_MODE_HINT": "RW",
+      "PERFORMANCE_HINT_NUM_REQUESTS": "RW",
+      "ENABLE_CPU_PINNING": "RW",
+      "ENABLE_CPU_RESERVATION": "RW",
+      "SCHEDULING_CORE_TYPE": "RW",
+      "MODEL_DISTRIBUTION_POLICY": "RW",
+      "ENABLE_HYPER_THREADING": "RW",
+      "DEVICE_ID": "RW",
+      "CPU_DENORMALS_OPTIMIZATION": "RW",
+      "LOG_LEVEL": "RW",
+      "CPU_SPARSE_WEIGHTS_DECOMPRESSION_RATE": "RW",
+      "ENABLE_TENSOR_PARALLEL": "RW",
+      "TBB_PARTITIONER": "RW",
+      "DYNAMIC_QUANTIZATION_GROUP_SIZE": "RW",
+      "KV_CACHE_PRECISION": "RW",
+      "KEY_CACHE_PRECISION": "RW",
+      "VALUE_CACHE_PRECISION": "RW",
+      "KEY_CACHE_GROUP_SIZE": "RW",
+      "VALUE_CACHE_GROUP_SIZE": "RW",
+      "ENABLE_WEIGHTLESS": "RW",
+      "WEIGHTS_PATH": "WO"
+    },
+    "OPTIMIZATION_CAPABILITIES": [
+      "BF16",
+      "WINOGRAD",
+      "FP32",
+      "FP16",
+      "INT8",
+      "BIN",
+      "EXPORT_IMPORT"
+    ],
+    "DEVICE_ARCHITECTURE": "intel64",
+    "DRIVER_VERSION": {
+      "unavailable": "Exception from src/inference/src/cpp/core.cpp:268:"
+    }
+  },
+  "original_input_shape": "[1,3,?,?]",
+  "operators": [
+    {
+      "name": "input",
+      "type": "Parameter"
+    },
+    {
+      "name": "m_head.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_head/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "m_down1.0.res.0.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_down1/m_down1.0/res/res.0/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "/m_down1/m_down1.0/res/res.1/Relu",
+      "type": "Relu"
+    },
+    {
+      "name": "m_down1.0.res.2.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_down1/m_down1.0/res/res.2/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "/m_down1/m_down1.0/Add",
+      "type": "Add"
+    },
+    {
+      "name": "m_down1.1.res.0.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_down1/m_down1.1/res/res.0/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "/m_down1/m_down1.1/res/res.1/Relu",
+      "type": "Relu"
+    },
+    {
+      "name": "m_down1.1.res.2.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_down1/m_down1.1/res/res.2/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "/m_down1/m_down1.1/Add",
+      "type": "Add"
+    },
+    {
+      "name": "m_down1.2.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_down1/m_down1.2/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "m_down2.0.res.0.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_down2/m_down2.0/res/res.0/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "/m_down2/m_down2.0/res/res.1/Relu",
+      "type": "Relu"
+    },
+    {
+      "name": "m_down2.0.res.2.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_down2/m_down2.0/res/res.2/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "/m_down2/m_down2.0/Add",
+      "type": "Add"
+    },
+    {
+      "name": "m_down2.1.res.0.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_down2/m_down2.1/res/res.0/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "/m_down2/m_down2.1/res/res.1/Relu",
+      "type": "Relu"
+    },
+    {
+      "name": "m_down2.1.res.2.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_down2/m_down2.1/res/res.2/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "/m_down2/m_down2.1/Add",
+      "type": "Add"
+    },
+    {
+      "name": "m_down2.2.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_down2/m_down2.2/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "m_down3.0.res.0.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_down3/m_down3.0/res/res.0/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "/m_down3/m_down3.0/res/res.1/Relu",
+      "type": "Relu"
+    },
+    {
+      "name": "m_down3.0.res.2.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_down3/m_down3.0/res/res.2/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "/m_down3/m_down3.0/Add",
+      "type": "Add"
+    },
+    {
+      "name": "m_down3.1.res.0.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_down3/m_down3.1/res/res.0/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "/m_down3/m_down3.1/res/res.1/Relu",
+      "type": "Relu"
+    },
+    {
+      "name": "m_down3.1.res.2.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_down3/m_down3.1/res/res.2/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "/m_down3/m_down3.1/Add",
+      "type": "Add"
+    },
+    {
+      "name": "m_down3.2.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_down3/m_down3.2/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "m_body.0.res.0.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_body/m_body.0/res/res.0/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "/m_body/m_body.0/res/res.1/Relu",
+      "type": "Relu"
+    },
+    {
+      "name": "m_body.0.res.2.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_body/m_body.0/res/res.2/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "/m_body/m_body.0/Add",
+      "type": "Add"
+    },
+    {
+      "name": "m_body.1.res.0.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_body/m_body.1/res/res.0/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "/m_body/m_body.1/res/res.1/Relu",
+      "type": "Relu"
+    },
+    {
+      "name": "m_body.1.res.2.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_body/m_body.1/res/res.2/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "/m_body/m_body.1/Add",
+      "type": "Add"
+    },
+    {
+      "name": "/Add",
+      "type": "Add"
+    },
+    {
+      "name": "m_up3.0.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_up3/m_up3.0/ConvTranspose",
+      "type": "ConvolutionBackpropData"
+    },
+    {
+      "name": "m_up3.1.res.0.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_up3/m_up3.1/res/res.0/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "/m_up3/m_up3.1/res/res.1/Relu",
+      "type": "Relu"
+    },
+    {
+      "name": "m_up3.1.res.2.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_up3/m_up3.1/res/res.2/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "/m_up3/m_up3.1/Add",
+      "type": "Add"
+    },
+    {
+      "name": "m_up3.2.res.0.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_up3/m_up3.2/res/res.0/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "/m_up3/m_up3.2/res/res.1/Relu",
+      "type": "Relu"
+    },
+    {
+      "name": "m_up3.2.res.2.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_up3/m_up3.2/res/res.2/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "/m_up3/m_up3.2/Add",
+      "type": "Add"
+    },
+    {
+      "name": "/Add_1",
+      "type": "Add"
+    },
+    {
+      "name": "m_up2.0.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_up2/m_up2.0/ConvTranspose",
+      "type": "ConvolutionBackpropData"
+    },
+    {
+      "name": "m_up2.1.res.0.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_up2/m_up2.1/res/res.0/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "/m_up2/m_up2.1/res/res.1/Relu",
+      "type": "Relu"
+    },
+    {
+      "name": "m_up2.1.res.2.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_up2/m_up2.1/res/res.2/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "/m_up2/m_up2.1/Add",
+      "type": "Add"
+    },
+    {
+      "name": "m_up2.2.res.0.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_up2/m_up2.2/res/res.0/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "/m_up2/m_up2.2/res/res.1/Relu",
+      "type": "Relu"
+    },
+    {
+      "name": "m_up2.2.res.2.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_up2/m_up2.2/res/res.2/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "/m_up2/m_up2.2/Add",
+      "type": "Add"
+    },
+    {
+      "name": "/Add_2",
+      "type": "Add"
+    },
+    {
+      "name": "m_up1.0.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_up1/m_up1.0/ConvTranspose",
+      "type": "ConvolutionBackpropData"
+    },
+    {
+      "name": "m_up1.1.res.0.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_up1/m_up1.1/res/res.0/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "/m_up1/m_up1.1/res/res.1/Relu",
+      "type": "Relu"
+    },
+    {
+      "name": "m_up1.1.res.2.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_up1/m_up1.1/res/res.2/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "/m_up1/m_up1.1/Add",
+      "type": "Add"
+    },
+    {
+      "name": "m_up1.2.res.0.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_up1/m_up1.2/res/res.0/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "/m_up1/m_up1.2/res/res.1/Relu",
+      "type": "Relu"
+    },
+    {
+      "name": "m_up1.2.res.2.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "/m_up1/m_up1.2/res/res.2/Conv",
+      "type": "Convolution"
+    },
+    {
+      "name": "/m_up1/m_up1.2/Add",
+      "type": "Add"
+    },
+    {
+      "name": "/Add_3",
+      "type": "Add"
+    },
+    {
+      "name": "m_tail.weight",
+      "type": "Constant"
+    },
+    {
+      "name": "output",
+      "type": "Convolution"
+    },
+    {
+      "name": "output/sink_port_0",
+      "type": "Result"
+    }
+  ],
+  "query_model": {
+    "/Add": "CPU",
+    "/Add_1": "CPU",
+    "/Add_2": "CPU",
+    "/Add_3": "CPU",
+    "/m_body/m_body.0/Add": "CPU",
+    "/m_body/m_body.0/res/res.0/Conv": "CPU",
+    "/m_body/m_body.0/res/res.1/Relu": "CPU",
+    "/m_body/m_body.0/res/res.2/Conv": "CPU",
+    "/m_body/m_body.1/Add": "CPU",
+    "/m_body/m_body.1/res/res.0/Conv": "CPU",
+    "/m_body/m_body.1/res/res.1/Relu": "CPU",
+    "/m_body/m_body.1/res/res.2/Conv": "CPU",
+    "/m_down1/m_down1.0/Add": "CPU",
+    "/m_down1/m_down1.0/res/res.0/Conv": "CPU",
+    "/m_down1/m_down1.0/res/res.1/Relu": "CPU",
+    "/m_down1/m_down1.0/res/res.2/Conv": "CPU",
+    "/m_down1/m_down1.1/Add": "CPU",
+    "/m_down1/m_down1.1/res/res.0/Conv": "CPU",
+    "/m_down1/m_down1.1/res/res.1/Relu": "CPU",
+    "/m_down1/m_down1.1/res/res.2/Conv": "CPU",
+    "/m_down1/m_down1.2/Conv": "CPU",
+    "/m_down2/m_down2.0/Add": "CPU",
+    "/m_down2/m_down2.0/res/res.0/Conv": "CPU",
+    "/m_down2/m_down2.0/res/res.1/Relu": "CPU",
+    "/m_down2/m_down2.0/res/res.2/Conv": "CPU",
+    "/m_down2/m_down2.1/Add": "CPU",
+    "/m_down2/m_down2.1/res/res.0/Conv": "CPU",
+    "/m_down2/m_down2.1/res/res.1/Relu": "CPU",
+    "/m_down2/m_down2.1/res/res.2/Conv": "CPU",
+    "/m_down2/m_down2.2/Conv": "CPU",
+    "/m_down3/m_down3.0/Add": "CPU",
+    "/m_down3/m_down3.0/res/res.0/Conv": "CPU",
+    "/m_down3/m_down3.0/res/res.1/Relu": "CPU",
+    "/m_down3/m_down3.0/res/res.2/Conv": "CPU",
+    "/m_down3/m_down3.1/Add": "CPU",
+    "/m_down3/m_down3.1/res/res.0/Conv": "CPU",
+    "/m_down3/m_down3.1/res/res.1/Relu": "CPU",
+    "/m_down3/m_down3.1/res/res.2/Conv": "CPU",
+    "/m_down3/m_down3.2/Conv": "CPU",
+    "/m_head/Conv": "CPU",
+    "/m_up1/m_up1.0/ConvTranspose": "CPU",
+    "/m_up1/m_up1.1/Add": "CPU",
+    "/m_up1/m_up1.1/res/res.0/Conv": "CPU",
+    "/m_up1/m_up1.1/res/res.1/Relu": "CPU",
+    "/m_up1/m_up1.1/res/res.2/Conv": "CPU",
+    "/m_up1/m_up1.2/Add": "CPU",
+    "/m_up1/m_up1.2/res/res.0/Conv": "CPU",
+    "/m_up1/m_up1.2/res/res.1/Relu": "CPU",
+    "/m_up1/m_up1.2/res/res.2/Conv": "CPU",
+    "/m_up2/m_up2.0/ConvTranspose": "CPU",
+    "/m_up2/m_up2.1/Add": "CPU",
+    "/m_up2/m_up2.1/res/res.0/Conv": "CPU",
+    "/m_up2/m_up2.1/res/res.1/Relu": "CPU",
+    "/m_up2/m_up2.1/res/res.2/Conv": "CPU",
+    "/m_up2/m_up2.2/Add": "CPU",
+    "/m_up2/m_up2.2/res/res.0/Conv": "CPU",
+    "/m_up2/m_up2.2/res/res.1/Relu": "CPU",
+    "/m_up2/m_up2.2/res/res.2/Conv": "CPU",
+    "/m_up3/m_up3.0/ConvTranspose": "CPU",
+    "/m_up3/m_up3.1/Add": "CPU",
+    "/m_up3/m_up3.1/res/res.0/Conv": "CPU",
+    "/m_up3/m_up3.1/res/res.1/Relu": "CPU",
+    "/m_up3/m_up3.1/res/res.2/Conv": "CPU",
+    "/m_up3/m_up3.2/Add": "CPU",
+    "/m_up3/m_up3.2/res/res.0/Conv": "CPU",
+    "/m_up3/m_up3.2/res/res.1/Relu": "CPU",
+    "/m_up3/m_up3.2/res/res.2/Conv": "CPU",
+    "input": "CPU",
+    "m_body.0.res.0.weight": "CPU",
+    "m_body.0.res.2.weight": "CPU",
+    "m_body.1.res.0.weight": "CPU",
+    "m_body.1.res.2.weight": "CPU",
+    "m_down1.0.res.0.weight": "CPU",
+    "m_down1.0.res.2.weight": "CPU",
+    "m_down1.1.res.0.weight": "CPU",
+    "m_down1.1.res.2.weight": "CPU",
+    "m_down1.2.weight": "CPU",
+    "m_down2.0.res.0.weight": "CPU",
+    "m_down2.0.res.2.weight": "CPU",
+    "m_down2.1.res.0.weight": "CPU",
+    "m_down2.1.res.2.weight": "CPU",
+    "m_down2.2.weight": "CPU",
+    "m_down3.0.res.0.weight": "CPU",
+    "m_down3.0.res.2.weight": "CPU",
+    "m_down3.1.res.0.weight": "CPU",
+    "m_down3.1.res.2.weight": "CPU",
+    "m_down3.2.weight": "CPU",
+    "m_head.weight": "CPU",
+    "m_tail.weight": "CPU",
+    "m_up1.0.weight": "CPU",
+    "m_up1.1.res.0.weight": "CPU",
+    "m_up1.1.res.2.weight": "CPU",
+    "m_up1.2.res.0.weight": "CPU",
+    "m_up1.2.res.2.weight": "CPU",
+    "m_up2.0.weight": "CPU",
+    "m_up2.1.res.0.weight": "CPU",
+    "m_up2.1.res.2.weight": "CPU",
+    "m_up2.2.res.0.weight": "CPU",
+    "m_up2.2.res.2.weight": "CPU",
+    "m_up3.0.weight": "CPU",
+    "m_up3.1.res.0.weight": "CPU",
+    "m_up3.1.res.2.weight": "CPU",
+    "m_up3.2.res.0.weight": "CPU",
+    "m_up3.2.res.2.weight": "CPU",
+    "output": "CPU",
+    "output/sink_port_0": "CPU"
+  },
+  "not_reported_by_query": [],
+  "compile_ms": 101.88875300082145,
+  "execution_devices": [
+    "CPU"
+  ],
+  "compile_config": {
+    "PERFORMANCE_HINT": "LATENCY",
+    "INFERENCE_PRECISION_HINT": "f32"
+  },
+  "correctness": {
+    "reference": "same model on explicit CPU, f32 inference hint",
+    "atol": 1e-06,
+    "rtol": 1e-06,
+    "outputs": [
+      {
+        "index": 0,
+        "shape": [
+          1,
+          3,
+          64,
+          64
+        ],
+        "dtype": "float16",
+        "max_abs_error": 0.0,
+        "mean_abs_error": 0.0,
+        "allclose": true
+      }
+    ],
+    "task_quality": false,
+    "temporal_quality": false
+  },
+  "latency_samples_ms": [
+    2.580682999905548,
+    2.0334720011305762,
+    2.1949330002826173,
+    1.5593209991493495,
+    2.5435619991185376
+  ],
+  "latency": {
+    "samples": 5,
+    "mean_ms": 2.1823941999173257,
+    "p50_ms": 2.1949330002826173,
+    "p95_ms": 2.573258799748146,
+    "p99_ms": 2.5791981598740676,
+    "max_ms": 2.580682999905548,
+    "sequential_model_calls_per_second": 458.21236146883194,
+    "scope": "synchronous inference + host tensor input/output copy, one tensor repeated",
+    "browser_fps": null,
+    "restoration_quality_verified": false,
+    "power_watts": null,
+    "zero_copy": false
+  },
+  "elapsed_wall_ms": 514.7704869996232
+}

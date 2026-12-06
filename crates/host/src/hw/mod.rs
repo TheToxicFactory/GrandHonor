@@ -33,6 +33,7 @@ pub mod night_mode;
 pub mod power;
 pub mod privacy_watch;
 pub mod sensors;
+mod sensor_values;
 pub mod smart_charge;
 pub mod storage;
 pub mod touchpad;

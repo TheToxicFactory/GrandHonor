@@ -200,6 +200,12 @@ public static class GrandHonorPanelSmoke {
             Save-Summary
         }
     }
+    if ($overall -eq 'passed') {
+        $interaction = & (Join-Path $PSScriptRoot 'panel_interactions.ps1') -PanelPath $panelFile -OutputDirectory $outputPath -TimeoutSeconds $TimeoutSeconds
+        $results.Add($interaction)
+        if ($interaction.status -ne 'passed') { $overall = 'failed' }
+        Save-Summary
+    }
 } catch {
     if ($overall -ne 'blocked') { $overall = 'failed' }
     $summary.error = $_.Exception.Message

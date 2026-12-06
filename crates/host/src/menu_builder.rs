@@ -119,7 +119,7 @@ impl MenuBuilder {
         };
         let mut state = state;
         grandhonor_core::ui_state::assign_control_keys(&mut state.items);
-        if let Some((text, error)) = PANEL_NOTICE.lock().ok().and_then(|mut s| s.take()) {
+        if let Some((text, error)) = take_panel_notice() {
             state.notice = Some(text);
             state.notice_is_error = error;
         }
@@ -315,7 +315,7 @@ pub fn build_panel_snapshot(ctx: &HostContext) -> (PanelState, HashMap<u32, Acti
     {
         let selected = settings::tray_metrics();
         let mut pins = power.add_container("", "metric-pins");
-        for (index, key) in ["cpu_temp", "battery_temp", "fans"].into_iter().enumerate() {
+        for (index, key) in crate::tray_metrics::KEYS.into_iter().enumerate() {
             let bit = 1 << index;
             let update = ctx.on_update_tray_icon.clone();
             pins.add_command_ex(
@@ -333,12 +333,24 @@ pub fn build_panel_snapshot(ctx: &HostContext) -> (PanelState, HashMap<u32, Acti
         }
     }
     build_power_profile_section(&mut power);
-    power.add_separator();
-    build_battery_section(&mut power);
-    power.add_separator();
-    build_presets_section(&mut power);
-    build_night_section(&mut power);
-    build_app_profiles_section(&mut power);
+    {
+        let mut charge = power.add_submenu_ex(
+            t("Заряд батареи", "Battery charging", "电池充电"),
+            Some(t("Постоянный лимит, заряд до 100% один раз и уведомления", "Charge limit, a one-time full charge and notices", "充电上限、单次充满与通知")),
+            None, Some("collection"),
+        );
+        build_battery_section(&mut charge);
+    }
+    {
+        let mut automatic = power.add_submenu_ex(
+            t("Автоматическое переключение", "Automatic changes", "自动切换"),
+            Some(t("Что менять при подключении зарядки, ночью и при запуске программ", "Choose what changes with the charger, at night and when apps run", "选择接通电源、夜间和应用运行时的行为")),
+            None, Some("collection"),
+        );
+        build_presets_section(&mut automatic);
+        build_night_section(&mut automatic);
+        build_app_profiles_section(&mut automatic);
+    }
     build_app_energy_section(&mut power);
 
     // 2. Display: refresh rate and HONOR's Display & Eye Comfort modes.
@@ -368,17 +380,9 @@ pub fn build_panel_snapshot(ctx: &HostContext) -> (PanelState, HashMap<u32, Acti
     build_display_filter_section(&mut screen);
     build_clarity_section(&mut screen);
     build_oled_section(&mut screen, ctx.on_update_tray_icon.clone());
-    // Video options in one place: the Intel driver's for Windows players, and the browser's.
-    if !crate::hw::video::supported().is_empty() || crate::browser_vsr::available() {
-        let mut video = screen.add_submenu_ex(
-            t("Видео", "Video", "视频"),
-            Some(t("Улучшение видео в плеерах и браузере", "Better video in players and the browser", "增强播放器和浏览器中的视频")),
-            None,
-            Some("collection"),
-        );
-        build_video_section(&mut video);
-        build_browser_video_section(&mut video);
-    }
+    // The requested UI no longer exposes Intel post-processing (sharpness, denoise,
+    // contrast and skin tone). It also avoids probing those driver features per snapshot.
+    build_browser_video_section(&mut screen);
 
     // 3. Keyboard
     let mut kb = root.add_submenu(
@@ -716,8 +720,8 @@ fn build_app_profiles_section(menu: &mut SubMenu<'_>) {
         t("Программы", "Programs", "程序"),
         None, false, false,
         Some(t(
-            "Выбранная программа запрашивает профиль «Быстрый» и максимальную частоту экрана",
-            "A selected program requests Fast and the highest refresh rate",
+            "Выбранная программа запрашивает профиль «Производительность» и максимальную частоту экрана",
+            "A selected program requests Performance and the highest refresh rate",
             "所选程序运行时请求快速配置和最高刷新率",
         )),
     );
@@ -782,22 +786,22 @@ fn build_app_energy_section(menu: &mut SubMenu<'_>) {
         t("Считаю…", "Counting…", "统计中…")
     } else {
         match &cached {
-            Some(Ok(apps)) if !apps.is_empty() => t("За последние 24 часа", "Last 24 hours", "最近 24 小时"),
+            Some(Ok(apps)) if !apps.is_empty() => t("24 ч по последним данным Windows", "24 h in the latest Windows data", "Windows 最新数据中的 24 小时"),
             Some(Ok(_)) => t("Данных пока нет", "No data yet", "暂无数据"),
             Some(Err(_)) => t("Не удалось посчитать", "Could not count", "无法统计"),
             None => t("Какие программы тратят заряд", "Which apps use the battery", "哪些应用耗电"),
         }
     };
-    let mut page = menu.add_submenu_ex(t("Расход за день", "Battery use today", "今日耗电"), Some(summary), None, Some("collection"));
+    let mut page = menu.add_submenu_ex(t("Расход программ", "App energy use", "应用耗电"), Some(summary), None, Some("collection"));
     match &cached {
         Some(Ok(apps)) if !apps.is_empty() => {
             page.add_item(
                 t("Программы", "Apps", "应用"),
                 None, false, false,
                 Some(t(
-                    "Доля заряда, которую потратила программа за последние 24 часа",
-                    "Share of the energy each app used in the last 24 hours",
-                    "最近 24 小时内各应用消耗电量的占比",
+                    "Доли энергии среди показанных программ по журналу Windows SRUM. Окно 24 ч заканчивается последней записью; журнал может отставать. Это не текущие ватты.",
+                    "Energy shares among the apps shown, from Windows SRUM. The 24-hour window ends at its newest record and may lag behind. These are not live watts.",
+                    "显示应用在 Windows SRUM 记录中的能耗占比。24 小时窗口截至最新记录，数据可能延迟；不是实时功率。",
                 )),
             );
             // Windows' own accounting entries, not programs the user can act on.
@@ -836,15 +840,15 @@ fn build_night_section(menu: &mut SubMenu<'_>) {
     let enabled = settings::night_mode_enabled();
     let (from, to) = settings::night_mode_hours();
     menu.add_command_ex(
-        t("Тихие ночи", "Quiet nights", "安静夜间"),
+        t("Ночной профиль", "Night profile", "夜间配置"),
         Some(Box::new(move || {
             settings::set_night_mode_enabled(!enabled);
             crate::hw::night_mode::poke();
         })),
         Some(t(
-            "По расписанию включает «Тихий». Ручной выбор действует до конца сценария или смены питания",
-            "Schedules Quiet. A manual choice lasts until the scenario ends or the power source changes",
-            "按时段启用安静配置。手动选择持续到场景结束或电源切换",
+            "По расписанию выбирает «Экономия». Ручной выбор действует до конца сценария или смены питания",
+            "Schedules Saver. A manual choice lasts until the scenario ends or the power source changes",
+            "按时段选择节能配置。手动选择持续到场景结束或电源切换",
         )),
         None, Some("switch"), true, enabled,
     );
@@ -887,23 +891,32 @@ fn build_power_profile_section(menu: &mut SubMenu<'_>) {
             "Selecting a profile links Windows, the processor and HONOR mode",
             "选择配置会联动 Windows、处理器与 HONOR 模式",
         )));
-    menu.add_item(t("Режим", "Mode", "模式"), None, false, false, Some(&help));
     let current = applied.map(|s| s.profile).or_else(|| source.and_then(power::saved_or_current));
-    let mut segment = menu.add_container("", "segment");
+    let summary = current.map_or_else(|| help.clone(), |profile| format!("{} · {source_label}", profile.label()));
+    let mut profiles = menu.add_submenu_ex(
+        t("Профиль производительности", "Performance profile", "性能配置"),
+        Some(&summary), None, Some("collection"),
+    );
+    profiles.add_item(
+        t("Выберите подходящий режим", "Choose a mode for your work", "选择适合的模式"), None, false, false,
+        Some(&help),
+    );
     for profile in power::Profile::ALL {
-        segment.add_command_ex(
+        profiles.add_command_ex(
             profile.label(),
             Some(Box::new(move || match power::choose(profile) {
                 Ok(status) => show_power_result(status),
                 Err(err) => show_error_box(&err),
             })),
-            None, None, Some("pill"), source.is_some(), current == Some(profile),
+            Some(profile.description()),
+            (current == Some(profile)).then(|| t("Выбран", "Selected", "已选择")),
+            Some("profile-choice"), source.is_some(), current == Some(profile),
         );
+        profiles.set_last_key(&format!("power-profile:{}", profile as u32));
     }
-    drop(segment);
-    let mut actual = menu.add_submenu_ex(
-        t("Применённые параметры", "Applied parameters", "已应用参数"),
-        Some(t("Результат последней попытки применения и ограничения оборудования", "The last application result and hardware limitations", "上次应用结果及硬件限制")),
+    let mut actual = profiles.add_submenu_ex(
+        t("Результат и восстановление", "Result and recovery", "结果与恢复"),
+        Some(t("Что подтвердили Windows и оборудование; повтор незавершённых настроек", "What Windows and the hardware confirmed; retry unfinished changes", "Windows 与硬件确认的结果，以及重试未完成的更改")),
         None, Some("info"),
     );
     actual.add_item(source_label, None, false, false, None);
@@ -915,6 +928,16 @@ fn build_power_profile_section(menu: &mut SubMenu<'_>) {
         }
     } else {
         actual.add_item(t("Результат пока неизвестен", "Result not available yet", "暂无应用结果"), None, false, false, None);
+    }
+    {
+        let mut parameters = actual.add_submenu_ex(
+            t("Параметры процессора", "Processor parameters", "处理器参数"),
+            Some(t("Текущая схема Windows и доступные ограничения", "The current Windows scheme and available limits", "当前 Windows 方案与可用限制")),
+            None, Some("info"),
+        );
+        for (name, value) in power::applied_parameters() {
+            parameters.add_item(&name, None, false, false, Some(&value));
+        }
     }
     if crate::hw::battery_alerts::restore_pending() {
         actual.add_command_ex(
@@ -1566,29 +1589,42 @@ fn build_hdr_section(menu: &mut SubMenu<'_>) {
     page.add_item(t("Обычное изображение", "SDR content", "SDR 内容"), None, false, false, None);
     let gamma = crate::hw::hdr_tone::enabled();
     page.add_command_ex(
-        t("Гамма 2.2 для обычного изображения", "Gamma 2.2 for SDR content", "SDR 内容使用 Gamma 2.2"),
+        t("Более тёмные тени · гамма 2.2", "Darker shadows · gamma 2.2", "加深暗部 · Gamma 2.2"),
         Some(Box::new(move || {
             if let Err(err) = crate::hw::hdr_tone::set_enabled(!gamma) {
                 show_error_box(&err);
             }
         })),
         Some(t(
-            "Обычные программы и видео без выцветших теней. Профиль экрана Windows, только пока включено",
-            "Regular apps and videos without washed-out shadows. A Windows display profile, only while on",
-            "普通应用和视频的暗部不再发灰。仅在开启时使用 Windows 显示配置文件",
+            "Экспериментальная тоновая коррекция поверх установленной HDR-калибровки. Делает тени темнее и может изменить HDR-контент. Это предпочтение изображения, а не измерение точности экрана",
+            "Experimental tone adjustment on top of an installed HDR calibration. Darkens shadows and can affect HDR content too. This is a picture preference, not a measured display calibration",
+            "基于已安装 HDR 校准的实验性色调调整。加深暗部，也可能改变 HDR 内容。这是画面偏好设置，并非实测显示校准",
         )),
-        None, Some("switch"), true, gamma,
+        None, Some("switch"), gamma || (state.active && crate::hw::hdr_tone::calibration_available()), gamma,
     );
+    let tone_error = crate::hw::hdr_tone::recovery_status();
+    if let Some(error) = &tone_error {
+        page.add_command_ex(t("Цветовой профиль требует внимания", "Colour profile needs attention", "颜色配置需要处理"),
+            None, Some(error), None, Some("banner"), false, false);
+    }
+    if tone_error.is_some() || (!gamma && (settings::hdr_gamma_profile().is_some() || settings::hdr_gamma_base().is_some())) {
+        page.add_command_ex(t("Повторить изменение профиля", "Retry the profile change", "重试配置更改"),
+            Some(Box::new(crate::hw::hdr_tone::retry_pending)),
+            Some(t("Повторяет выбранное состояние. При выключенной коррекции восстанавливает прежнюю калибровку, сохраняя внешние изменения", "Retries the requested state. When correction is off, restores the previous calibration while preserving external changes", "重试所选状态。关闭校正时恢复之前的校准，并保留外部更改")),
+            None, Some("card"), true, false);
+        page.set_last_key("hdr-tone-recovery");
+    }
     if state.active {
         if let Some(white) = crate::hw::hdr_tone::sdr_white_nits() {
             use crate::hw::hdr_tone::{WHITE_MAX, WHITE_MIN, WHITE_STEP};
             page.add_item(
-                t("Яркость обычного изображения", "SDR content brightness", "SDR 内容亮度"),
+                t("Яркость SDR при HDR", "SDR brightness in HDR", "HDR 下的 SDR 亮度"),
                 None, false, false,
-                Some(&format!("{white} {}", t("нит", "nits", "尼特"))),
+                Some(t("Уровень белого, заданный Windows. Меняется при перетаскивании; это не измерение яркости матрицы", "The white level requested by Windows. Updates while dragging; it is not a measurement of panel luminance", "Windows 请求的白电平。拖动时更新，并非面板亮度的实测值")),
             );
             let nearest = (white.clamp(WHITE_MIN, WHITE_MAX) - WHITE_MIN + WHITE_STEP / 2) / WHITE_STEP * WHITE_STEP + WHITE_MIN;
-            let mut slider = page.add_container("", "slider");
+            let mut slider = page.add_submenu_ex("", None,
+                Some(&format!("{white} {}", t("нит", "nits", "尼特"))), Some("slider-live"));
             for nits in (WHITE_MIN..=WHITE_MAX).step_by(WHITE_STEP as usize) {
                 let label = match nits {
                     WHITE_MIN => t("Темнее", "Dimmer", "较暗"),
@@ -1598,11 +1634,13 @@ fn build_hdr_section(menu: &mut SubMenu<'_>) {
                 slider.add_command_ex(
                     label,
                     Some(Box::new(move || {
-                        if let Err(err) = crate::hw::hdr_tone::set_sdr_white_nits(nits) {
+                        let result = if live_slider_preview() { crate::hw::hdr_tone::preview_sdr_white_nits(nits) }
+                            else { crate::hw::hdr_tone::set_sdr_white_nits(nits) };
+                        if let Err(err) = result {
                             show_error_box(&err);
                         }
                     })),
-                    None, None, None, true, nearest == nits,
+                    None, Some(&format!("{nits} {}", t("нит", "nits", "尼特"))), None, true, nearest == nits,
                 );
                 slider.set_last_key(&nits.to_string());
             }
@@ -1772,9 +1810,9 @@ fn build_clarity_section(menu: &mut SubMenu<'_>) {
         Some(if hdr {
             t("Приостановлен, пока включён HDR", "Paused while HDR is on", "HDR 开启时暂停")
         } else {
-            t("Плотнее тени и ярче светлые места на всём экране. Как в меню монитора: без нагрузки на процессор и видеокарту",
-              "Deeper shadows and brighter highlights on the whole screen. Like a monitor's own menu: no load on the processor or graphics",
-              "全屏阴影更深、亮部更亮。如同显示器菜单：不占用处理器和显卡")
+            t("Меняет тоновую кривую встроенного экрана через таблицу гаммы Windows. При HDR приостанавливается",
+              "Changes the built-in display's tone curve through the Windows gamma table. Paused while HDR is active",
+              "通过 Windows Gamma 表更改内置屏幕色调曲线。HDR 启用时暂停")
         }),
     );
     let mut seg = menu.add_container("", "segment");
@@ -1816,9 +1854,9 @@ fn build_display_filter_section(menu: &mut SubMenu<'_>) {
                 "面板原生色域：鲜艳饱和",
             ),
             ColorProfile::Srgb => t(
-                "Точные цвета встроенного экрана для интернета, фото и офиса",
-                "Accurate colours on the built-in screen for the web, photos and office work",
-                "内置屏幕上适合网页、照片与办公的准确色彩",
+                "Преобразование к sRGB по данным модели экрана. Точность конкретной панели не измерена",
+                "An sRGB transform based on display-model data. This panel's colour accuracy has not been measured",
+                "基于屏幕型号数据的 sRGB 转换。当前面板的色彩准确性尚未测量",
             ),
             ColorProfile::DisplayP3 => t(
                 "Широкий охват, как у экранов Apple (Display P3)",
@@ -2412,17 +2450,35 @@ pub(crate) fn confirmed(key: &str) -> bool {
 thread_local! {
     /// True on the panel's IPC thread while one of its actions runs.
     static IN_PANEL_ACTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LIVE_SLIDER_PREVIEW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The message the last panel action left (text, is error), shown once as a banner.
 static PANEL_NOTICE: Mutex<Option<(String, bool)>> = Mutex::new(None);
 
+pub fn take_panel_notice() -> Option<(String, bool)> {
+    PANEL_NOTICE.lock().ok().and_then(|mut slot| slot.take())
+}
+
+fn live_slider_preview() -> bool {
+    LIVE_SLIDER_PREVIEW.with(std::cell::Cell::get)
+}
+
 /// Runs a panel action so that its error and info messages go into the panel (a message box
 /// would take the focus and close the panel, or hide behind it).
-pub fn run_panel_action(action: &ActionFn) {
-    IN_PANEL_ACTION.with(|f| f.set(true));
+pub fn run_panel_action(action: &ActionFn, slider: Option<grandhonor_core::protocol::SliderPhase>) {
+    struct Restore(bool, bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            IN_PANEL_ACTION.with(|flag| flag.set(self.0));
+            LIVE_SLIDER_PREVIEW.with(|flag| flag.set(self.1));
+        }
+    }
+    let _restore = Restore(
+        IN_PANEL_ACTION.with(|flag| flag.replace(true)),
+        LIVE_SLIDER_PREVIEW.with(|flag| flag.replace(slider == Some(grandhonor_core::protocol::SliderPhase::Preview))),
+    );
     action();
-    IN_PANEL_ACTION.with(|f| f.set(false));
 }
 
 /// An error text for the user's language. Messages from Windows, WinHTTP, the task scheduler
@@ -2510,26 +2566,26 @@ fn build_browser_video_section(menu: &mut SubMenu<'_>) {
     let mut page = menu.add_submenu_ex(
         t("Видео в браузере", "Video in the browser", "浏览器视频"),
         Some(t(
-            "Нейросеть на видеокарте делает видео плавным до 60 или 120 кадров/с",
-            "A neural network on the graphics makes video smooth, up to 60 or 120 frames/s",
-            "显卡上的神经网络让视频流畅至 60 或 120 帧/秒",
+            "Запрашиваемые настройки экспериментального расширения. Выполнение, частота кадров и качество обработки в текущем браузере не подтверждены.",
+            "Requested settings for the experimental extension. Execution, frame rate and processing quality in this browser are unverified.",
+            "实验扩展的请求设置。当前浏览器中的实际执行、帧率和处理质量尚未验证。",
         )),
-        Some(if on { t("Вкл.", "On", "开") } else { t("Выкл.", "Off", "关") }),
+        Some(if on { t("Запрошено", "Requested", "已请求") } else { t("Выкл.", "Off", "关") }),
         Some("collection"),
     );
     page.add_command_ex(
-        t("Улучшать видео", "Enhance video", "增强视频"),
+        t("Запросить обработку", "Request processing", "请求处理"),
         Some(Box::new(|| settings::toggle_browser_vsr(1))),
-        Some(t("Видео с защитой от копирования и сайты, которые запрещают обработку, остаются без изменений",
-               "Copy-protected video and sites that forbid processing stay unchanged",
-               "受版权保护的视频和禁止处理的网站保持不变")),
+        Some(t("Сохраняет настройку расширения; наличие файлов не подтверждает обработку видео. Защита видео и ограничения сайта могут препятствовать работе.",
+               "Stores the extension preference; installed files do not establish active video processing. Protected video and site restrictions may prevent it.",
+               "保存扩展偏好；文件存在不代表视频正在处理。受保护的视频和网站限制可能阻止运行。")),
         None, Some("switch"), true, on,
     );
     page.add_item(
-        t("Плавность", "Smoothness", "流畅度"), None, false, false,
-        Some(t("Нейросеть RIFE на видеокарте достраивает промежуточные кадры. Видео, у которого кадров уже достаточно, не обрабатывается",
-               "The RIFE neural network on the graphics adds frames in between. Video that already has enough frames is left as it is",
-               "显卡上的 RIFE 神经网络生成中间帧。帧数已足够的视频不做处理")),
+        t("Запрашиваемая частота кадров", "Requested frame rate", "请求帧率"), None, false, false,
+        Some(t("Цель для расширения, а не измеренный результат. Фактическая интерполяция и доступный GPU-путь требуют отдельной проверки.",
+               "An extension target, not a measured result. Actual interpolation and GPU execution need separate verification.",
+               "扩展目标，不是测量结果。实际插帧和 GPU 执行需要单独验证。")),
     );
     let frames = if bits & 64 != 0 { 0 } else if bits & 512 != 0 { 120 } else { 60 };
     let mut seg = page.add_container("", "segment");
@@ -2540,22 +2596,22 @@ fn build_browser_video_section(menu: &mut SubMenu<'_>) {
     // (bit, title, help, the bit switches the feature off, needs the badge)
     let mut switches: Vec<(u32, &str, Option<&str>, bool, bool)> = vec![
         (1024, t("Экономить на батарее", "Save battery", "使用电池时节能"),
-            Some(t("Без зарядки — не больше 60 кадров/с и только для видео до 30 кадров/с",
-                   "Without the charger: at most 60 frames/s, and only for video up to 30 frames/s",
-                   "未接电源时：最多 60 帧/秒，且仅处理 30 帧/秒及以下的视频")), true, false),
+            Some(t("Запрашивает ограничение обработки при питании от батареи; экономия энергии не измерена.",
+                   "Requests reduced processing on battery; energy savings have not been measured.",
+                   "请求使用电池时减少处理；节能效果尚未测量。")), true, false),
         (2, t("Плашка VSR", "VSR badge", "VSR 标记"), Some(t("В правом верхнем углу видео", "In the video's top-right corner", "显示在视频右上角")), false, false),
         (4, t("Подробности на плашке", "Details on the badge", "在标记上显示详情"),
             Some(t("Размеры, кадры/с и время обработки", "Sizes, frame rate and processing time", "尺寸、帧率和处理用时")), false, true),
     ];
     if browser_vsr::npu_model_present() {
-        switches.insert(1, (16, t("Восстановление на NPU", "Restoration on the NPU", "NPU 修复"),
-            Some(t("Опыт: видео до 480p без блоков и лесенок. Нужен WebNN в браузере, запуск 15–30 с, только от зарядки",
-                   "Experimental: video up to 480p without blocks and jaggies. Needs WebNN in the browser, starts in 15–30 s, only on the charger",
-                   "实验功能：480p 及以下视频去除色块和锯齿。需要浏览器支持 WebNN，启动需 15–30 秒，仅在接通电源时")), false, false));
+        switches.insert(1, (16, t("Запросить NPU · опыт", "Request NPU · experimental", "请求 NPU · 实验"),
+            Some(t("Найдены файлы модели. Загрузка, совместимость WebNN, реальное выполнение на NPU и качество результата не подтверждены.",
+                   "Model files were found. Loading, WebNN compatibility, actual NPU execution and output quality are unverified.",
+                   "已发现模型文件。加载、WebNN 兼容性、实际 NPU 执行及输出质量尚未验证。")), false, false));
     }
     if npu && browser_vsr::npu_model_present() {
         switches.push((8, t("Сравнить с оригиналом", "Compare with the original", "与原始画面对比"),
-            Some(t("Слева оригинал, справа результат NPU", "Original on the left, NPU result on the right", "左侧为原始画面，右侧为 NPU 结果")), false, false));
+            Some(t("Запрашивает режим сравнения в расширении; выполнение обработки не подтверждает.", "Requests the extension comparison view; this does not confirm processing.", "请求扩展对比视图；不代表处理已执行。")), false, false));
     }
     for (bit, title, help, inverted, needs_badge) in switches {
         page.add_command_ex(
@@ -2584,70 +2640,6 @@ fn build_browser_video_section(menu: &mut SubMenu<'_>) {
             })),
             None, None, Some("card"), installed, false,
         );
-    }
-}
-
-fn build_video_section(menu: &mut SubMenu<'_>) {
-    use crate::hw::video::{self, Feature, Level};
-    let features = video::supported();
-    if features.is_empty() {
-        return;
-    }
-    menu.add_separator();
-    menu.add_item(
-        t("Видео", "Video", "视频"),
-        None, false, false,
-        Some(t(
-            "Драйвер Intel улучшает видео в плеерах Windows (не в браузерах); настройки хранит сам драйвер",
-            "The Intel driver improves video in Windows players (not in browsers); it keeps these settings itself",
-            "Intel 驱动会增强 Windows 播放器中的视频（浏览器除外）；设置由驱动自行保存",
-        )),
-    );
-    let off = t("Выкл.", "Off", "关");
-    for feature in features {
-        // (title, choices: label, enabled, level, automatic)
-        let (title, choices): (&str, Vec<(&'static str, bool, u32, bool)>) = match feature {
-            Feature::Sharpness => (
-                t("Резкость", "Sharpness", "锐度"),
-                vec![(off, false, 0, false), (t("Мягкая", "Soft", "柔和"), true, 20, false), (t("Обычная", "Normal", "标准"), true, 44, false), (t("Сильная", "Strong", "强"), true, 64, false)],
-            ),
-            Feature::NoiseReduction => (
-                t("Шумоподавление", "Noise reduction", "降噪"),
-                vec![(off, false, 0, false), (t("Авто", "Auto", "自动"), true, 32, true), (t("Слабое", "Light", "轻度"), true, 16, false), (t("Сильное", "Strong", "强"), true, 48, false)],
-            ),
-            Feature::AdaptiveContrast => (
-                t("Контраст", "Contrast", "对比度"),
-                vec![(off, false, 0, false), (t("Слабый", "Light", "轻度"), true, 3, false), (t("Обычный", "Normal", "标准"), true, 5, false), (t("Сильный", "Strong", "强"), true, 9, false)],
-            ),
-            Feature::SkinTone => (
-                t("Тон кожи", "Skin tone", "肤色"),
-                vec![(off, false, 0, false), (t("Обычный", "Normal", "标准"), true, 3, false), (t("Сильный", "Strong", "强"), true, 7, false)],
-            ),
-        };
-        let current = video::get(feature);
-        // The choice nearest to what the driver applies is shown as selected.
-        let selected = current.map(|c| {
-            choices
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, (_, enabled, value, auto))| {
-                    if *enabled != c.enabled || (*auto && !c.auto) { u32::MAX } else { value.abs_diff(c.value) }
-                })
-                .map_or(0, |(i, _)| i)
-        });
-        menu.add_item(title, None, false, false, None);
-        let mut seg = menu.add_container("", "segment");
-        for (i, (label, enabled, value, auto)) in choices.into_iter().enumerate() {
-            let title = title.to_string();
-            seg.add_command_ex(
-                label,
-                Some(Box::new(move || match video::set(feature, Level { enabled, value, auto }) {
-                    Ok(()) => crate::osd::show(Icon::Display, &format!("{title}: {label}"), None),
-                    Err(err) => show_error_box(&err),
-                })),
-                None, None, Some("pill"), true, selected == Some(i),
-            );
-        }
     }
 }
 

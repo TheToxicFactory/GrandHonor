@@ -9,8 +9,13 @@ use std::time::Duration;
 
 static WORKER: OnceLock<Mutex<Option<Worker>>> = OnceLock::new();
 
-pub fn cap_celsius(profile: Profile) -> i32 {
-    match profile { Profile::Quiet => 50, Profile::Balanced => 60, Profile::Performance => 70, Profile::Maximum => 80 }
+pub fn cap_celsius(profile: Profile) -> Option<i32> {
+    match profile {
+        Profile::Quiet => Some(50), Profile::Balanced => Some(60), Profile::Performance => Some(70),
+        // Maximum must not turn turbo off at a normal sustained operating temperature.
+        // Processor/firmware thermal and electrical protections still govern the machine.
+        Profile::Maximum => None,
+    }
 }
 
 fn apply(target: Target, limit: u32) -> bool {

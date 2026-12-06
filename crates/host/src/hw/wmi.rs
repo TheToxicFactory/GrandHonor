@@ -414,16 +414,13 @@ pub fn read_battery_power_watts() -> Option<f64> {
     let _com = ComGuard::mta();
     let result = (|| -> Option<f64> {
         let services = connect_wmi(ROOT_WMI).ok()?;
-        let items = wmi_query(&services, "SELECT ChargeRate, DischargeRate FROM BatteryStatus WHERE Active = TRUE").ok()?;
-        let first = items.into_iter().next()?;
-        let rate = |property| {
-            get_prop_u64(&first, property)
-                .filter(|&value| value < u32::MAX as u64)
-                .map(|value| value as i64)
-        };
-        let charge = rate("ChargeRate")?;
-        let discharge = rate("DischargeRate")?;
-        Some((charge - discharge) as f64 / 1000.0)
+        let items = wmi_query(&services, "SELECT ChargeRate, DischargeRate, Charging, Discharging FROM BatteryStatus WHERE Active = TRUE").ok()?;
+        if items.is_empty() { return None; }
+        items.iter().try_fold(0.0, |sum, item| {
+            let flag = |name| get_prop_u64(item, name).and_then(|v| match v { 0 => Some(false), 1 => Some(true), _ => None });
+            super::sensor_values::battery_watts(get_prop_u64(item, "ChargeRate"), get_prop_u64(item, "DischargeRate"),
+                flag("Charging"), flag("Discharging")).map(|watts| sum + watts)
+        })
     })();
 
     if let Ok(mut guard) = cache.lock() {

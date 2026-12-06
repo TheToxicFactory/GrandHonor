@@ -113,7 +113,7 @@ When reporting a problem, attach **Drivers → Device check → System report**:
 
 ## Development and acceptance
 
-[Build](docs/development.md) · [Architecture](docs/architecture.md) · [Tests](docs/testing.md) · [Release procedure](docs/release.md) · [Stabilization status](docs/stabilization.ru.md)
+[Build](docs/development.md) · [Architecture](docs/architecture.md) · [Tests](docs/testing.md) · [Release procedure](docs/release.md) · [Stabilization status](docs/stabilization.ru.md) · [Power, UI, video and NFC review](docs/deep-review-2026-12-06.ru.md)
 
 The release link above continues to point to the published version. Changes on this branch are a stabilization candidate until its acceptance record is complete.
 

@@ -2,8 +2,10 @@
 //!
 //! One native messaging host, `com.grandhonor.vsr`, registered for Chrome and Edge under HKCU
 //! with its manifest next to the executable: the panel executable sends the extension's options
-//! from GrandHonor's settings (`BrowserVsr`). Video is processed inside the page (WebGPU); the
-//! earlier Intel layer over the player is no longer shipped. The uninstaller removes the keys.
+//! from GrandHonor's settings (`BrowserVsr`). This module implements a settings link only.
+//! The available repository/history does not include the extension or its model weights, so
+//! in-page WebGPU/WebNN processing is not verified by this code. The experimental Intel layer
+//! is not shipped either. The uninstaller removes the registration keys.
 
 use std::path::PathBuf;
 
@@ -66,8 +68,8 @@ pub fn extension_dir() -> Option<PathBuf> {
     dir.join("manifest.json").is_file().then_some(dir)
 }
 
-/// The NPU restoration model is part of this build (it is left out where its licence forbids
-/// redistribution).
+/// Compatibility file-presence check only. This does not discover an NPU, validate a model,
+/// establish redistribution rights, compile a graph or prove successful inference.
 pub fn npu_model_present() -> bool {
     extension_dir().is_some_and(|dir| dir.join("models").join("liveaction-webnn.bin").is_file())
 }

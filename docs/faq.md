@@ -15,7 +15,7 @@ Firmware controls require an elevated host; the panel runs with normal user righ
 
 ### How much does it use?
 
-The resident `GrandHonor.exe` continues running when the panel closes. The panel first hides and can remain in memory for up to a minute to reopen quickly, then exits. Hidden is therefore different from exited. CPU/RAM/GPU usage depends on the page, sensors, device and driver; earlier unqualified numerical estimates have been removed. The [measurement procedure](testing.md#resource-and-energy-measurement) records open/hidden/exited states separately. Temperature regulation can continue with the screen off; suspend and user resume are separate events.
+The resident `GrandHonor.exe` continues running when the panel closes. The panel first hides and can remain in memory for up to 15 seconds to reopen quickly, then exits. Hidden is therefore different from exited. CPU/RAM/GPU usage depends on the page, sensors, device and driver; earlier unqualified numerical estimates have been removed. The [measurement procedure](testing.md#resource-and-energy-measurement) records open/hidden/exited states separately. Temperature regulation can continue with the screen off; suspend and user resume are separate events.
 
 ### Why is HONOR Performance unavailable in Performance?
 Performance and Maximum request the firmware's performance mode when Windows accepts Performance, the charger is connected, the battery has at least 20 % and HUNTER is off. Open **Power → Applied settings** to see which changes were applied.

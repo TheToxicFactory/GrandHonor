@@ -1,0 +1,14 @@
+{
+  "source": "https://huggingface.co/seantempesta/remaster-drunet/resolve/018e7815aa8ef6e3eb6433d2572433d4f36e180e/drunet_student.onnx",
+  "revision": "018e7815aa8ef6e3eb6433d2572433d4f36e180e",
+  "declared_size": 2141385,
+  "actual_size": 2141385,
+  "declared_sha256": "b366ac68ed8e30a5d5a4db7776219ea3bd72929a81a53ef3b6f7e8fd0703206a",
+  "actual_sha256": "b366ac68ed8e30a5d5a4db7776219ea3bd72929a81a53ef3b6f7e8fd0703206a",
+  "sha256_matches": true,
+  "license_source": "https://huggingface.co/seantempesta/remaster-drunet/blob/018e7815aa8ef6e3eb6433d2572433d4f36e180e/README.md",
+  "license_declared": "MIT",
+  "purpose": "private CPU compatibility probe; no B390/NPU/quality benchmark",
+  "license_card_sha256": "bb23cae2304646aaacce38a61683e39f4b93e8efca0391fd012986dac69708e3",
+  "license_card_checked_at_pinned_revision": true
+}
