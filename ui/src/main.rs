@@ -28,7 +28,7 @@ fn window_hwnd(window: &Window) -> Option<isize> {
 }
 use serde::de::DeserializeOwned;
 use std::collections::{HashMap, HashSet, VecDeque};
-use grandhonor_core::ui_state::{assign_control_keys, resolve_command, find_control, place_at_edge, WorkArea, TaskbarEdge};
+use grandhonor_core::ui_state::{assign_control_keys, resolve_command, find_control, find_page, retain_page_path, place_at_edge, WorkArea, TaskbarEdge};
 use std::io::{self, Write};
 use std::mem::size_of;
 use std::sync::Arc;
@@ -152,6 +152,7 @@ impl Stabilizer {
 
 struct Panel {
     snapshot: Option<PanelState>,
+    /// Semantic page keys; captions come from the current snapshot.
     path: Vec<String>,
     busy: bool,
     polling: bool,
@@ -291,7 +292,10 @@ impl Drop for PanelReveal {
 const WARM_FOR: Duration = Duration::from_secs(60);
 
 impl Panel {
-    fn navigate(&mut self, path: Vec<String>) {
+    fn navigate(&mut self, mut path: Vec<String>) {
+        let Some(snapshot) = &self.snapshot else { return };
+        retain_page_path(&snapshot.items, &mut path);
+        if path.is_empty() { return; }
         if self.path != path {
             self.path = path;
             self.slider_active = false;
@@ -560,16 +564,15 @@ impl Panel {
             _ => snapshot.telemetry = self.stable.apply(snapshot.telemetry),
         }
         self.snapshot = Some(snapshot);
-        let renamed = self.selected().is_none();
-        while !self.path.is_empty() && self.selected().is_none() { self.path.pop(); }
-        if renamed && self.path.is_empty()
+        retain_page_path(&self.snapshot.as_ref().unwrap().items, &mut self.path);
+        if self.path.is_empty()
             && let Some(tab) = self.snapshot.as_ref().and_then(|s| s.items.iter().find(|item| item.kind == open_kind && open_kind.is_some())) {
-            self.path.push(tab.text.clone());
+            self.path.push(tab.key.clone());
         }
         if self.path.is_empty() && let Some(tab) = self.snapshot.as_ref().and_then(|s| {
             let wanted = std::env::var("GRANDHONOR_OPEN_TAB").ok();
             s.items.iter().find(|item| item.kind.is_some() && item.kind == wanted).or_else(|| s.items.first())
-        }) { self.path.push(tab.text.clone()); }
+        }) { self.path.push(tab.key.clone()); }
     }
 
     fn drain_pending(&mut self, cx: &mut Context<Self>) {
@@ -583,16 +586,16 @@ impl Panel {
     }
 
     fn tab_kind(&self) -> Option<String> {
-        let name = self.path.first()?;
+        let key = self.path.first()?;
         let items = &self.snapshot.as_ref()?.items;
-        items.iter().find(|item| &item.text == name)?.kind.clone()
+        find_page(items, key)?.kind.clone()
     }
 
     fn selected(&self) -> Option<&ControlItem> {
         let mut items = self.snapshot.as_ref()?.items.as_slice();
         let mut selected = None;
-        for name in &self.path {
-            let item = find_page(items, name)?;
+        for key in &self.path {
+            let item = find_page(items, key)?;
             selected = Some(item);
             items = item.children.as_deref().unwrap_or_default();
         }
@@ -600,31 +603,6 @@ impl Panel {
     }
 
 
-}
-
-/// The item a path step names. Containers without text (a two-column row, a segment) are
-/// transparent, so a page inside one is found too; and when a heading and a page share a
-/// text (the processor profile's "Plugged in" and the preset page "Plugged in"), the page
-/// with content wins over the heading.
-fn find_page<'a>(items: &'a [ControlItem], name: &str) -> Option<&'a ControlItem> {
-    fn collect<'a>(items: &'a [ControlItem], name: &str, out: &mut Vec<&'a ControlItem>) {
-        for item in items {
-            if item.text == name {
-                out.push(item);
-            } else if item.text.is_empty()
-                && let Some(children) = item.children.as_deref()
-            {
-                collect(children, name, out);
-            }
-        }
-    }
-    let mut found = Vec::new();
-    collect(items, name, &mut found);
-    found
-        .iter()
-        .copied()
-        .find(|item| item.children.as_ref().is_some_and(|c| !c.is_empty()))
-        .or_else(|| found.first().copied())
 }
 
 /// A `--name value` argument from the host's command line.
@@ -1154,6 +1132,7 @@ impl Motion {
 struct Ctx<'a> {
     palette: Palette,
     busy: bool,
+    path: &'a [String],
     motion: &'a Motion,
     /// Knob position of a slider being dragged.
     slider_drag: Option<f32>,
@@ -1268,6 +1247,7 @@ impl Render for Panel {
         let ctx = Ctx {
             palette,
             busy: self.busy || self.disconnected,
+            path: &self.path,
             motion: &self.motion,
             slider_drag: self.slider_drag,
             slider_bounds: self.slider_bounds.clone(),
@@ -1286,7 +1266,7 @@ impl Render for Panel {
         let selected_tab = snapshot
             .items
             .iter()
-            .position(|item| self.path.first() == Some(&item.text))
+            .position(|item| self.path.first() == Some(&item.key))
             .unwrap_or(0);
         let tab_from = self.tab_from.unwrap_or(selected_tab);
         let indicator_top = move |index: f32| index * (nav_item + NAV_GAP) + (nav_item - 16.0) / 2.0;
@@ -1310,7 +1290,7 @@ impl Render for Panel {
         );
         for (index, item) in snapshot.items.iter().enumerate() {
             let selected = index == selected_tab;
-            let name = item.text.clone();
+            let key = item.key.clone();
             let show_telemetry = item.kind.as_deref() == Some("battery");
             let entity = panel_entity.clone();
             let badge = item.badge.clone();
@@ -1318,13 +1298,13 @@ impl Render for Panel {
             nav_list = nav_list.child(
                 control(SharedString::from(format!("tab:{}", item.key)), palette, move |_, cx| {
                     let _ = entity.update(cx, |p, cx| {
-                        if p.path.first() != Some(&name) || p.path.len() > 1 {
+                        if p.path.first() != Some(&key) || p.path.len() > 1 {
                             p.tab_from = p.snapshot.as_ref().and_then(|s| {
-                                s.items.iter().position(|it| p.path.first() == Some(&it.text))
+                                s.items.iter().position(|it| p.path.first() == Some(&it.key))
                             });
                             p.tab_generation += 1;
                         }
-                        p.navigate(vec![name.clone()]);
+                        p.navigate(vec![key.clone()]);
                         if show_telemetry {
                             p.request(PANEL_TELEMETRY_COMMAND, cx);
                         }
@@ -1414,7 +1394,10 @@ impl Render for Panel {
         // Title of the page: the tab, or a breadcrumb into its pages (each part goes back).
         let mut crumbs = div().flex().items_center().gap(px(8.)).min_w_0();
         let depth = self.path.len();
-        for (level, part) in self.path.iter().enumerate() {
+        let mut crumb_items = snapshot.items.as_slice();
+        for (level, key) in self.path.iter().enumerate() {
+            let Some(page) = find_page(crumb_items, key) else { break };
+            crumb_items = page.children.as_deref().unwrap_or_default();
             let last = level + 1 == depth;
             let text = div()
                 .font_family(DISPLAY_FONT)
@@ -1422,18 +1405,17 @@ impl Render for Panel {
                 .line_height(px(36.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .truncate()
-                .child(part.clone());
+                .child(page.text.clone());
             if last {
                 crumbs = crumbs.child(div().min_w_0().child(text));
             } else {
                 let entity = panel_entity.clone();
+                let path = self.path[..=level].to_vec();
                 crumbs = crumbs
                     .child(
                         control(("crumb", level), palette, move |_, cx| {
                             let _ = entity.update(cx, |p, cx| {
-                                let mut path = p.path.clone();
-                                path.truncate(level + 1);
-                                p.navigate(path);
+                                p.navigate(path.clone());
                                 cx.notify();
                             });
                         })
@@ -1856,7 +1838,8 @@ fn render_row(item: &ControlItem, _index: usize, prefix: &str, ctx: &Ctx, cx: &C
     let action_key = item.key.clone();
     let key = item_key(prefix, item);
 
-    let name = item.text.clone();
+    let mut page_path = ctx.path.to_vec();
+    page_path.push(item.key.clone());
     let entity = cx.entity().downgrade();
     let interactive = nested || (action.is_some() && !ctx.busy);
     // A switch or action without a command is unavailable (for example in the portable copy):
@@ -1866,9 +1849,7 @@ fn render_row(item: &ControlItem, _index: usize, prefix: &str, ctx: &Ctx, cx: &C
         control(id, palette, move |_, cx| {
             let _ = entity.update(cx, |p, cx| {
                 if nested {
-                    let mut path = p.path.clone();
-                    path.push(name.clone());
-                    p.navigate(path);
+                    p.navigate(page_path.clone());
                     cx.notify();
                 } else if action.is_some() {
                     p.request_by_key(&action_key, cx);
@@ -3321,11 +3302,13 @@ mod tests {
         let row = item("", Some(vec![hour, item("To", Some(vec![item("07:00", None)]))]));
         let heading = item("Plugged in", None);
         let page = item("Plugged in", Some(vec![item("Mode", None)]));
-        let tab = vec![heading, row, page];
+        let mut tab = vec![heading, row, page];
+        assign_control_keys(&mut tab);
+        let from_key = &tab[1].children.as_ref().unwrap()[0].key;
         // A page inside a text-less two-column row (night hours, backlight schedule).
-        assert_eq!(find_page(&tab, "From").and_then(|p| p.children.as_ref()).map(Vec::len), Some(1));
+        assert_eq!(find_page(&tab, from_key).and_then(|p| p.children.as_ref()).map(Vec::len), Some(1));
         // The preset page wins over the processor profile heading with the same text.
-        let found = find_page(&tab, "Plugged in").unwrap();
+        let found = find_page(&tab, &tab[2].key).unwrap();
         assert_eq!(found.children.as_ref().unwrap()[0].text, "Mode");
         assert!(find_page(&tab, "Missing").is_none());
     }

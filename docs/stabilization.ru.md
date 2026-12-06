@@ -24,8 +24,10 @@
 Для head `55e332d` CI использовал PR merge `77ebb60438ed7c79534bb099b58ebec7f811672a`
 с тем же Git tree. Последующие проверки привязываются к собственному commit и digest.
 Изменения scripts измерения проверены повторным прогоном `1e11a17`, старые CPU
-percentages не считаются baseline. Последняя CWD правка сборки проверяется
-следующим CI с запуском из `RUNNER_TEMP`; ссылка на результат сохраняется в PR.
+percentages не считаются baseline. Последняя CWD правка сборки проверена в run
+[47640172943](https://github.com/TheToxicFactory/GrandHonor/actions/runs/47640172943)
+с запуском из `RUNNER_TEMP`. Последующий адресный UI follow-up получает
+собственную Windows проверку; точный результат сохраняется в PR.
 Полные области проверки
 описаны в [Testing](testing.md), архитектура — в [Architecture](architecture.md).
 
@@ -42,15 +44,15 @@ percentages не считаются baseline. Последняя CWD правк�
 | GH-07 | Rollback возвращает metadata uninstall/shortcuts; backup swap восстанавливается после прерывания; вход проверяется до копирования | Metadata negative tests и swap crash windows; полный A→B→A→repair — отдельная приёмка |
 | GH-08 | Полные/частичные/ошибочные проверки различимы; успешные данные сохраняются; повторяется только отказавший HTTP-запрос | Partial/empty/malformed tests; ручная новая проверка намеренно выполняет новый полный scan |
 | GH-09 | Профиль выбирается общим `Profile::from_code`, включая «Максимум» | Проверки enum/routing; реальные Fn/AC/DC — QA-03 |
-| GH-10 | Dirty revision + generation, полные изменения отдельно от telemetry, semantic identity для render и queue, сохранение страницы/прокрутки | Tests renumbering/ambiguous/disabled/stale/missing revision и настоящий six-tab UI smoke прошли; полное desktop interaction — QA-02 |
+| GH-10 | Dirty revision + generation, полные изменения отдельно от telemetry; semantic keys для render, queue и navigation; problem devices различаются instance_id | Tests renumbering/ambiguous/disabled/stale/missing revision и настоящий six-tab UI smoke прошли; дополнительные rename/reorder/remove/duplicate-caption regressions относятся к последующему UI follow-up; полное desktop interaction — QA-02 |
 | GH-11 | Saver journal сохраняется до write, подтверждает readback, удерживает failed restore; startup/uninstall hooks и stop/join | Pure journal failures/crash/external edits; восстановление на устройстве — QA-03 |
 | GH-12 | Все active microphones получают SetMute/GetMute; partial result и направление повтора; unknown не выдаётся за mute | Aggregation/intent tests; USB/Bluetooth/hotplug/LED — QA-03 |
 | GH-13 | Host tests обязательны в Windows CI; проверочные tools отслеживаются Git | 91 host tests исполнены на Windows в итоговом code checkpoint |
 | GH-14 | Математика цветовой матрицы отделена от SMBIOS capability gate | Математические tests проходят без HONOR; точность экрана — QA-06 |
-| GH-15 | Tab/Enter/Space для всех датчиков, pin и help; Menu/Shift+F10 и стабильный focus identity | Логика/сборка + desktop keyboard/Narrator matrix; Narrator не объявлен проверенным |
+| GH-15 | Tab/Enter/Space для всех датчиков, pin и help; Menu/Shift+F10; stable focus identity сохраняется при confirmation, включая удаление app profile | Логика/сборка + desktop keyboard/Narrator matrix; Narrator не объявлен проверенным |
 | GH-16 | Размер окна ограничен реальной work area, прежний безусловный минимум удалён | DPI 100–300%/края/отрицательные координаты в core; mixed DPI/RDP — desktop acceptance |
 | GH-17 | PDH счётчики независимы, учитывают CStatus; временное отсутствие повторяется с паузой | Combinations без RAPL tests; физические значения — QA-06 |
-| GH-18 | Общий builder использует собственное расположение и явную x64 target | Windows упаковка прошла; дополнительный scoped CWD фикс сохраняет выбор rustup/config и проверяется реальной сборкой из RUNNER_TEMP |
+| GH-18 | Общий builder использует собственное расположение и явную x64 target; scoped CWD сохраняет выбор rustup/config | PASS: настоящая Windows сборка из RUNNER_TEMP в run 47640172943, затем native tests/UI/lifecycle |
 | GH-19 | Protected staging с shared lease/claim; удаление только завершённой операции, повтор locked cleanup | Lease/locked marker tests; unclaimed handoff и старые немаркированные папки намеренно не удаляются по возрасту |
 
 ## Архитектура и удобство

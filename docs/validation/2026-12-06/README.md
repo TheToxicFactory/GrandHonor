@@ -161,11 +161,25 @@ provider на CI VM. Они не являются измерением host, р�
 Modern Standby или длительной работы на HONOR. Для них сохранена отдельная
 [матрица приёмки](../../testing.md).
 
-## Граница следующего изменения сборки
+## Проверка запуска сборки из внешнего каталога
 
 После этих двух прогонов общий payload builder получил scoped working directory:
 Cargo и rustup выполняются из корня checkout, исходный CWD восстанавливается
 через `finally`. Локальные PowerShell contracts проверили успех и исключение.
 Workflow теперь вызывает `build.ps1` абсолютным путём из `RUNNER_TEMP`.
-Нативное подтверждение этой последней правки относится к следующему CI commit
-и указывается в PR; приведённые выше run IDs не выдаются за его проверку.
+Нативная сборка из внешнего CWD прошла в
+[run 47640172943](https://github.com/TheToxicFactory/GrandHonor/actions/runs/47640172943),
+source head `2f38c49967d5713bbb816bb241b3445c0694422d`, PR merge
+`76c60d9b389c1d208b19f675ac084fef63d6785a`, общий tree
+`74a2146ed416770d33c29c6ac0aa3b9f3a890774`. В том же run прошли native tests,
+six-tab panel smoke и lifecycle. Результаты скачанных пакетов выше остаются
+привязаны к собственным предыдущим commits/digests.
+
+Последующий независимый UI review выявил коллизию одноимённых страниц устройств
+и смену focus identity при подтверждении удаления app profile. Исправление
+переводит navigation paths на semantic keys, сохраняет ID ресурса до построения
+дочерних команд и обрезает устаревшие пути до существующего родителя.
+Три новые core regressions и два host builder tests проверяют реальные helpers.
+Локально прошли core 27/27 и host Windows-target `--tests` type-check.
+Полная нативная проверка этого последующего UI diff относится к отдельному run,
+точный результат которого сохраняется в PR; прежние run IDs её не подменяют.

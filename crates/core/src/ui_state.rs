@@ -78,6 +78,44 @@ pub fn find_control<'a>(items: &'a [ControlItem], key: &str) -> Option<&'a Contr
     (count == 1).then_some(found).flatten()
 }
 
+/// Resolve one navigation step by identity. Unnamed layout containers are transparent;
+/// named pages are separate levels. A caption shared with a heading or another device is
+/// never an identity, and ambiguous page keys cannot select the first matching device.
+pub fn find_page<'a>(items: &'a [ControlItem], key: &str) -> Option<&'a ControlItem> {
+    fn walk<'a>(items: &'a [ControlItem], key: &str, disabled: bool,
+                found: &mut Option<&'a ControlItem>, count: &mut usize) {
+        for item in items {
+            let disabled = disabled || item.disabled;
+            if item.key == key && item.children.is_some() {
+                *count += 1;
+                if !disabled { *found = Some(item); }
+            }
+            if item.text.is_empty() && let Some(children) = &item.children {
+                walk(children, key, disabled, found, count);
+            }
+        }
+    }
+    if key.is_empty() { return None; }
+    let mut found = None;
+    let mut count = 0;
+    walk(items, key, false, &mut found, &mut count);
+    (count == 1).then_some(found).flatten()
+}
+
+/// Keep the nearest existing ancestor after a snapshot change or an old rendered click.
+/// This is also applied when navigating: an unchanged later poll need not send a snapshot
+/// that could otherwise repair a path to a removed page.
+pub fn retain_page_path(items: &[ControlItem], path: &mut Vec<String>) {
+    let mut items = items;
+    let mut valid = 0;
+    for key in path.iter() {
+        let Some(page) = find_page(items, key) else { break };
+        valid += 1;
+        items = page.children.as_deref().unwrap_or_default();
+    }
+    path.truncate(valid);
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskbarEdge { Left, Top, Right, Bottom }
 
@@ -194,6 +232,77 @@ mod tests {
         let mut new = vec![item("Run", None, Some(2), None), item("Run", None, Some(3), None)];
         assign_control_keys(&mut new);
         assert_eq!(resolve_command(&new, &captured), None);
+    }
+
+    fn page(key: &str, text: &str, children: Vec<ControlItem>) -> ControlItem {
+        let mut page = item(text, None, None, Some(children));
+        page.key = key.to_string();
+        page
+    }
+
+    #[test]
+    fn duplicate_page_captions_keep_identity_after_reorder_rename_and_removal() {
+        let first = page("device/a", "USB Input Device", vec![item("Restart A", None, Some(1), None)]);
+        let second = page("device/b", "USB Input Device", vec![item("Restart B", None, Some(2), None)]);
+        let mut items = vec![page("drivers", "Drivers", vec![first, second])];
+        let mut path = vec!["drivers".to_string(), "device/b".to_string()];
+        retain_page_path(&items, &mut path);
+        assert_eq!(path, ["drivers", "device/b"]);
+        let children = items[0].children.as_mut().unwrap();
+        assert_eq!(find_page(children, &path[1]).unwrap().children.as_ref().unwrap()[0].command, Some(2));
+
+        children.swap(0, 1);
+        children[0].text = "Renamed device".to_string();
+        assert_eq!(find_page(children, &path[1]).unwrap().text, "Renamed device");
+        retain_page_path(&items, &mut path);
+        assert_eq!(path, ["drivers", "device/b"]);
+
+        // A click captured by the removed page's old rendering must stop at its real
+        // parent, even if an unchanged poll never sends another snapshot to repair it.
+        let stale_click_path = path.clone();
+        items[0].children.as_mut().unwrap().remove(0);
+        items[0].children.as_mut().unwrap().push(page("device/c", "USB Input Device", vec![]));
+        path = stale_click_path;
+        retain_page_path(&items, &mut path);
+        assert_eq!(path, ["drivers"]);
+        items.clear();
+        retain_page_path(&items, &mut path);
+        assert!(path.is_empty());
+    }
+
+    #[test]
+    fn page_paths_cross_transparent_layouts_but_not_other_named_pages() {
+        let nested = page("hours/from", "From", vec![item("23:00", None, None, None)]);
+        let row = page("layout/row", "", vec![page("layout/segment", "", vec![nested])]);
+        let heading = item("Plugged in", None, None, None);
+        let preset = page("preset/ac", "Plugged in", vec![item("Mode", None, None, None)]);
+        let items = vec![page("power", "Power", vec![heading, row, preset])];
+        let children = items[0].children.as_ref().unwrap();
+        assert_eq!(find_page(children, "hours/from").unwrap().text, "From");
+        assert_eq!(find_page(children, "preset/ac").unwrap().text, "Plugged in");
+        assert!(find_page(&items, "hours/from").is_none());
+        let mut path = vec!["power".to_string(), "hours/from".to_string()];
+        retain_page_path(&items, &mut path);
+        assert_eq!(path, ["power", "hours/from"]);
+    }
+
+    #[test]
+    fn ambiguous_and_disabled_page_paths_never_choose_the_first_device() {
+        let device = page("device/a", "USB Input Device", vec![]);
+        let row = page("layout", "", vec![device.clone()]);
+        let mut items = vec![page("drivers", "Drivers", vec![device, row])];
+        let children = items[0].children.as_mut().unwrap();
+        assert!(find_page(children, "device/a").is_none());
+        children.remove(0);
+        // A layout's own matching key must not hide another match inside that layout.
+        children[0].key = "device/a".into();
+        assert!(find_page(children, "device/a").is_none());
+        children[0].key = "layout".into();
+        children[0].disabled = true;
+        assert!(find_page(children, "device/a").is_none());
+        let mut path = vec!["drivers".to_string(), "device/a".to_string()];
+        retain_page_path(&items, &mut path);
+        assert_eq!(path, ["drivers"]);
     }
 
     #[test]

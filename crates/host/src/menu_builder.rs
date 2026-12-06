@@ -176,6 +176,23 @@ impl<'a> SubMenu<'a> {
         }
     }
 
+    /// Resource pages use their stable ID before any children are built. Their captions
+    /// may coincide or change without moving a command to another device.
+    #[track_caller]
+    pub fn add_submenu_with_id(
+        &mut self,
+        identity: &str,
+        text: &str,
+        help: Option<&str>,
+        badge: Option<&str>,
+        kind: Option<&str>,
+    ) -> SubMenu<'_> {
+        let key = control_key(&self.section_key(), identity, None);
+        let submenu = self.add_submenu_ex(text, help, badge, kind);
+        submenu.parent_item.key = key;
+        submenu
+    }
+
     #[track_caller]
     pub fn add_item(
         &mut self,
@@ -708,17 +725,13 @@ fn build_app_profiles_section(menu: &mut SubMenu<'_>) {
         let rest: Vec<String> = apps.iter().filter(|a| **a != app).cloned().collect();
         let key = format!("app-profile/{app}");
         let armed = is_armed(&key);
-        page.add_command_ex(
-            app.trim_end_matches(".exe"),
-            Some(Box::new(move || {
+        add_app_profile_control(&mut page, &app, armed,
+            Box::new(move || {
                 if confirmed(&key) {
                     settings::set_app_profiles(&rest);
                     crate::hw::app_profiles::settings_changed();
                 }
-            })),
-            Some(if armed { t("Нажмите ещё раз, чтобы убрать из списка", "Click again to remove it", "再次点击以移除") } else { &app }),
-            Some(t("Убрать", "Remove", "移除")),
-            Some(if armed { "danger" } else { "card" }), true, false,
+            }),
         );
     }
     let current = apps.clone();
@@ -745,6 +758,18 @@ fn build_app_profiles_section(menu: &mut SubMenu<'_>) {
         })),
         None, None, Some("card"), true, false,
     );
+}
+
+fn add_app_profile_control(page: &mut SubMenu<'_>, app: &str, armed: bool, action: ActionFn) {
+    page.add_command_ex(
+        app.trim_end_matches(".exe"), Some(action),
+        Some(if armed { t("Нажмите ещё раз, чтобы убрать из списка", "Click again to remove it", "再次点击以移除") } else { app }),
+        Some(t("Убрать", "Remove", "移除")),
+        Some(if armed { "danger" } else { "card" }), true, false,
+    );
+    // The full app ID survives the card → danger confirmation transition. In particular,
+    // the renderer keeps the same focus ID for a second keyboard activation.
+    page.set_last_key(&format!("app-profile/{app}"));
 }
 
 /// Power → Battery use for the day (hw/app_energy.rs): the top apps by energy in the last
@@ -1267,38 +1292,7 @@ fn build_device_check(menu: &mut SubMenu<'_>) {
             None, false, false, None,
         );
         for device in &report.problems {
-            let help = format!("{} {}: {}", t("Код", "Code", "代码"), device.problem, devices::problem_text(device.problem));
-            let mut dev = page.add_submenu_ex(&device.name, Some(&help), None, Some("driver"));
-            let repairable = idle && !device.instance_id.is_empty();
-            let (id, name) = (device.instance_id.clone(), device.name.clone());
-            dev.add_command_ex(
-                t("Перезапустить устройство", "Restart the device", "重启设备"),
-                Some(Box::new(move || {
-                    let result = devices::restart_device(&id);
-                    report_repair(&name, result);
-                })),
-                Some(t("Как отключить и включить в диспетчере устройств", "Like disable and enable in Device Manager", "相当于在设备管理器中禁用再启用")),
-                None, Some("card"), repairable, false,
-            );
-            let (id, name) = (device.instance_id.clone(), device.name.clone());
-            let key = format!("rollback/{id}");
-            let armed = is_armed(&key);
-            dev.add_command_ex(
-                t("Откатить драйвер", "Roll back driver", "回退驱动程序"),
-                Some(Box::new(move || {
-                    if !confirmed(&key) {
-                        return;
-                    }
-                    let result = devices::rollback_driver(&id);
-                    report_repair(&name, result);
-                })),
-                Some(if armed {
-                    t("Нажмите ещё раз, чтобы откатить", "Click again to roll back", "再次点击以回退")
-                } else {
-                    t("Вернуть драйвер, стоявший до последнего обновления", "Go back to the driver used before the last update", "恢复上次更新前的驱动程序")
-                }),
-                None, Some("danger"), repairable, false,
-            );
+            add_problem_device(&mut page, device, idle);
         }
     }
     for group in Group::ALL {
@@ -1431,6 +1425,43 @@ fn build_device_check(menu: &mut SubMenu<'_>) {
         None,
         idle,
         false,
+    );
+}
+
+fn add_problem_device(page: &mut SubMenu<'_>, device: &crate::hw::devices::Device, idle: bool) {
+    use crate::hw::devices;
+    let help = format!("{} {}: {}", t("Код", "Code", "代码"), device.problem, devices::problem_text(device.problem));
+    let mut dev = page.add_submenu_with_id(&format!("device/{}", device.instance_id),
+        &device.name, Some(&help), None, Some("driver"));
+    let repairable = idle && !device.instance_id.is_empty();
+    let (id, name) = (device.instance_id.clone(), device.name.clone());
+    dev.add_command_ex(
+        t("Перезапустить устройство", "Restart the device", "重启设备"),
+        Some(Box::new(move || {
+            let result = devices::restart_device(&id);
+            report_repair(&name, result);
+        })),
+        Some(t("Как отключить и включить в диспетчере устройств", "Like disable and enable in Device Manager", "相当于在设备管理器中禁用再启用")),
+        None, Some("card"), repairable, false,
+    );
+    let (id, name) = (device.instance_id.clone(), device.name.clone());
+    let key = format!("rollback/{id}");
+    let armed = is_armed(&key);
+    dev.add_command_ex(
+        t("Откатить драйвер", "Roll back driver", "回退驱动程序"),
+        Some(Box::new(move || {
+            if !confirmed(&key) {
+                return;
+            }
+            let result = devices::rollback_driver(&id);
+            report_repair(&name, result);
+        })),
+        Some(if armed {
+            t("Нажмите ещё раз, чтобы откатить", "Click again to roll back", "再次点击以回退")
+        } else {
+            t("Вернуть драйвер, стоявший до последнего обновления", "Go back to the driver used before the last update", "恢复上次更新前的驱动程序")
+        }),
+        None, Some("danger"), repairable, false,
     );
 }
 
@@ -2623,7 +2654,7 @@ fn build_video_section(menu: &mut SubMenu<'_>) {
 #[cfg(test)]
 mod identity_tests {
     use super::*;
-    use grandhonor_core::ui_state::resolve_command;
+    use grandhonor_core::ui_state::{find_page, resolve_command, retain_page_path};
 
     fn menu(insert: bool) -> Vec<ControlItem> {
         let mut builder = MenuBuilder::new();
@@ -2676,5 +2707,72 @@ mod identity_tests {
         let key = &before[0].children.as_ref().unwrap()[0].key;
         assert_eq!(resolve_command(&armed, key), Some(1));
         assert_eq!(resolve_command(&other_version, key), None);
+    }
+
+    #[test]
+    fn app_remove_keeps_keyboard_focus_when_armed_and_distinguishes_full_app_ids() {
+        fn build(apps: &[&str], armed: Option<&str>) -> Vec<ControlItem> {
+            let mut builder = MenuBuilder::new();
+            let mut page = builder.add_submenu("App profiles", None, Some("preset"));
+            for app in apps {
+                add_app_profile_control(&mut page, app, armed == Some(app), Box::new(|| {}));
+            }
+            builder.items
+        }
+        // Both valid executable names have the same shortened display caption.
+        let before = build(&["editor.exe", "editor.exe.exe"], None);
+        let controls = before[0].children.as_ref().unwrap();
+        assert_eq!(controls[0].text, controls[1].text);
+        assert_ne!(controls[0].key, controls[1].key);
+        let focused_key = &controls[0].key;
+        assert_eq!(controls[0].kind.as_deref(), Some("card"));
+        let armed = build(&["other.exe", "editor.exe.exe", "editor.exe"], Some("editor.exe"));
+        let focused = &armed[0].children.as_ref().unwrap()[2];
+        assert_eq!(focused.kind.as_deref(), Some("danger"));
+        assert_eq!(focused.key, *focused_key); // render_row uses item:<key> as its focus ID.
+        assert_eq!(resolve_command(&armed, focused_key), Some(3));
+        assert_eq!(resolve_command(&armed, &controls[1].key), Some(2));
+        let removed = build(&["editor.exe.exe"], None);
+        assert_eq!(resolve_command(&removed, focused_key), None);
+    }
+
+    #[test]
+    fn same_named_problem_devices_keep_their_own_pages_and_repair_commands() {
+        use crate::hw::devices::Device;
+        fn build(devices: &[Device]) -> Vec<ControlItem> {
+            let mut builder = MenuBuilder::new();
+            let mut page = builder.add_submenu("Devices", None, Some("drivers"));
+            for device in devices { add_problem_device(&mut page, device, true); }
+            builder.items
+        }
+        let a = Device { instance_id: r"USB\VID_0001\A".into(), name: "USB Input Device".into(), problem: 10 };
+        let mut b = Device { instance_id: r"USB\VID_0001\B".into(), ..a.clone() };
+        let old = build(&[a.clone(), b.clone()]);
+        let pages = old[0].children.as_ref().unwrap();
+        assert_eq!(pages[0].text, pages[1].text);
+        assert_ne!(pages[0].key, pages[1].key);
+        let page_key = pages[1].key.clone();
+        let actions = pages[1].children.as_ref().unwrap();
+        let restart = actions[0].key.clone();
+        let rollback = actions[1].key.clone();
+        assert_eq!(resolve_command(&old, &restart), Some(3));
+        assert_eq!(resolve_command(&old, &rollback), Some(4));
+
+        b.name = "Renamed USB device".into();
+        let reordered = build(&[b.clone(), a.clone()]);
+        let target = find_page(reordered[0].children.as_ref().unwrap(), &page_key).unwrap();
+        assert_eq!(target.text, b.name);
+        assert_eq!(resolve_command(&reordered, &restart), Some(1));
+        assert_eq!(resolve_command(&reordered, &rollback), Some(2));
+        let mut path = vec![old[0].key.clone(), page_key];
+        let original_path = path.clone();
+        retain_page_path(&reordered, &mut path);
+        assert_eq!(path, original_path);
+
+        let removed = build(&[a]);
+        assert_eq!(resolve_command(&removed, &restart), None);
+        assert_eq!(resolve_command(&removed, &rollback), None);
+        retain_page_path(&removed, &mut path);
+        assert_eq!(path, [old[0].key.clone()]);
     }
 }

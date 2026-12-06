@@ -7,6 +7,7 @@ Stabilization candidate. Not published; physical HONOR and final desktop accepta
 - Keep driver installer files until the tracked process tree exits; report partial catalog and microphone results accurately.
 - Restore application registration and shortcuts with rollback, recover interrupted backup swaps, and clean completed update staging without deleting active handoffs.
 - Refresh an open panel after external changes; bind pending/rendered actions to stable identities and reject stale requests. Add keyboard access, a pinned window, persistent battery percentage and applied/recovery details.
+- Identify device pages by instance ID, retain navigation through reorder/rename, and return to an existing parent after removal. Keep keyboard focus while confirming removal of an app profile.
 - Fit the panel to the actual work area and place notices at the taskbar edge, including a top taskbar.
 - Validate truncated ZIP/ZIP64 records and bound imported settings and IPC frames. Keep independent telemetry available when one counter is absent. Reject malformed stored settings without replacing recovery records; serialize fresh file reads and registry mirroring for writers.
 - Build one explicit x64 payload for ZIP and Setup; generate version resources, dependency/license inventory, digests and provenance; support optional verified signing in the correct order.
