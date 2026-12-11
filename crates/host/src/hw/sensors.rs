@@ -121,6 +121,17 @@ fn fresh_charger_watts() -> Option<u32> {
 /// repeated every five seconds. Every returned value is from the latest successful read.
 pub fn sample_live() -> TelemetrySummary {
     let _ = refresh(false, Duration::from_millis(400), false);
+    live_summary()
+}
+
+/// The same sample for the open panel, never waiting for a refresh that is already running:
+/// a slow firmware call must not freeze the panel behind the sensor cache.
+pub fn sample_live_panel() -> TelemetrySummary {
+    let _ = refresh_with(false, Duration::from_millis(400), false, false);
+    live_summary()
+}
+
+fn live_summary() -> TelemetrySummary {
     let mut telemetry = build_telemetry(true).1;
     [telemetry.cpu_load, telemetry.gpu_load, telemetry.npu_load, telemetry.ram_load] = sample_loads([true; 4]);
     if let Some((used, total)) = super::utilization::ram_mb() {
@@ -217,7 +228,20 @@ fn fresh_tray_readings(sample: &Sample) -> [Option<i32>; 4] {
 }
 
 fn refresh(force: bool, fast_interval: Duration, battery: bool) -> Result<Sample, WmiError> {
-    let _gate = SAMPLE_GATE.lock().map_err(|_| WmiError::Unavailable("Sensor cache unavailable".into()))?;
+    refresh_with(force, fast_interval, battery, true)
+}
+
+/// `wait` is false for the open panel: it takes the cached readings instead of queueing
+/// behind a refresh that is already talking to the firmware.
+fn refresh_with(force: bool, fast_interval: Duration, battery: bool, wait: bool) -> Result<Sample, WmiError> {
+    let _gate = if wait {
+        SAMPLE_GATE.lock().map_err(|_| WmiError::Unavailable("Sensor cache unavailable".into()))?
+    } else {
+        match SAMPLE_GATE.try_lock() {
+            Ok(gate) => gate,
+            Err(_) => return Ok(sample_cached()),
+        }
+    };
     let mut sample = sample_cached();
     let full = force || !recent(sample.slow, SLOW_INTERVAL);
     let fast = full || !recent(sample.fast, fast_interval);

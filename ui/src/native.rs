@@ -1,7 +1,7 @@
 //! The WinUI process keeps the same authenticated pipe, lifecycle and telemetry
 //! stabilizer as the compatibility renderer. All blocking exchanges run off XAML.
 use super::*;
-use std::ffi::{CString, c_char};
+use std::ffi::{CStr, CString, c_char};
 
 unsafe extern "C" {
     fn gh_window(tab: *const u16, tray: *const i32, capture: bool) -> i32;
@@ -59,4 +59,42 @@ extern "C" fn gh_exchange(command: u32) -> *mut c_char {
 unsafe extern "C" fn gh_free_reply(ptr: *mut c_char) {
     // Only called with the non-null allocation returned by gh_exchange, once.
     drop(unsafe { CString::from_raw(ptr) });
+}
+
+/// The saved position as JSON, or null when there is none to read.
+#[unsafe(no_mangle)]
+extern "C" fn gh_load_state() -> *mut c_char {
+    let Some(path) = state_file() else {
+        return std::ptr::null_mut();
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return std::ptr::null_mut();
+    };
+    // A hand-edited or damaged file must never become a large allocation.
+    if text.len() > 64 * 1024 {
+        return std::ptr::null_mut();
+    }
+    CString::new(text).map_or(std::ptr::null_mut(), CString::into_raw)
+}
+
+/// Replaces the saved position; the caller passes the JSON it built.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn gh_save_state(text: *const c_char) {
+    if text.is_null() {
+        return;
+    }
+    let Ok(text) = unsafe { CStr::from_ptr(text) }.to_str() else {
+        return;
+    };
+    let Some(path) = state_file() else {
+        return;
+    };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    // Written beside the target and renamed, so a crash never leaves half a position behind.
+    let pending = path.with_extension("json.tmp");
+    if std::fs::write(&pending, text).is_ok() {
+        let _ = std::fs::rename(&pending, &path);
+    }
 }

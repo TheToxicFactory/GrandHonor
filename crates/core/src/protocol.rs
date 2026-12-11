@@ -435,6 +435,9 @@ pub struct PanelState {
     /// A long job (update check) runs in the background: the panel asks again shortly.
     #[serde(default)]
     pub job_running: bool,
+    /// The panel may reopen on the tab and scroll position it was closed on.
+    #[serde(default)]
+    pub restore_state: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

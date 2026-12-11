@@ -45,7 +45,7 @@ impl Drop for Temporary {
     }
 }
 
-fn unelevated() -> bool {
+pub(crate) fn unelevated() -> bool {
     unsafe {
         let mut token = HANDLE::default();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
@@ -60,7 +60,7 @@ fn unelevated() -> bool {
     }
 }
 
-fn folder(id: &GUID) -> windows::core::Result<PathBuf> {
+pub(crate) fn folder(id: &GUID) -> windows::core::Result<PathBuf> {
     unsafe {
         let value = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None)?;
         let path = value.to_string();

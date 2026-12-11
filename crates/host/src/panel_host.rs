@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::io::{BufReader, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use crate::panel_launch::PanelProcess;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -49,6 +49,40 @@ pub struct PanelHost {
     disposed: Arc<AtomicBool>,
     pending_reopen: Arc<AtomicU32>,
     tray_click: Mutex<TrayClick>,
+    /// What the host knows about the panel it started last.
+    started: Arc<Start>,
+}
+
+/// The child started last: when it began and whether it ever received a page. A panel that
+/// never shows a window must be replaced instead of swallowing every tray click.
+#[derive(Default)]
+struct Start {
+    pid: AtomicU32,
+    at_ms: AtomicU64,
+    first_page: AtomicBool,
+}
+
+/// How long a panel may start before a click replaces it. The host answers the first request
+/// in well under a second, so a child that is still windowless after this never will show one.
+const PANEL_START_GRACE_MS: u64 = 10_000;
+
+/// How long a session may go without delivering a page before it retires itself, so a stuck
+/// thread can never keep the tray dead until someone clicks again.
+const PANEL_FIRST_PAGE_TIMEOUT_MS: u64 = 15_000;
+
+/// Whether the first-page watchdog retires the child `pid`: it never got a page and shows no
+/// window. A visible panel keeps its loading ring and its own 30 s timer.
+fn watchdog_retires(started: &Start, pid: u32, has_window: bool) -> bool {
+    !has_window && started.pid.load(Ordering::Acquire) == pid && !started.first_page.load(Ordering::Acquire)
+}
+
+fn start_is_stuck(started: &Start, pid: u32, now_ms: u64, has_window: bool) -> bool {
+    let at = started.at_ms.load(Ordering::Acquire);
+    !has_window
+        && started.pid.load(Ordering::Acquire) == pid
+        && !started.first_page.load(Ordering::Acquire)
+        && at != 0
+        && now_ms.saturating_sub(at) > PANEL_START_GRACE_MS
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -106,6 +140,7 @@ impl PanelHost {
             disposed: Arc::new(AtomicBool::new(false)),
             pending_reopen: Arc::new(AtomicU32::new(0)),
             tray_click: Mutex::default(),
+            started: Arc::new(Start::default()),
         }
     }
 
@@ -184,14 +219,24 @@ impl PanelHost {
                         close_process_window(pid);
                         let _ = existing.kill();
                         *guard = None;
+                    } else if let Some(hwnd) = find_open_process_hwnd(pid) {
+                        focus_process_window(hwnd);
+                        return;
+                    } else if start_is_stuck(
+                        &self.started,
+                        pid,
+                        crate::hw::events::monotonic_ms(),
+                        find_process_hwnd(pid).is_some(),
+                    ) {
+                        // Nothing was drawn and no page was ever sent: this child would keep
+                        // every later click dead, so this click starts a fresh panel instead.
+                        crate::log::error(&format!("Panel {pid} showed no window; starting a new one"));
+                        let _ = existing.kill();
+                        *guard = None;
                     } else {
                         // Keep a starting child. If this activation came during teardown,
                         // wait for its process to exit before showing a new panel.
-                        if let Some(hwnd) = find_open_process_hwnd(pid) {
-                            focus_process_window(hwnd);
-                        } else {
-                            self.reopen_after_exit(existing);
-                        }
+                        self.reopen_after_exit(existing);
                         return;
                     }
                 }
@@ -310,18 +355,73 @@ impl PanelHost {
             // Under the slot's lock, so a closing panel cannot switch it back on after this.
             crate::footprint::leave_efficiency_mode();
         }
+        self.started.first_page.store(false, Ordering::Release);
+        self.started.pid.store(pid, Ordering::Release);
+        self.started.at_ms.store(crate::hw::events::monotonic_ms(), Ordering::Release);
 
         let ctx = self.ctx.clone();
         let child_ref = self.child.clone();
         let disposed = self.disposed.clone();
+        let started = self.started.clone();
+
+        // A session that never delivers a page retires itself: the next click opens a fresh
+        // panel even if nobody clicks again, and a stuck thread cannot hold the tray dead.
+        // The brightness flyout speaks its own protocol and never asks for a page, and a panel
+        // that is already on screen is left to its own timer: only a windowless child is retired.
+        let watch_started = started.clone();
+        let watch_child = child_ref.clone();
+        if !brightness {
+            let _ = thread::Builder::new().name("panel-watchdog".into()).stack_size(64 * 1024).spawn(move || {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(PANEL_FIRST_PAGE_TIMEOUT_MS);
+                loop {
+                    if watch_started.first_page.load(Ordering::Acquire)
+                        || watch_started.pid.load(Ordering::Acquire) != pid
+                    {
+                        return;
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        break;
+                    }
+                    thread::sleep(std::time::Duration::from_millis(250));
+                }
+                // Only the session that still owns the slot is retired; a newer panel is untouched.
+                // The page may have arrived between the last poll and the lock: ask again under it.
+                if let Ok(mut slot) = watch_child.lock()
+                    && slot.as_ref().is_some_and(|child| child.id() == pid)
+                    && watchdog_retires(&watch_started, pid, find_process_hwnd(pid).is_some())
+                    && let Some(mut child) = slot.take()
+                {
+                    crate::log::error(&format!(
+                        "Panel {pid} received no page within {PANEL_FIRST_PAGE_TIMEOUT_MS} ms; retiring it"
+                    ));
+                    let _ = child.kill();
+                }
+            });
+        }
 
         let worker = thread::Builder::new()
             .name("panel-ipc".into())
             .spawn(move || {
                 // Connecting waits for the panel to start: on this thread, not the tray's.
                 match crate::panel_launch::accept(pipe, waiter) {
-                    Ok((reader, writer)) => serve_ipc(ctx, writer, reader, disposed, brightness, pid, opened),
-                    Err(err) => crate::log::error(&format!("Panel connection refused: {err}")),
+                    Ok((reader, writer)) => {
+                        // The panel's own start-up is invisible in the first-page line.
+                        crate::log::info(&format!("Panel connected {} ms after the click", opened.elapsed().as_millis()));
+                        serve_ipc(ctx, writer, reader, disposed, brightness, pid, opened, started)
+                    }
+                    Err(err) => {
+                        crate::log::error(&format!(
+                            "Panel connection refused after {} ms: {err}",
+                            opened.elapsed().as_millis()
+                        ));
+                        // A panel that never connected must not keep swallowing tray clicks.
+                        if let Ok(mut slot) = child_ref.lock()
+                            && slot.as_ref().is_some_and(|child| child.id() == pid)
+                            && let Some(mut child) = slot.take()
+                        {
+                            let _ = child.kill();
+                        }
+                    }
                 }
                 crate::footprint::trim_working_set();
                 // A newer panel may already have taken the slot; it keeps full speed.
@@ -398,10 +498,13 @@ fn serve_ipc(
     brightness: bool,
     pid: u32,
     opened: std::time::Instant,
+    started: Arc<Start>,
 ) {
     // One COM apartment and one WMI connection for the whole time the panel is open.
     let _com = crate::hw::com::ComGuard::mta();
     if brightness {
+        // The flyout never asks for a page: its session counts as delivered once connected.
+        started.first_page.store(true, Ordering::Release);
         // A small slider must not enumerate drivers or sample all sensors.
         let mut reader = BufReader::new(stdout);
         let mut line = String::new();
@@ -420,7 +523,7 @@ fn serve_ipc(
     let _live_session = crate::hw::sensors::keep_session_on_this_thread();
     // Build the first snapshot while the panel process is still starting GPUI, so its first
     // request is answered at once instead of after the sensor and system queries.
-    // The window stays hidden until this reply, so it carries cached readings only: a live
+    // The window shows a loading ring until this reply, so it carries cached readings only: a live
     // sensor sample took 1.5 s here and far longer after sleep. The panel's poll follows.
     let (snapshot, commands) = build_panel_snapshot(&ctx);
     // Slow openings are then visible in the log instead of only on the screen.
@@ -461,11 +564,12 @@ fn serve_ipc(
             }
             serde_json::to_vec(&serde_json::json!({ "error": error }))
         } else if cmd_id == PANEL_TELEMETRY_COMMAND {
-            serde_json::to_vec(&crate::hw::sensors::sample_live())
+            serde_json::to_vec(&crate::hw::sensors::sample_live_panel())
         } else if cmd_id == 0
             && let Some((snapshot, new_commands)) = prebuilt.take()
         {
             commands = new_commands;
+            started.first_page.store(true, Ordering::Release);
             serde_json::to_vec(&snapshot)
         } else {
             // Messages from the action become a banner in the next snapshot.
@@ -561,8 +665,37 @@ fn close_process_window(pid: u32) {
 mod tests {
     use super::*;
     use windows::Win32::Foundation::HANDLE;
+
+    #[test]
+    fn a_panel_that_never_shows_a_window_is_replaced_after_the_grace_period() {
+        let started = Start::default();
+        started.pid.store(42, Ordering::Release);
+        started.at_ms.store(1_000, Ordering::Release);
+        let late = 1_000 + PANEL_START_GRACE_MS + 1;
+        assert!(!start_is_stuck(&started, 42, 1_000 + PANEL_START_GRACE_MS, false));
+        assert!(start_is_stuck(&started, 42, late, false));
+        // A window, a delivered page or another child keeps the panel as it is.
+        assert!(!start_is_stuck(&started, 42, late, true));
+        assert!(!start_is_stuck(&started, 43, late, false));
+        started.first_page.store(true, Ordering::Release);
+        assert!(!start_is_stuck(&started, 42, late, false));
+    }
+
+    #[test]
+    fn the_watchdog_retires_only_a_windowless_panel_that_never_got_a_page() {
+        let started = Start::default();
+        started.pid.store(7, Ordering::Release);
+        assert!(watchdog_retires(&started, 7, false));
+        // A panel on screen keeps its ring; another child is not this watchdog's business.
+        assert!(!watchdog_retires(&started, 7, true));
+        assert!(!watchdog_retires(&started, 8, false));
+        // A delivered page, or a connected brightness flyout, ends the watch.
+        started.first_page.store(true, Ordering::Release);
+        assert!(!watchdog_retires(&started, 7, false));
+    }
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, MSG, PM_REMOVE, PeekMessageW, RemovePropW, SetPropW,
+        CreateWindowExW, DestroyWindow, HWND_TOPMOST, MSG, PM_REMOVE, PeekMessageW, RemovePropW,
+        SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetPropW, SetWindowPos,
         WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
     };
 
@@ -652,5 +785,215 @@ mod tests {
         observed.wait().unwrap();
         assert!(host.child.lock().unwrap().is_none());
         unsafe { DestroyWindow(hwnd) }.unwrap();
+    }
+
+    /// Opens the real panel on a real snapshot and saves what it draws, so the interface can
+    /// be looked at without a person at the mouse. Needs a built `GrandHonor.Panel.exe` and a
+    /// desktop, so it never runs by itself: `cargo test -p grandhonor -- --ignored`.
+    #[test]
+    #[ignore = "needs a built panel and a desktop"]
+    fn the_real_panel_draws_a_real_snapshot_and_is_captured() {
+        let here = std::env::current_exe().expect("test binary path");
+        let root = here
+            .ancestors()
+            .find(|dir| dir.join("Cargo.toml").is_file())
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| here.parent().unwrap().to_path_buf());
+        // The installer names the panel after the product; a plain build keeps the crate name.
+        let candidates: Vec<std::path::PathBuf> = ["GrandHonor.Panel.exe", "grandhonor-panel.exe"]
+            .iter()
+            .flat_map(|name| {
+                [
+                    root.join("target").join("debug").join(name),
+                    root.join("target").join("release").join(name),
+                    here.with_file_name(name),
+                ]
+            })
+            .collect();
+        let exe = candidates
+            .iter()
+            .find(|path| path.is_file())
+            .unwrap_or_else(|| panic!("build the panel first: {candidates:?}"))
+            .clone();
+        let out_dir = root.join("obj").join("verify");
+        std::fs::create_dir_all(&out_dir).expect("output directory");
+
+        let ctx = HostContext {
+            tray_hwnd: 0,
+            backlight_schedule: Arc::new(crate::hw::backlight::BacklightScheduleService::start()),
+            driver_panel: Default::default(),
+            on_update_tray_icon: Arc::new(|| {}),
+            on_notify: Arc::new(|_, _| {}),
+            on_quit: Arc::new(|| {}),
+        };
+        // What to look at: a tab, the loading ring while the first page is held back, or a
+        // running job. `GRANDHONOR_CAPTURE_TAB`, `GRANDHONOR_CAPTURE_HOLD_MS`, `GRANDHONOR_CAPTURE_JOB`.
+        let tab = std::env::var("GRANDHONOR_CAPTURE_TAB").ok();
+        let hold = std::env::var("GRANDHONOR_CAPTURE_HOLD_MS").ok().and_then(|value| value.parse::<u64>().ok()).unwrap_or(0);
+        let job = std::env::var("GRANDHONOR_CAPTURE_JOB").is_ok();
+        let restore = std::env::var("GRANDHONOR_CAPTURE_RESTORE").is_ok();
+
+        // Without a host pid and with `GRANDHONOR_KEEP_OPEN` in the environment the panel keeps
+        // itself open for the picture instead of dismissing when it is not the active window.
+        assert!(
+            std::env::var_os("GRANDHONOR_KEEP_OPEN").is_some(),
+            "run with GRANDHONOR_KEEP_OPEN=1 so the panel stays open for the picture"
+        );
+        let pipe = crate::panel_launch::create_pipe().expect("pipe");
+        let args = match &tab {
+            Some(tab) => format!("--pipe {} --open-tab {tab}", pipe.name),
+            None => format!("--pipe {}", pipe.name),
+        };
+        let panel = crate::panel_launch::launch(&exe, &args).expect("launch the panel");
+        let pid = panel.id();
+        let (reader, mut writer) = crate::panel_launch::accept(pipe, panel.try_clone().unwrap()).expect("the panel connects");
+        // This loop answers what the panel asks without running its actions: nothing is changed
+        // on the machine while the interface is being looked at.
+        let session = thread::spawn(move || {
+            let mut reader = BufReader::new(reader);
+            let mut line = String::new();
+            let mut first = true;
+            loop {
+                if read_bounded_line(&mut reader, &mut line, MAX_PANEL_REQUEST_BYTES).is_err() {
+                    break;
+                }
+                let Ok(command) = line.trim().parse::<u32>() else {
+                    break;
+                };
+                if first {
+                    first = false;
+                    if hold > 0 {
+                        thread::sleep(std::time::Duration::from_millis(hold));
+                    }
+                }
+                let reply = if command == PANEL_TELEMETRY_COMMAND {
+                    serde_json::to_vec(&crate::hw::sensors::sample_live_panel())
+                } else {
+                    let (mut snapshot, _) = crate::menu_builder::build_panel_snapshot(&ctx);
+                    snapshot.job_running |= job;
+                    snapshot.restore_state |= restore;
+                    serde_json::to_vec(&snapshot)
+                };
+                let Ok(mut json) = reply else {
+                    break;
+                };
+                json.push(b'\n');
+                if writer.write_all(&json).is_err() || writer.flush().is_err() {
+                    break;
+                }
+            }
+        });
+
+        // The window appears at once with a loading ring; the page and its reveal follow.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let hwnd = loop {
+            if let Some(hwnd) = find_process_hwnd(pid) {
+                break hwnd;
+            }
+            assert!(std::time::Instant::now() < deadline, "the panel never showed a window");
+            thread::sleep(std::time::Duration::from_millis(100));
+        };
+        // With the first page held back the ring is on screen: capture before it arrives.
+        let settle = if hold > 0 { hold * 8 / 10 } else { 3_500 };
+        thread::sleep(std::time::Duration::from_millis(settle));
+        // The picture is copied from the screen, so the panel has to be above everything else
+        // first: otherwise the copy shows whatever window covers it. Only a picture that really
+        // shows the panel is saved.
+        let mut rect = windows::Win32::Foundation::RECT::default();
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut rect);
+        }
+        let centre = windows::Win32::Foundation::POINT {
+            x: (rect.left + rect.right) / 2,
+            y: (rect.top + rect.bottom) / 2,
+        };
+        let mut on_top = false;
+        for _ in 0..10 {
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+                let _ = SetForegroundWindow(hwnd);
+                let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            }
+            thread::sleep(std::time::Duration::from_millis(300));
+            let mut top_pid = 0u32;
+            unsafe {
+                GetWindowThreadProcessId(windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(centre), Some(&mut top_pid));
+            }
+            if top_pid == pid {
+                on_top = true;
+                break;
+            }
+        }
+        assert!(on_top, "another window covers the panel, so the picture would show that window instead");
+        let picture = out_dir.join(format!("panel{}.bmp", tab.as_ref().map(|tab| format!("-{tab}")).unwrap_or_default()));
+        capture_window(hwnd, &picture).expect("capture");
+        println!("captured {}", picture.to_string_lossy());
+        // A second picture a moment later shows whether a ring really moves.
+        if let Some(delay) = std::env::var("GRANDHONOR_CAPTURE_SECOND_MS").ok().and_then(|value| value.parse::<u64>().ok()) {
+            thread::sleep(std::time::Duration::from_millis(delay));
+            let again = out_dir.join("panel-second.bmp");
+            capture_window(hwnd, &again).expect("second capture");
+            println!("captured {}", again.to_string_lossy());
+        }
+
+        unsafe {
+            let _ = PostMessageW(Some(hwnd), WM_CLOSE, Default::default(), Default::default());
+        }
+        assert!(panel.exited_within(5_000), "the panel did not close");
+        let _ = session.join();
+    }
+
+    /// Copies the window's rectangle from the screen into a 32-bit BMP (top-down rows).
+    fn capture_window(hwnd: HWND, path: &std::path::Path) -> std::io::Result<()> {
+        use windows::Win32::Graphics::Gdi::{
+            BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
+            DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SelectObject, SRCCOPY,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+        unsafe {
+            let mut rect = windows::Win32::Foundation::RECT::default();
+            GetWindowRect(hwnd, &mut rect).map_err(std::io::Error::other)?;
+            let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+            if width <= 0 || height <= 0 {
+                return Err(std::io::Error::other("the window has no size"));
+            }
+            let screen = GetDC(None);
+            let memory = CreateCompatibleDC(Some(screen));
+            let bitmap = CreateCompatibleBitmap(screen, width, height);
+            let previous = SelectObject(memory, bitmap.into());
+            BitBlt(memory, 0, 0, width, height, Some(screen), rect.left, rect.top, SRCCOPY).map_err(std::io::Error::other)?;
+            let mut info = BITMAPINFO::default();
+            info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+            info.bmiHeader.biWidth = width;
+            info.bmiHeader.biHeight = -height;
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            // Uncompressed 32-bit colour, stored top-down.
+            info.bmiHeader.biCompression = 0;
+            let mut pixels = vec![0u8; (width * height * 4) as usize];
+            let copied = GetDIBits(memory, bitmap, 0, height as u32, Some(pixels.as_mut_ptr().cast()), &mut info as *mut _, DIB_RGB_COLORS);
+            SelectObject(memory, previous);
+            let _ = DeleteObject(bitmap.into());
+            let _ = DeleteDC(memory);
+            ReleaseDC(None, screen);
+            if copied != height {
+                return Err(std::io::Error::other("the screen copy was incomplete"));
+            }
+            let mut file = Vec::with_capacity(54 + pixels.len());
+            file.extend_from_slice(b"BM");
+            file.extend_from_slice(&((54 + pixels.len()) as u32).to_le_bytes());
+            file.extend_from_slice(&0u32.to_le_bytes());
+            file.extend_from_slice(&54u32.to_le_bytes());
+            file.extend_from_slice(&(size_of::<BITMAPINFOHEADER>() as u32).to_le_bytes());
+            file.extend_from_slice(&width.to_le_bytes());
+            file.extend_from_slice(&(-height).to_le_bytes());
+            file.extend_from_slice(&1u16.to_le_bytes());
+            file.extend_from_slice(&32u16.to_le_bytes());
+            file.extend_from_slice(&0u32.to_le_bytes());
+            file.extend_from_slice(&(pixels.len() as u32).to_le_bytes());
+            file.extend_from_slice(&[0u8; 16]);
+            file.extend_from_slice(&pixels);
+            std::fs::write(path, file)
+        }
     }
 }

@@ -141,10 +141,14 @@ fn find_child<'a>(items: &'a [ControlItem], kind: &str) -> Option<&'a ControlIte
     items.iter().find(|item| item.kind.as_deref() == Some(kind))
 }
 
-fn card_icon(kind: &str) -> &'static str {
+pub(super) fn card_icon(kind: &str) -> &'static str {
     match kind {
-        "refresh" => "\u{e72c}",
+        "refresh-rate" => "\u{e72c}",
+        "update" => "\u{e8d6}",
         "display" => "\u{e7f4}",
+        "hdr" => "\u{e9e9}",
+        "screen-off-ac" => "\u{e7b5}",
+        "screen-off-battery" => "\u{e823}",
         "brightness" => "\u{e706}",
         "color" => "\u{e790}",
         "eye" => "\u{e890}",
@@ -156,13 +160,14 @@ fn card_icon(kind: &str) -> &'static str {
         "touchpad" => "\u{e7c9}",
         "driver" => "\u{e896}",
         "archive" => "\u{e8b7}",
-        "startup" => "\u{e7e8}",
+        "startup" => "\u{e7f8}",
         "osd" => "\u{e7e7}",
+        "restore" => "\u{e81c}",
         "language" => "\u{e8c1}",
         "transfer" => "\u{e8ab}",
         "quit" => "\u{e7e8}",
         "battery" => "\u{e83f}",
-        "plug" => "\u{e945}",
+        "plug" => "\u{e95f}",
         "apps" => "\u{e71d}",
         "chart" => "\u{e9d2}",
         "moon" => "\u{e708}",

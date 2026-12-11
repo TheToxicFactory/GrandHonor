@@ -602,6 +602,15 @@ pub fn set_osd_enabled(enabled: bool) {
     write_u32("OsdEnabled", Some(u32::from(enabled)));
 }
 
+/// Whether the panel reopens on the tab and scroll position it was closed on (default off).
+pub fn panel_state_restore() -> bool {
+    read_u32("PanelStateRestore") == Some(1)
+}
+
+pub fn set_panel_state_restore(enabled: bool) {
+    write_u32("PanelStateRestore", Some(u32::from(enabled)));
+}
+
 /// Like `write_hklm_dword`, but creates the key first when it is missing.
 pub fn create_hklm_dword(subkey: &str, name: &str, value: u32) -> Result<(), WIN32_ERROR> {
     let sub = HSTRING::from(subkey);

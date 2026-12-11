@@ -475,6 +475,11 @@ pub fn display_brightness_now() -> Option<u32> {
 }
 
 fn read_brightness() -> Option<u32> {
+    // One WMI proxy serves every thread and is not safe for two calls at once: a read waits for a
+    // write in flight instead of racing it, which crashed the host while the panel polled pages.
+    // The gate is not reentrant: nothing that holds it (the writers above) may call this.
+    let gate = BRIGHTNESS_GATE.get_or_init(|| Mutex::new(()));
+    let Ok(_gate) = gate.lock() else { return None };
     let _com = ComGuard::mta();
     let services = root_wmi()?;
     let Ok(displays) = wmi_query(&services, "SELECT CurrentBrightness FROM WmiMonitorBrightness WHERE Active=True") else {

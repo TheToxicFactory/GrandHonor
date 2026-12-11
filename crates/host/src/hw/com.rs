@@ -26,6 +26,29 @@ const RPC_C_AUTHN_WINNT: u32 = 10;
 const RPC_C_AUTHZ_NONE: u32 = 0;
 
 static SECURITY_INIT: Once = Once::new();
+static MTA_KEEPER: Once = Once::new();
+
+/// Cached WMI proxies belong to the MTA, and the MTA dies with the last thread that leaves it.
+/// A thread that enters and leaves COM on its own therefore takes every proxy made in it down
+/// with it, and the next call through the cache crashes the process. One thread stays in the MTA
+/// for the life of the process so the cached proxies stay valid.
+pub fn keep_mta_alive() {
+    MTA_KEEPER.call_once(|| {
+        let spawned = std::thread::Builder::new().name("com-keeper".into()).spawn(|| {
+            let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            if hr != S_OK && hr != S_FALSE {
+                crate::log::error(&format!("COM keeper could not enter the MTA: 0x{:08X}", hr.0 as u32));
+            }
+            ensure_com_security();
+            loop {
+                std::thread::park();
+            }
+        });
+        if let Err(err) = spawned {
+            crate::log::error_with("Could not start the COM keeper thread", &err);
+        }
+    });
+}
 
 pub fn ensure_com_security() {
     SECURITY_INIT.call_once(|| unsafe {
@@ -62,6 +85,7 @@ impl ComGuard {
     }
 
     fn init(coinit: windows::Win32::System::Com::COINIT) -> Self {
+        keep_mta_alive();
         let hr: HRESULT = unsafe { CoInitializeEx(None, coinit) };
         if hr == S_OK || hr == S_FALSE {
             ensure_com_security();

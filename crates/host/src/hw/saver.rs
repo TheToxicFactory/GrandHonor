@@ -80,6 +80,17 @@ impl Before {
     }
 }
 
+/// Whether the adapter still carries a saving value this module writes although no journal
+/// records it: an older build could leave it behind, and "keep current" has to end it, so the
+/// worker must run even when nothing else asks for it.
+fn leftover_saving() -> bool {
+    wifi_key().is_some_and(|key| {
+        [MIMO, UAPSD]
+            .iter()
+            .any(|name| crate::settings::read_hklm_string(&key, name).as_deref() == Some(SAVING))
+    })
+}
+
 fn journal_present() -> bool {
     [KEYBOARD_OWNER, MIMO_OWNER, UAPSD_OWNER, BLUETOOTH_OWNER]
         .iter()
@@ -158,6 +169,7 @@ pub fn follow(options: Extras) {
         && options == Extras::default()
         && status() == Status::Ready
         && !journal_present()
+        && !leftover_saving()
     {
         return;
     }
@@ -205,6 +217,18 @@ fn run(rx: mpsc::Receiver<Request>) {
         drop(active);
         finish(request, if ok { Status::Ready } else { Status::Failed });
     }
+}
+
+/// `reconcile_release` without a store, for the unit tests.
+#[cfg(test)]
+fn release_value<T: PartialEq + Clone>(
+    original: &mut Option<T>,
+    owned_value: &T,
+    restored: &T,
+    read: impl Fn() -> Option<T>,
+    write: impl FnOnce(&T) -> bool,
+) -> bool {
+    reconcile_release(original, owned_value, restored, read, write, |_| true)
 }
 
 /// Keep an original until a successful read proves it was restored or changed manually.
@@ -325,22 +349,57 @@ fn parse_wifi_owner(text: &str) -> Option<(String, String)> {
         .then(|| (key.to_owned(), value.to_owned()))
 }
 
+/// What this module writes to save power, and the performance setting a "keep current" choice
+/// returns to when an earlier build left the saving value behind without a journal.
+const SAVING: &str = "1";
+const PERFORMANCE: &str = "0";
+
+/// "Keep current" must not leave a device in the saving state this module writes. A recorded
+/// original comes back as before; without a journal a value that is still ours is put back to
+/// `restored`, because an older build could write it without recording anything. A value this
+/// module never writes is left alone.
+fn reconcile_release<T: PartialEq + Clone>(
+    original: &mut Option<T>,
+    owned_value: &T,
+    restored: &T,
+    read: impl Fn() -> Option<T>,
+    write: impl FnOnce(&T) -> bool,
+    persist: impl Fn(Option<&T>) -> bool,
+) -> bool {
+    if original.is_some() {
+        return reconcile_durable(original, None, owned_value.clone(), read, write, persist);
+    }
+    // Without a journal nothing is owed, and a value that cannot be read cannot be ours to
+    // release: an adapter without this keyword is left alone and reported as fine.
+    let Some(current) = read() else { return true };
+    if current != *owned_value {
+        return true;
+    }
+    write(restored) && read().as_ref() == Some(restored)
+}
+
 fn wifi_setting(key: &str, name: &str, original: &mut Option<String>, save: bool) -> bool {
-    let value = "1".to_owned();
+    let value = SAVING.to_owned();
     let owner = if name == MIMO { MIMO_OWNER } else { UAPSD_OWNER };
-    reconcile_durable(
-        original,
-        save.then(|| value.clone()),
-        value,
-        || crate::settings::read_hklm_string(key, name),
-        |value| crate::settings::write_hklm_string(key, name, value),
-        |saved| persist_text(owner, saved.map(|saved| format!("{key}\n{saved}"))),
-    )
+    let read = || crate::settings::read_hklm_string(key, name);
+    let write = |value: &String| crate::settings::write_hklm_string(key, name, value);
+    let persist = |saved: Option<&String>| persist_text(owner, saved.map(|saved| format!("{key}\n{saved}")));
+    if save {
+        reconcile_durable(original, Some(value.clone()), value, read, write, persist)
+    } else {
+        reconcile_release(original, &value, &PERFORMANCE.to_owned(), read, write, persist)
+    }
 }
 
 fn apply_wifi(wifi: &mut Option<Wifi>, save: bool) -> bool {
-    if save && wifi.is_none() {
-        let Some(key) = wifi_key() else { return false };
+    if wifi.is_none() {
+        let Some(key) = wifi_key() else { return !save };
+        // Without a journal there is nothing to restore, but an earlier build could have set the
+        // saving value without one. A "keep current" choice still has to leave the adapter out of it.
+        let saves = |name: &str| crate::settings::read_hklm_string(&key, name).as_deref() == Some(SAVING);
+        if !save && !saves(MIMO) && !saves(UAPSD) {
+            return true;
+        }
         *wifi = Some(Wifi {
             key,
             mimo: None,
@@ -351,6 +410,7 @@ fn apply_wifi(wifi: &mut Option<Wifi>, save: bool) -> bool {
     let mimo_ok = wifi_setting(&adapter.key, MIMO, &mut adapter.mimo, save);
     let uapsd_ok = if adapter.uapsd.is_some()
         || save && crate::settings::read_hklm_string(&adapter.key, UAPSD).is_some()
+        || crate::settings::read_hklm_string(&adapter.key, UAPSD).as_deref() == Some(SAVING)
     {
         wifi_setting(&adapter.key, UAPSD, &mut adapter.uapsd, save)
     } else {
@@ -514,6 +574,58 @@ pub fn restore_on_exit() {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn keep_current_puts_back_a_saving_value_an_older_build_left_without_a_journal() {
+        use std::cell::RefCell;
+        let owned = SAVING.to_owned();
+        let performance = PERFORMANCE.to_owned();
+
+        // No journal and the value this module writes: the adapter goes back to performance.
+        let device = RefCell::new(Some(SAVING.to_owned()));
+        let mut original = None;
+        assert!(release_value(
+            &mut original,
+            &owned,
+            &performance,
+            || device.borrow().clone(),
+            |value| { *device.borrow_mut() = Some(value.clone()); true },
+        ));
+        assert_eq!(device.borrow().as_deref(), Some(PERFORMANCE));
+        assert!(original.is_none());
+
+        // A value this module never writes stays exactly as it is.
+        let device = RefCell::new(Some("3".to_owned()));
+        let mut original = None;
+        assert!(release_value(
+            &mut original,
+            &owned,
+            &performance,
+            || device.borrow().clone(),
+            |_| panic!("a value this module never writes must not be touched"),
+        ));
+        assert_eq!(device.borrow().as_deref(), Some("3"));
+
+        // Nothing to read and nothing recorded: nothing of ours is owed, so nothing is written.
+        let mut original = None;
+        assert!(release_value(&mut original, &owned, &performance, || None, |_| {
+            panic!("a value that cannot be read must not be written")
+        }));
+        assert!(original.is_none());
+
+        // A recorded original still wins over the performance setting.
+        let device = RefCell::new(Some(SAVING.to_owned()));
+        let mut original = Some("2".to_owned());
+        assert!(release_value(
+            &mut original,
+            &owned,
+            &performance,
+            || device.borrow().clone(),
+            |value| { *device.borrow_mut() = Some(value.clone()); true },
+        ));
+        assert_eq!(device.borrow().as_deref(), Some("2"));
+        assert!(original.is_none());
+    }
 
     #[test]
     fn keyboard_catches_up_with_the_schedule_and_leaves_a_manual_level_alone() {

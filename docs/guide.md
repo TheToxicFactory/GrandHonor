@@ -49,7 +49,7 @@ Intel graphics power, the Windows energy saver threshold and the hibernation del
 
 Intel graphics power, the Windows energy saver threshold on battery and hibernation timing follow system settings by default. After an upgrade, GrandHonor may restore the original plan values once for settings previously managed by the app. Select explicit values in a profile if needed.
 
-Open **Power → Customize profiles**, then choose a profile marked **On AC** or **On battery**. You can set HDR on or off, choose the refresh rate, limit brightness or set a maximum screen timeout. Keyboard light, the Wi-Fi adapter’s power-saving options and turning off idle Bluetooth are separate choices. **Keep current** leaves that setting to Windows or your existing controls. **Default** restores the original behaviour of that profile. After you first select a power profile, changes to its active settings apply immediately. Windows must support the requested display mode. Other choices take effect when that profile and power source are active.
+Open **Power → Customize profiles**, then choose a profile marked **On AC** or **On battery**. You can set HDR on or off, choose the refresh rate, limit brightness or set a maximum screen timeout. Keyboard light, the Wi-Fi adapter’s power-saving options and turning off idle Bluetooth are separate choices. **Keep current** leaves that setting to Windows or your existing controls. For the Wi-Fi adapter, **Keep current** also ends the power saving GrandHonor switched on, so an adapter left saving by an earlier profile returns to full performance. **Default** restores the original behaviour of that profile. After you first select a power profile, changes to its active settings apply immediately. Windows must support the requested display mode. Other choices take effect when that profile and power source are active.
 
 ### Battery, charging and automation
 
@@ -151,6 +151,7 @@ Click the sun icon in the tray to open the built-in screen brightness slider. Th
 - Choose the tray readings and their colors in **Power → Sensors → ⋯**.
 
 - **Windows notifications**, **On-screen notices**, **Start with Windows**.
+- **Remember the last state** — the panel reopens on the tab, sub-page and scroll position it was closed on. Off by default: the panel then always opens on **Power**. The position is kept in `%LOCALAPPDATA%\GrandHonor\panel-state.json`. Opening a tab from the tray (a reading, the brightness gear, Quit) still goes to that tab.
 - **Language** — Auto follows the Windows display language. Russian and Chinese use their own translations, and other languages use English. Choose Русский, English or 中文 to set a language manually.
 - **Automatic checks** — about once an hour, GrandHonor queries GitHub for a new GrandHonor release and sends a notice when it finds one. This is on by default. Use the switch under **GrandHonor updates** to turn it off. To install an update, use the manual check.
 - **Check for GrandHonor updates** — looks for a new GrandHonor release on GitHub. Choose **Install version** to download and install it. If installation fails, the previous version comes back by itself. **Roll back** returns to the stored previous version.

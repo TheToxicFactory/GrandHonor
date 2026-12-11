@@ -104,6 +104,7 @@ impl MenuBuilder {
             language: Some(grandhonor_core::locale::language().code().to_string()),
             notice: None,
             notice_is_error: false,
+            restore_state: settings::panel_state_restore(),
             job_running: crate::updater::checking() || crate::updater::installing() || crate::drivers::diagnostics::busy()
                 || crate::hw::device_check::busy() || crate::hw::app_energy::busy(),
         };
@@ -290,7 +291,7 @@ pub fn build_panel_snapshot(ctx: &HostContext) -> (PanelState, HashMap<u32, Acti
         let mut card = screen.add_card(
             t("Частота обновления", "Refresh rate", "屏幕刷新率"),
             Some(t("Частота встроенного экрана", "Built-in display refresh rate", "内置屏幕刷新率")),
-            "display",
+            "refresh-rate",
         );
         let mut seg = card.add_container("", "card-choice");
         for hz in rates {
@@ -439,6 +440,21 @@ pub fn build_panel_snapshot(ctx: &HostContext) -> (PanelState, HashMap<u32, Acti
         ))),
         None, None, Some("card"), notif_enabled, false,
     );
+    let restore_on = settings::panel_state_restore();
+    let mut restore = cfg.add_card(
+        t("Сохранять последнее состояние", "Remember the last state", "记住上次状态"),
+        Some(t(
+            "Открывать панель на той же вкладке и прокрутке, где она была закрыта",
+            "Reopen the panel on the tab and scroll position it was closed on",
+            "在关闭时的选项卡和滚动位置重新打开面板",
+        )),
+        "restore",
+    );
+    restore.add_command_ex(
+        t("Сохранять последнее состояние", "Remember the last state", "记住上次状态"),
+        Some(Box::new(move || settings::set_panel_state_restore(!restore_on))),
+        None, None, Some("switch"), true, restore_on,
+    );
     let startup_on = is_startup_enabled();
     let installed = is_installation_path();
     let mut startup = cfg.add_card(
@@ -568,7 +584,7 @@ fn build_update_section(
     let mut card = menu.add_card(
         t("Обновления GrandHonor", "GrandHonor updates", "GrandHonor 更新"),
         Some(&summary),
-        "refresh",
+        "update",
     );
     match state {
         Some(State::Available(release)) => {
@@ -910,49 +926,18 @@ fn build_power_profile_section(menu: &mut SubMenu<'_>) {
     let values = settings::profile_option_values();
     let mut tiles = menu.add_submenu_ex(t("Режим питания", "Power mode", "电源模式"), Some(&help), None, Some("profile-tiles"));
     for profile in power::Profile::ALL {
-        use crate::hw::profile_options::{Field, Options, Refresh};
         let kind = match profile {
             power::Profile::Balanced => "profile-balanced",
             power::Profile::Performance => "profile-performance",
         };
-        let mut notes = Vec::new();
-        if let Some(ac) = source {
-            let opts = Options::resolve(|field| values.get(&field.key(ac, profile)).copied());
-            if let Some(hdr) = opts.screen.hdr {
-                notes.push(if hdr { t("HDR вкл.", "HDR on", "HDR 开") } else { t("HDR выкл.", "HDR off", "HDR 关") }.to_owned());
-            }
-            if let Some(refresh) = opts.screen.refresh {
-                notes.push(match refresh {
-                    Refresh::Sixty => Field::Refresh.choice(2),
-                    Refresh::Highest => t("Макс. частота экрана", "Highest refresh rate", "最高刷新率"),
-                }.to_owned());
-            }
-            if let Some(cap) = opts.screen.brightness_cap {
-                notes.push(format!("≤ {cap}% {}", t("яркости", "brightness", "亮度")));
-            }
-        }
-        if notes.is_empty() && source.is_some() {
-            notes.push(match profile {
-                power::Profile::Balanced => t("Обычный режим HONOR", "HONOR Standard mode", "HONOR 标准模式"),
-                power::Profile::Performance if source == Some(true) => {
-                    t("Производительный режим HONOR", "HONOR Performance mode", "HONOR 高性能模式")
-                }
-                power::Profile::Performance => t(
-                    "От сети — производительный режим HONOR",
-                    "On the charger: HONOR Performance mode",
-                    "接通电源时启用 HONOR 高性能模式",
-                ),
-            }
-            .to_owned());
-        }
-        let description = notes.join(" · ");
+        // The two tiles carry their name only; the editor below explains what each profile does.
         tiles.add_command_ex(
             profile.label(),
             Some(Box::new(move || match power::choose(profile) {
                 Ok(status) => show_power_result(status),
                 Err(err) => show_error_box(&err),
             })),
-            (!description.is_empty()).then_some(description.as_str()), None, Some(kind),
+            None, None, Some(kind),
             source.is_some(), current == Some(profile),
         );
     }
@@ -1557,7 +1542,7 @@ fn build_hdr_section(menu: &mut SubMenu<'_>, hdr: Option<crate::hw::display_hdr:
         } else {
             t("Выключен", "Off", "已关闭")
         }),
-        "display",
+        "hdr",
     );
     card.add_command_ex(
         t("Использовать HDR", "Use HDR", "使用 HDR"),
@@ -1925,7 +1910,8 @@ fn build_screen_timeout_section(menu: &mut SubMenu<'_>) {
         (false, t("Отключение экрана: от батареи", "Screen off: on battery", "关闭屏幕：使用电池"), display_policy::shown_timeout(timeouts.and_then(|both| both.1), manual[1])),
     ] {
         // One choice group per card: the panel shows only the first group of a card.
-        let mut card = menu.add_card(title, Some(help), "display");
+        let icon = if ac { "screen-off-ac" } else { "screen-off-battery" };
+        let mut card = menu.add_card(title, Some(help), icon);
         let mut choices = card.add_container("", "card-choice");
         // A time Windows already has joins the six standard choices and is only shown: picking it
         // must not turn the preset's time into a hand-picked one.

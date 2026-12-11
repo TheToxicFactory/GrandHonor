@@ -12,8 +12,8 @@ fn emit(value: serde_json::Value) {
     let _ = out.flush();
 }
 
-/// Prints `count` panel samples (`sensors::sample_live`, the same call the open Power tab
-/// makes) as JSON lines, one every 0.5 s, each with the elapsed milliseconds.
+/// Prints `count` panel samples (`sensors::sample_live`, the blocking variant of the call
+/// the open Power tab makes) as JSON lines, one every 0.5 s, each with the elapsed milliseconds.
 pub fn sample_live(count: u32) -> i32 {
     // Same setup as panel_host: one COM apartment and one WMI connection for all samples.
     let _com = hw::com::ComGuard::mta();

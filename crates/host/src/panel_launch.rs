@@ -11,7 +11,11 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
-use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::Foundation::{
+    CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL,
+    LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
+use windows::Win32::System::IO::CancelIoEx;
 use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
@@ -338,6 +342,16 @@ fn accept_client(mut pipe: PanelPipe, mut panel: PanelProcess, expected_pid: u32
     let name = pipe.name.clone();
     let guard_connected = connected.clone();
     let guard_failure = failure.clone();
+    // The guard needs its own handle to the pipe: the waiting thread hands its own to a
+    // connected panel and may close it at any time, and a closed value can belong to
+    // something else by then.
+    let mut duplicated = HANDLE::default();
+    unsafe {
+        DuplicateHandle(GetCurrentProcess(), pipe.handle, GetCurrentProcess(), &mut duplicated, 0, false, DUPLICATE_SAME_ACCESS)
+    }
+    .map_err(|e| format!("Duplicate panel pipe handle: {e}"))?;
+    // A plain handle value crosses into the guard thread, which owns and closes it.
+    let guard_pipe = duplicated.0 as isize;
     std::thread::Builder::new().name("panel-connect-guard".into()).stack_size(64 * 1024).spawn(move || {
             let handles = [HANDLE(panel.handle.as_raw_handle()), HANDLE(guard_signal.as_raw_handle())];
             let wait = unsafe { WaitForMultipleObjects(&handles, false, CONNECT_TIMEOUT_MS) };
@@ -353,20 +367,51 @@ fn accept_client(mut pipe: PanelPipe, mut panel: PanelProcess, expected_pid: u32
                 let _ = guard_failure.set(error);
             }
             if guard_failure.get().is_some() && !guard_connected.load(Ordering::Acquire) {
-                let _ = unsafe {
-                    CreateFileW(
-                        &HSTRING::from(name.as_str()),
-                        (FILE_GENERIC_READ | FILE_GENERIC_WRITE).0,
-                        FILE_SHARE_NONE,
-                        None,
-                        OPEN_EXISTING,
-                        FILE_FLAGS_AND_ATTRIBUTES(0),
-                        None,
-                    )
+                // A second client makes the pending wait return. A pipe that cannot be opened
+                // that way is woken by cancelling its pending operation instead, so a panel
+                // that never connects can never leave this thread blocked for good.
+                let mut last = std::io::Error::last_os_error();
+                let mut woken = false;
+                for _ in 0..3 {
+                    match unsafe {
+                        CreateFileW(
+                            &HSTRING::from(name.as_str()),
+                            (FILE_GENERIC_READ | FILE_GENERIC_WRITE).0,
+                            FILE_SHARE_NONE,
+                            None,
+                            OPEN_EXISTING,
+                            FILE_FLAGS_AND_ATTRIBUTES(0),
+                            None,
+                        )
+                    } {
+                        Ok(handle) => {
+                            unsafe {
+                                let _ = CloseHandle(handle);
+                            }
+                            woken = true;
+                            break;
+                        }
+                        Err(_) => {
+                            last = std::io::Error::last_os_error();
+                            std::thread::sleep(std::time::Duration::from_millis(50));
+                        }
+                    }
                 }
-                .map(|h| unsafe { CloseHandle(h) });
+                // A busy pipe already has the client this wait is for: leave its I/O alone.
+                if !woken && last.raw_os_error() != Some(ERROR_PIPE_BUSY.0 as i32) && unsafe { CancelIoEx(HANDLE(guard_pipe as *mut c_void), None) }.is_err() {
+                    crate::log::error("Panel connection guard could not wake the pipe wait");
+                }
             }
-        }).map_err(|e| format!("Could not start panel connection guard: {e}"))?;
+            unsafe {
+                let _ = CloseHandle(HANDLE(guard_pipe as *mut c_void));
+            }
+        }).map_err(|e| {
+            // The guard never ran, so its duplicate of the pipe handle is still ours to close.
+            unsafe {
+                let _ = CloseHandle(duplicated);
+            }
+            format!("Could not start panel connection guard: {e}")
+        })?;
     let result = unsafe { ConnectNamedPipe(pipe.handle, None) };
     connected.store(true, Ordering::Release);
     unsafe { SetEvent(HANDLE(signal.as_raw_handle())) }
@@ -374,6 +419,10 @@ fn accept_client(mut pipe: PanelPipe, mut panel: PanelProcess, expected_pid: u32
     if let Err(err) = result
         && err.code() != ERROR_PIPE_CONNECTED.to_hresult()
     {
+        // The guard knows why the wait ended; a cancelled wait must not hide that reason.
+        if let Some(error) = failure.get() {
+            return Err(error.clone());
+        }
         return Err(format!("ConnectNamedPipe: {err}"));
     }
     let mut client = 0u32;

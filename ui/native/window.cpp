@@ -16,6 +16,8 @@
 
 extern "C" char *gh_exchange(unsigned);
 extern "C" void gh_free_reply(char *);
+extern "C" char *gh_load_state();
+extern "C" void gh_save_state(char const *);
 
 namespace gh {
 constexpr GUID energy_saver{0x550e8400, 0xe29b, 0x41d4, {0xa7, 0x16, 0x44, 0x66, 0x55, 0x44, 0x00, 0x00}};
@@ -84,7 +86,9 @@ struct Panel : std::enable_shared_from_this<Panel> {
     Microsoft::UI::Composition::Visual content_visual{nullptr};
     unsigned preparing{};
     Windows::Foundation::IAsyncAction first_commit{nullptr};
-    bool capture{}, shown{}, active{}, finished{}, busy{}, writing{}, dirty{}, hidden{};
+    bool capture{}, shown{}, active{}, finished{}, busy{}, writing{}, dirty{}, hidden{}, failed{};
+    // The host asked for a tab by name: that wins over a remembered position.
+    bool explicit_tab{};
     // A refresh nobody asked for: it must not dim controls or rebuild an unchanged page.
     bool quiet{}, job_beat{};
     // The SDR slider is held by the pointer; a menu that a rebuild would destroy is open.
@@ -107,6 +111,9 @@ struct Panel : std::enable_shared_from_this<Panel> {
     c::StackPanel page, tools, quick;
     c::Button home{nullptr}, refresh{nullptr}, close{nullptr}, previous{nullptr};
     c::TextBlock heading{nullptr}, status{nullptr};
+    // An animated ring while the host runs a long job, and one in the page while the first
+    // reply is still on its way.
+    c::ProgressRing job{nullptr}, loading{nullptr};
     Sensors sensors;
     unsigned generation{};
     bool compact{}, syncing{}, tracking{};
@@ -279,9 +286,89 @@ struct Panel : std::enable_shared_from_this<Panel> {
         }
         return result;
     }
+    // A remembered position waits for the first layout that can scroll there: the first render
+    // can run before the page has its height, and a change request then has nothing to move.
+    std::optional<double> pending_offset;
     void remember_scroll() {
-        if (!path.empty())
+        // A position that is still waiting for its layout must not be replaced by the zero the
+        // page starts at.
+        if (!path.empty() && (!pending_offset || scroll.VerticalOffset() > 0))
             offsets[key()] = scroll.VerticalOffset();
+    }
+    void apply_scroll(double offset) {
+        scroll.UpdateLayout();
+        if (offset > 0 && scroll.ScrollableHeight() <= 0) {
+            pending_offset = offset;
+            return;
+        }
+        pending_offset.reset();
+        scroll.ChangeView(nullptr, box_value(offset).as<Windows::Foundation::IReference<double>>(), nullptr,
+                          true);
+    }
+    void apply_pending_scroll() {
+        if (!pending_offset || scroll.ScrollableHeight() <= 0)
+            return;
+        auto offset = *pending_offset;
+        pending_offset.reset();
+        scroll.ChangeView(nullptr, box_value(offset).as<Windows::Foundation::IReference<double>>(), nullptr,
+                          true);
+    }
+    // The position is kept by the panel itself, so a restored session needs no new exchange
+    // with the host and the host's settings file stays out of a process without its rights.
+    void save_state() {
+        remember_scroll();
+        if (!snapshot || !flag(snapshot, L"restoreState"))
+            return;
+        Windows::Data::Json::JsonObject state;
+        state.Insert(L"tab", Windows::Data::Json::JsonValue::CreateStringValue(tab));
+        Windows::Data::Json::JsonArray trail;
+        for (size_t i = 1; i < path.size(); ++i) {
+            Windows::Data::Json::JsonObject crumb;
+            crumb.Insert(L"text", Windows::Data::Json::JsonValue::CreateStringValue(str(path[i])));
+            crumb.Insert(L"kind", Windows::Data::Json::JsonValue::CreateStringValue(str(path[i], L"kind")));
+            trail.Append(crumb);
+        }
+        state.Insert(L"path", trail);
+        Windows::Data::Json::JsonObject positions;
+        for (auto const &[name, offset] : offsets)
+            positions.Insert(hstring(name), Windows::Data::Json::JsonValue::CreateNumberValue(offset));
+        state.Insert(L"offsets", positions);
+        gh_save_state(to_string(state.Stringify()).c_str());
+    }
+    void restore_state() {
+        std::unique_ptr<char, decltype(&gh_free_reply)> saved(gh_load_state(), gh_free_reply);
+        if (!saved)
+            return;
+        Json state{nullptr};
+        try {
+            state = Json::Parse(to_hstring(saved.get()));
+        } catch (...) {
+            return;
+        }
+        auto next = str(state, L"tab");
+        if (next.empty())
+            return;
+        std::vector<Json> trail{nullptr};
+        for (auto const &item : children(state, L"path")) {
+            auto name = str(item);
+            auto kind = str(item, L"kind");
+            if (name.empty() || kind.empty())
+                break;
+            Windows::Data::Json::JsonObject crumb;
+            crumb.Insert(L"text", Windows::Data::Json::JsonValue::CreateStringValue(name));
+            crumb.Insert(L"kind", Windows::Data::Json::JsonValue::CreateStringValue(kind));
+            trail.push_back(crumb);
+        }
+        if (has(state, L"offsets", Windows::Data::Json::JsonValueType::Object)) {
+            for (auto const &entry : state.GetNamedObject(L"offsets")) {
+                if (entry.Value().ValueType() == Windows::Data::Json::JsonValueType::Number)
+                    offsets[std::wstring(entry.Key().c_str())] = entry.Value().GetNumber();
+            }
+        }
+        // `select` resolves these names against the page that just arrived and drops
+        // whatever no longer exists, so a renamed card falls back instead of failing.
+        tab = next;
+        path = trail;
     }
     void back() {
         if (path.size() > 1) {
@@ -397,6 +484,14 @@ struct Panel : std::enable_shared_from_this<Panel> {
         header.Children().Append(previous);
         tools.Orientation(c::Orientation::Horizontal);
         tools.HorizontalAlignment(x::HorizontalAlignment::Right);
+        job = c::ProgressRing();
+        job.Width(16);
+        job.Height(16);
+        job.IsIndeterminate(true);
+        job.VerticalAlignment(x::VerticalAlignment::Center);
+        job.Margin({0, 0, 8, 0});
+        job.Visibility(x::Visibility::Collapsed);
+        tools.Children().Append(job);
         tools.Children().Append(refresh);
         tools.Children().Append(close);
         refresh.Click([this](auto &&, auto &&) {
@@ -413,6 +508,8 @@ struct Panel : std::enable_shared_from_this<Panel> {
         scroll.VerticalScrollBarVisibility(c::ScrollBarVisibility::Auto);
         c::Grid::SetRow(scroll, 1);
         body.Children().Append(scroll);
+        // The page gets its height only after a layout pass: apply a remembered position then.
+        scroll.LayoutUpdated([this](auto &&, auto &&) { apply_pending_scroll(); });
         nav.Content(body);
         footer.Padding({16, 5, 12, 5});
         home.Margin({0, 0, 180, 0});
@@ -591,10 +688,7 @@ struct Panel : std::enable_shared_from_this<Panel> {
         // The initial page already starts at zero. Let XAML arrange it once at its final size.
         if (!shown)
             return;
-        auto offset = offsets[key()];
-        scroll.UpdateLayout();
-        scroll.ChangeView(nullptr, box_value(offset).as<Windows::Foundation::IReference<double>>(), nullptr,
-                          true);
+        apply_scroll(offsets[key()]);
     }
 
     struct Work {
@@ -751,6 +845,9 @@ struct Panel : std::enable_shared_from_this<Panel> {
             if (!unchanged)
                 remember_scroll();
             snapshot = result;
+            // A long host job (driver scan, update check) keeps a ring in the header until it ends.
+            if (job)
+                job.Visibility(flag(snapshot, L"jobRunning") ? x::Visibility::Visible : x::Visibility::Collapsed);
             // Background refreshes can follow an action immediately. The host
             // delivers its notice once, so keep it until acknowledged or superseded.
             auto message = str(snapshot, L"notice");
@@ -761,6 +858,9 @@ struct Panel : std::enable_shared_from_this<Panel> {
             language = str(snapshot, L"language");
             if (!language.empty())
                 root.Language(language);
+            // The first page of a session may reopen where the last one was closed.
+            if (rendered.empty() && !explicit_tab && flag(snapshot, L"restoreState"))
+                restore_state();
             select();
             if (unchanged) {
                 readings(snapshot.GetNamedObject(L"telemetry"));
@@ -817,9 +917,26 @@ struct Panel : std::enable_shared_from_this<Panel> {
         const auto &r = reveal.full;
         check_bool(SetWindowPos(hwnd, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top,
                                 SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER));
-        check_bool(SetTimer(hwnd, initial_reply, 5000, nullptr) != 0);
-        // The tray treats WS_VISIBLE as an actionable window, even if its
-        // region is empty. Stay hidden until the first reply is ready.
+        if (compact) {
+            // The brightness flyout is built from its reply: stay hidden until it arrives.
+            check_bool(SetTimer(hwnd, initial_reply, 5000, nullptr) != 0);
+            request(0);
+            return;
+        }
+        // The panel opens at once with a ring in the page area; the first reply replaces it.
+        // A visible window also lets a second tray click focus this panel instead of starting
+        // another one, and no watchdog hides a slow answer behind a window nobody sees.
+        loading = c::ProgressRing();
+        loading.Width(40);
+        loading.Height(40);
+        loading.IsIndeterminate(true);
+        loading.HorizontalAlignment(x::HorizontalAlignment::Center);
+        loading.Margin({0, 48, 0, 0});
+        page.Children().Append(loading);
+        show();
+        // A host that never answers must not leave a spinner forever: retire the session so the
+        // next tray click starts a fresh one. A normal first reply arrives in well under a second.
+        check_bool(SetTimer(hwnd, initial_reply, 30000, nullptr) != 0);
         request(0);
     }
     void show() {
@@ -934,6 +1051,9 @@ struct Panel : std::enable_shared_from_this<Panel> {
         if (finished)
             return;
         finished = true;
+        // A session that never drew a page or failed must not overwrite the last good position.
+        if (!failed && !rendered.empty())
+            save_state();
         // Stop presenting before XAML tears down the backdrop. Otherwise the last
         // small clipped frame can briefly show the empty swap chain on close.
         ShowWindow(hwnd, SW_HIDE);
@@ -947,6 +1067,7 @@ struct Panel : std::enable_shared_from_this<Panel> {
         window.Close();
     }
     void fail(hresult code) noexcept {
+        failed = true;
         fprintf(stderr, "WinUI panel error 0x%08lx\n", static_cast<long>(code));
         try {
             finish();
@@ -1018,7 +1139,8 @@ struct Panel : std::enable_shared_from_this<Panel> {
                 p.finish();
                 return 0;
             }
-            if (msg == WM_TIMER && wp == initial_reply && !p.shown) {
+            // The brightness flyout waits hidden for its reply; the full panel waits on screen.
+            if (msg == WM_TIMER && wp == initial_reply && (p.compact ? !p.shown : p.rendered.empty())) {
                 p.fail(HRESULT_FROM_WIN32(ERROR_TIMEOUT));
                 return 0;
             }
@@ -1072,6 +1194,7 @@ struct App : x::ApplicationT<App, x::Markup::IXamlMetadataProvider> {
         Resources().MergedDictionaries().Append(c::XamlControlsResources());
         panel = std::make_shared<Panel>();
         panel->tab = tab;
+        panel->explicit_tab = !tab.empty();
         panel->capture = capture;
         panel->setup(tray);
     }

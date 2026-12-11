@@ -729,6 +729,8 @@ begin
         DeleteFile(DataDir + '\GrandHonor.log.1');
         DeleteFile(DataDir + '\settings-backup.json');
         DeleteFile(DataDir + '\settings-before-import.json');
+        DeleteFile(DataDir + '\panel-state.json');
+        DeleteFile(DataDir + '\panel-state.json.tmp');
         DeleteFile(ExpandConstant('{localappdata}\Temp\grandhonor-video.log'));
         RemoveDir(DataDir);
       end;

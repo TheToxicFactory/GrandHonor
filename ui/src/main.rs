@@ -179,6 +179,35 @@ impl Stabilizer {
     }
 }
 
+/// The panel's own remembered position, in the file the WinUI renderer writes as well.
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct SavedState {
+    #[serde(default)]
+    tab: String,
+    #[serde(default)]
+    path: Vec<SavedCrumb>,
+    #[serde(default)]
+    offsets: HashMap<String, f32>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedCrumb {
+    text: String,
+    kind: String,
+}
+
+/// Where the panel keeps its position, or `None` when it must not touch the file. A panel the
+/// host had to start elevated (no usable user token) neither reads nor writes it: plain file calls
+/// follow links, and an elevated write into a user-writable folder is what `safe_fs` exists to
+/// prevent. The folder comes from Windows, not from the inherited environment.
+fn state_file() -> Option<std::path::PathBuf> {
+    if !shortcut_icon::unelevated() {
+        return None;
+    }
+    let dir = shortcut_icon::folder(&windows::Win32::UI::Shell::FOLDERID_LocalAppData).ok()?;
+    Some(dir.join("GrandHonor").join("panel-state.json"))
+}
+
 struct Panel {
     telemetry_timer: Option<gpui::Task<()>>,
     snapshot: Option<PanelState>,
@@ -224,6 +253,13 @@ struct Panel {
     popup: Option<settings_cards::Popup>,
     /// Scroll position of every page, so "Back" returns to where you were.
     scroll: HashMap<String, gpui::ScrollHandle>,
+    /// Frame of the loading ring, and whether its timer runs.
+    spinner_frame: usize,
+    spinner_running: bool,
+    /// The saved position was already applied to this session.
+    restored: bool,
+    /// Saved scroll positions waiting for their page to be laid out.
+    pending_scroll: HashMap<String, f32>,
 }
 
 /// A command waiting for the host to be free.
@@ -406,6 +442,7 @@ impl Panel {
         if self.reveal.as_ref().is_some_and(|reveal| reveal.closing_from.is_some()) {
             return;
         }
+        self.save_state();
         // The tray must queue a new activation until this closing HWND is gone.
         flag_window(window, windows::core::w!("GrandHonor.Panel.Closing"));
         if self.first_show.is_some() || !ANIMATE_CONTROLS.load(Ordering::Relaxed) {
@@ -429,6 +466,132 @@ impl Panel {
         } else {
             window.remove_window();
         }
+    }
+
+    /// The remembered position, kept by the panel itself so a restored session needs no
+    /// new exchange with the host.
+    fn save_state(&self) {
+        let Some(snapshot) = self.snapshot.as_ref().filter(|state| state.restore_state) else {
+            return;
+        };
+        let Some(file) = state_file() else {
+            return;
+        };
+        let Some(tab) = self.path.first().and_then(|name| snapshot.items.iter().find(|item| &item.text == name)) else {
+            return;
+        };
+        let mut crumbs = Vec::new();
+        let mut items: &[ControlItem] = tab.children.as_deref().unwrap_or(&[]);
+        for name in self.path.iter().skip(1) {
+            let Some(item) = items.iter().find(|item| &item.text == name) else {
+                break;
+            };
+            crumbs.push(SavedCrumb {
+                text: item.text.clone(),
+                kind: item.kind.clone().unwrap_or_default(),
+            });
+            items = item.children.as_deref().unwrap_or(&[]);
+        }
+        let page = self.path.join("/");
+        let mut offsets = HashMap::new();
+        if let Some(handle) = self.scroll.get(&page) {
+            // The WinUI renderer keys pages by the tab kind and the names below it.
+            offsets.insert(format!("{}/{page}", tab.kind.clone().unwrap_or_default()), f32::from(handle.offset().y));
+        }
+        let state = SavedState {
+            tab: tab.kind.clone().unwrap_or_default(),
+            path: crumbs,
+            offsets,
+        };
+        let Ok(text) = serde_json::to_string(&state) else {
+            return;
+        };
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        // Written beside the target and renamed, so a crash never leaves half a position.
+        let pending = file.with_extension("json.tmp");
+        if std::fs::write(&pending, text).is_ok() {
+            let _ = std::fs::rename(&pending, &file);
+        }
+    }
+
+    /// Applies the saved position to the first snapshot of a session; names that no longer
+    /// exist are dropped, so a renamed card falls back instead of failing.
+    fn restore_state(&mut self, snapshot: &PanelState) {
+        if self.restored || !snapshot.restore_state {
+            return;
+        }
+        self.restored = true;
+        // A tab the host asked for explicitly wins over the remembered one.
+        if arg_value("--open-tab").is_some() || std::env::var("GRANDHONOR_OPEN_TAB").is_ok() {
+            return;
+        }
+        let Some(file) = state_file() else {
+            return;
+        };
+        let Ok(text) = std::fs::read_to_string(file) else {
+            return;
+        };
+        if text.len() > 64 * 1024 {
+            return;
+        }
+        let Ok(saved) = serde_json::from_str::<SavedState>(&text) else {
+            return;
+        };
+        let Some(tab) = snapshot.items.iter().find(|item| item.kind.as_deref() == Some(saved.tab.as_str())) else {
+            return;
+        };
+        let mut path = vec![tab.text.clone()];
+        let mut items: &[ControlItem] = tab.children.as_deref().unwrap_or(&[]);
+        for crumb in &saved.path {
+            let Some(item) = items
+                .iter()
+                .find(|item| item.text == crumb.text && item.kind.as_deref() == Some(crumb.kind.as_str()))
+            else {
+                break;
+            };
+            path.push(item.text.clone());
+            items = item.children.as_deref().unwrap_or(&[]);
+        }
+        self.path = path;
+        // This renderer keys pages by their names alone.
+        self.pending_scroll = saved
+            .offsets
+            .into_iter()
+            .filter_map(|(key, offset)| key.split_once('/').map(|(_, names)| (names.to_owned(), offset)))
+            .collect();
+    }
+
+    /// Advances the loading ring while the host works and stops it as soon as nothing does.
+    fn sync_spinner(&mut self, cx: &mut Context<Self>) {
+        let wanted = self.busy || self.snapshot.as_ref().is_some_and(|state| state.job_running);
+        if wanted == self.spinner_running {
+            return;
+        }
+        self.spinner_running = wanted;
+        if !wanted {
+            return;
+        }
+        let timer = cx.background_executor().clone();
+        cx.spawn(async move |panel, cx| {
+            loop {
+                timer.timer(Duration::from_millis(90)).await;
+                let keep = panel.update(cx, |panel, cx| {
+                    let wanted = panel.busy || panel.snapshot.as_ref().is_some_and(|state| state.job_running);
+                    if wanted {
+                        panel.spinner_frame = panel.spinner_frame.wrapping_add(1);
+                        cx.notify();
+                    }
+                    wanted
+                });
+                if !matches!(keep, Ok(true)) {
+                    break;
+                }
+            }
+            let _ = panel.update(cx, |panel, _| panel.spinner_running = false);
+        })
+        .detach();
     }
 
     fn select_tab(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -651,6 +814,7 @@ impl Panel {
             _ => snapshot.telemetry = self.stable.apply(snapshot.telemetry),
         }
         let job = snapshot.job_running;
+        self.restore_state(&snapshot);
         self.snapshot = Some(snapshot);
         if job && !self.job_poll {
             self.job_poll = true;
@@ -1186,6 +1350,48 @@ fn glyph(code: &'static str, size_px: f32) -> Div {
         .child(code)
 }
 
+/// A loading ring: eight dots whose brightness follows the current frame, so a long
+/// action shows that it is still running instead of looking frozen.
+fn spinner(frame: usize, size_px: f32, color: u32) -> Div {
+    let dot = (size_px * 0.24).max(2.0);
+    let radius = (size_px - dot) / 2.0;
+    let mut ring = div().relative().flex_none().size(px(size_px));
+    for index in 0..8 {
+        let angle = std::f32::consts::TAU * index as f32 / 8.0;
+        // The dots behind the leading one fade out, so the ring reads as a rotation.
+        let steps = (frame + 8 - index) % 8;
+        let opacity = match steps {
+            0 => 1.0,
+            1 => 0.72,
+            2 => 0.48,
+            3 => 0.3,
+            _ => 0.18,
+        };
+        ring = ring.child(
+            div()
+                .absolute()
+                .size(px(dot))
+                .rounded_full()
+                .bg(rgba(color))
+                .opacity(opacity)
+                .left(px(radius + radius * angle.sin() - dot / 2.0))
+                .top(px(radius - radius * angle.cos() - dot / 2.0)),
+        );
+    }
+    ring
+}
+
+/// The glyph of a power profile tile: quiet, balanced, performance, maximum.
+fn profile_tile_symbol(kind: Option<&str>) -> &'static str {
+    match kind {
+        Some("profile-quiet") => "\u{e8be}",
+        Some("profile-balanced") => "\u{ec49}",
+        Some("profile-performance") => "\u{e945}",
+        Some("profile-maximum") => "\u{ec4a}",
+        _ => "\u{e83f}",
+    }
+}
+
 fn section_symbol(kind: Option<&str>) -> &'static str {
     match kind {
         Some("battery") => "\u{e945}",
@@ -1363,11 +1569,14 @@ struct Ctx<'a> {
     busy_command: Option<u32>,
     /// Monotonic snapshot number: part of animated element ids, so a change restarts them.
     generation: u64,
+    /// Frame of the loading ring shown by the control that is waiting.
+    spinner_frame: usize,
 }
 
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_telemetry_timer(window, cx);
+        self.sync_spinner(cx);
         if self.popup.as_ref().is_some_and(|popup| !popup.on_page(&self.path)) {
             settings_cards::dismiss(self, window, cx);
         }
@@ -1521,6 +1730,7 @@ impl Render for Panel {
             slider_bounds: self.slider_bounds.clone(),
             busy_command: self.busy_command.filter(|_| self.busy),
             generation: self.generation,
+            spinner_frame: self.spinner_frame,
         };
 
         // Navigation on the left, like Windows Settings: the device at the top, then one
@@ -1700,6 +1910,7 @@ impl Render for Panel {
                             .when_some(section_badge, |el, (b, accented)| el.child(badge_pill(b, accented, palette))),
                     )
                     .child(div().flex().items_center()
+                        .when(snapshot.job_running, |el| el.child(spinner(self.spinner_frame, 16., palette.muted)))
                         .child(control("refresh-btn", palette, move |_, cx| {
                             let _ = refresh_panel.update(cx, |panel, cx| panel.invalidate_snapshot(cx));
                         }).w(px(32.)).h(px(32.)).flex().items_center().justify_center()
@@ -1785,6 +1996,14 @@ impl Render for Panel {
 
         // Each page keeps its own scroll handle, so going back returns to the same place.
         let scroll = self.scroll.entry(path_key.clone()).or_default().clone();
+        // A remembered position waits for the page to be laid out, then is clamped to it.
+        if let Some(saved) = self.pending_scroll.get(&path_key).copied() {
+            let max = f32::from(scroll.max_offset().height);
+            if max > 0.0 {
+                scroll.set_offset(point(px(0.), px(saved.clamp(-max, 0.0))));
+                self.pending_scroll.remove(&path_key);
+            }
+        }
         // The first page already enters with the window. Slide only after visiting another page.
         let content = if self.scroll.len() == 1 {
             content.into_any_element()
@@ -2354,13 +2573,7 @@ fn render_profile_tiles(container: &ControlItem, ctx: &Ctx, cx: &Context<Panel>)
         let mut row = div().flex().gap_2();
         for (col_index, item) in pair.iter().enumerate() {
             let id = ("profile-tile", row_index * 2 + col_index);
-            let symbol = match item.kind.as_deref() {
-                Some("profile-quiet") => "\u{e8be}",
-                Some("profile-balanced") => "\u{ec49}",
-                Some("profile-performance") => "\u{e945}",
-                Some("profile-maximum") => "\u{ec4a}",
-                _ => "\u{e83f}",
-            };
+            let symbol = profile_tile_symbol(item.kind.as_deref());
             let busy = item.command.is_some() && item.command == ctx.busy_command;
             let selected = item.selected;
             let text = if selected { palette.accent_text } else { palette.text };
@@ -2384,7 +2597,11 @@ fn render_profile_tiles(container: &ControlItem, ctx: &Ctx, cx: &Context<Panel>)
                     .rounded(px(palette.radius))
                     .bg(rgba(icon_background))
                     .text_color(rgba(text))
-                    .child(glyph(if busy { "\u{e895}" } else { symbol }, 18.)))
+                    .child(if busy {
+                        spinner(ctx.spinner_frame, 18., text).into_any_element()
+                    } else {
+                        glyph(symbol, 18.).into_any_element()
+                    }))
                 .child(div().flex_1().min_w_0().flex().flex_col()
                     .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).truncate().child(item.text.clone()))
                     .when_some(item.help.clone(), |el, help| {
@@ -3784,6 +4001,10 @@ fn main() {
                         slider_bounds: Default::default(),
                         popup: None,
                         scroll: HashMap::new(),
+                        spinner_frame: 0,
+                        spinner_running: false,
+                        restored: false,
+                        pending_scroll: HashMap::new(),
                         stable: Stabilizer::default(),
                         sensors_expanded: false,
                         sensor_options: None,
@@ -3870,6 +4091,12 @@ mod tests {
         action.disabled = true;
         assert!(matches!(row_role(&action), Role::Row));
         assert!(matches!(row_role(&item("Installing", None)), Role::Header));
+    }
+
+    #[test]
+    fn the_presets_card_and_the_performance_tile_do_not_share_an_icon() {
+        // A plug for the power-source presets card, a bolt for the Performance tile.
+        assert_ne!(settings_cards::card_icon("plug"), profile_tile_symbol(Some("profile-performance")));
     }
 
     #[test]
