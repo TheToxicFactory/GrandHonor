@@ -34,7 +34,12 @@ extern "C" fn gh_exchange(command: u32) -> *mut c_char {
     static STABLE: std::sync::OnceLock<std::sync::Mutex<Stabilizer>> = std::sync::OnceLock::new();
     let base = grandhonor_core::protocol::BRIGHTNESS_BASE;
     let sdr = grandhonor_core::protocol::SDR_WHITE_BASE;
-    let reply = if (base..=base + 105).contains(&command) || (sdr..=sdr + 100).contains(&command) {
+    // Slider acknowledgements contain only an optional error. Parsing one
+    // as a page snapshot would make the window treat it as a broken pipe.
+    let reply = if (base..=base + 105).contains(&command)
+        || (sdr..=sdr + 100).contains(&command)
+        || grandhonor_core::protocol::video_hdr_step(command).is_some()
+    {
         exchange::<serde_json::Value>(command)
             .ok()
             .map(|v| v.to_string())
@@ -53,6 +58,41 @@ extern "C" fn gh_exchange(command: u32) -> *mut c_char {
     reply
         .and_then(|s| CString::new(s).ok())
         .map_or(std::ptr::null_mut(), CString::into_raw)
+}
+
+#[cfg(test)]
+#[test]
+fn video_slider_replies_keep_panel_connected() {
+    use grandhonor_core::protocol::VIDEO_HDR_BASE;
+    use std::process::{Command, Stdio};
+    // Exercise the real FFI bridge through the panel's stdio fixture transport.
+    if std::env::var_os("GH_TEST_HDR_REPLY").is_some() {
+        for offset in 0..133 {
+            let reply = gh_exchange(VIDEO_HDR_BASE + offset);
+            assert!(!reply.is_null(), "lost panel connection at offset {offset}");
+            unsafe {
+                let expected = if offset == 42 { r#"{"error":"busy"}"# } else { r#"{"error":null}"# };
+                assert_eq!(CStr::from_ptr(reply).to_str().unwrap(), expected);
+                gh_free_reply(reply);
+            }
+        }
+        return;
+    }
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "native::video_slider_replies_keep_panel_connected", "--nocapture"])
+        .env("GH_TEST_HDR_REPLY", "1")
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    for offset in 0..133 {
+        let value = if offset == 42 { r#"{"error":"busy"}"# } else { r#"{"error":null}"# };
+        writeln!(input, "{value}").unwrap();
+    }
+    drop(input);
+    let result = child.wait_with_output().unwrap();
+    let lines = String::from_utf8(result.stdout).unwrap();
+    assert!(result.status.success(), "{lines}");
+    let ids: Vec<u32> = lines.lines().filter_map(|line| line.trim().parse().ok()).collect();
+    assert_eq!(ids, (VIDEO_HDR_BASE..VIDEO_HDR_BASE + 133).collect::<Vec<_>>());
 }
 
 #[unsafe(no_mangle)]

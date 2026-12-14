@@ -22,14 +22,32 @@ fn windows_build() -> String {
 
 /// The last lines of the GrandHonor log.
 pub fn log_tail(lines: usize) -> Vec<String> {
-    let text = std::fs::read_to_string(crate::log::log_path()).unwrap_or_default();
-    let all: Vec<&str> = text.lines().collect();
-    all[all.len().saturating_sub(lines)..].iter().map(|s| private(s)).collect()
+    read_tail(&crate::log::log_path(), lines)
+}
+
+fn read_tail(path: &std::path::Path, lines: usize) -> Vec<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    const LIMIT: u64 = 128 * 1024;
+    let Ok(mut file) = std::fs::File::open(path) else { return Vec::new() };
+    let Ok(size) = file.metadata().map(|m| m.len()) else { return Vec::new() };
+    if file.seek(SeekFrom::Start(size.saturating_sub(LIMIT))).is_err() { return Vec::new(); }
+    let mut bytes = Vec::new();
+    if file.take(LIMIT).read_to_end(&mut bytes).is_err() { return Vec::new(); }
+    let text = String::from_utf8_lossy(&bytes);
+    let mut records = text.lines();
+    if size > LIMIT { records.next(); }
+    let mut tail: Vec<_> = records.rev().take(lines).map(private).collect();
+    tail.reverse();
+    tail
 }
 
 /// The report is meant for a public GitHub issue: the user's profile folder (it holds the
 /// account name) becomes %USERPROFILE%.
 fn private(text: &str) -> String {
+    // Legacy logs may contain arbitrary external paths and command arguments.
+    if text.contains(":\\") || text.contains(":/") || text.contains("\\\\") {
+        return "[…]".to_owned();
+    }
     let profile = crate::known_dirs::roaming_app_data();
     let Some(home) = profile.parent().and_then(|p| p.parent()) else { return text.to_string() };
     let home = home.to_string_lossy();
@@ -113,7 +131,7 @@ pub fn build() -> String {
         Err(_) => out.push("Devices: status unavailable".into()),
     }
     out.push(String::new());
-    out.push(format!("Log ({}), last {LOG_LINES} lines:", private(&crate::log::log_path().display().to_string())));
+    out.push(format!("GrandHonor.log, last {LOG_LINES} lines:"));
     out.extend(log_tail(LOG_LINES));
     out.join("\r\n")
 }
@@ -146,6 +164,22 @@ pub fn copy_to_clipboard(owner: isize, text: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tail_drops_truncated_line_and_limits_records() {
+        let path = std::env::temp_dir().join(format!("gh-log-{}", grandhonor_core::protocol::now_dotnet_ticks()));
+        std::fs::write(&path, format!("{}\nD:\\private\\secret.zip\nE:/private/note", "x".repeat(200_000))).unwrap();
+        assert_eq!(super::read_tail(&path, 60), ["[…]", "[…]"]);
+        assert_eq!(super::read_tail(&path, 1), ["[…]"]);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn omits_external_paths_from_public_logs() {
+        for line in [r"Imported D:\personal\custom.json", r"pnputil \\server\private\test.inf", "E:/personal/path"] {
+            assert_eq!(super::private(line), "[…]");
+        }
+    }
+
     #[test]
     fn hides_case_variants_without_changing_neighbor_profiles() {
         let result = super::redact_profile(r#"saved: "C:\UseRS\ОЛЬгА\a", C:\Users\Ольга2\b"#, r"C:\Users\Ольга");

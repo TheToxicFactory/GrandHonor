@@ -102,6 +102,26 @@ Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\GrandHo
 Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\GrandHonor.exe"; ValueType: string; ValueName: "Path"; ValueData: "{app}"
 
 [InstallDelete]
+#if !FileExists(PayloadDir + "\BrowserVsr\manifest.json")
+Type: files; Name: "{app}\BrowserVsr\manifest.json"
+Type: files; Name: "{app}\BrowserVsr\background.js"
+Type: files; Name: "{app}\BrowserVsr\content.css"
+Type: files; Name: "{app}\BrowserVsr\content.js"
+Type: files; Name: "{app}\BrowserVsr\fgcore.js"
+Type: files; Name: "{app}\BrowserVsr\framegen.js"
+Type: files; Name: "{app}\BrowserVsr\liveaction.js"
+Type: files; Name: "{app}\BrowserVsr\overlay.html"
+Type: files; Name: "{app}\BrowserVsr\overlay.js"
+Type: files; Name: "{app}\BrowserVsr\presets.js"
+Type: files; Name: "{app}\BrowserVsr\rife.js"
+Type: files; Name: "{app}\BrowserVsr\models\rife.json"
+Type: files; Name: "{app}\BrowserVsr\models\rife.bin"
+Type: files; Name: "{app}\BrowserVsr\models\liveaction-webnn.json"
+Type: files; Name: "{app}\BrowserVsr\models\liveaction-webnn.bin"
+Type: files; Name: "{app}\BrowserVsr\models\liveaction-webnn-LICENSE.txt"
+Type: files; Name: "{app}\BrowserVsr\models\liveaction-webnn-NOTICE.txt"
+Type: files; Name: "{app}\BrowserVsr\models\liveaction-webnn-CHANGES.txt"
+#endif
 ; Shortcuts of earlier versions (their names contain the old version number).
 Type: files; Name: "{commonprograms}\GrandHonor ?*.lnk"
 Type: files; Name: "{app}\GrandHonor ?*.lnk"

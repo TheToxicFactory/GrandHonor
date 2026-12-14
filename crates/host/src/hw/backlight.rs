@@ -84,6 +84,7 @@ fn set_level_with_session(
 
 #[derive(Default)]
 struct ScheduleState {
+    clock_changed: bool,
     generation: u64,
 }
 
@@ -118,6 +119,14 @@ impl BacklightScheduleService {
             state,
             apply_lock,
             worker,
+        }
+    }
+
+    pub fn clock_changed(&self) {
+        if let Ok(mut guard) = self.state.0.lock() {
+            guard.clock_changed = true;
+            guard.generation = guard.generation.wrapping_add(1);
+            self.state.1.notify_all();
         }
     }
 
@@ -221,7 +230,8 @@ fn run_schedule_loop(
     let _ = apply_if_needed(&apply_lock, false);
 
     while !disposed.load(Ordering::Acquire) {
-        let wait_duration = if settings::backlight_schedule_enabled() {
+        let enabled = settings::backlight_schedule_enabled();
+        let wait_duration = if enabled {
             let now = local_now_secs();
             let until = MANUAL_OVERRIDE_UNTIL.load(Ordering::Acquire);
             let secs = if until > now { until - now } else { secs_until_next_boundary() };
@@ -230,24 +240,65 @@ fn run_schedule_loop(
             Duration::from_secs(3600)
         };
 
-        let Ok(guard) = state.0.lock() else { break };
-        let initial_gen = guard.generation;
-        if !settings::backlight_schedule_enabled() {
-            // Schedule off: sleep until a setting changes, no timer.
-            let guard = state.1.wait_while(guard, |g| g.generation == initial_gen).unwrap_or_else(|e| e.into_inner());
-            drop(guard);
-            continue;
+        match schedule_wait(&disposed, &state, enabled.then_some(wait_duration), || {}) {
+            ScheduleWake::Stop => break,
+            ScheduleWake::Clock if settings::backlight_schedule_enabled() => {
+                MANUAL_OVERRIDE_UNTIL.store(0, Ordering::Release);
+                let _ = apply_if_needed(&apply_lock, true);
+            }
+            ScheduleWake::Deadline if settings::backlight_schedule_enabled() => {
+                let _ = apply_if_needed(&apply_lock, true);
+            }
+            _ => {}
         }
-        let (guard, timed_out) = state.1.wait_timeout(guard, wait_duration).unwrap_or_else(|e| e.into_inner());
-        let gen_changed = guard.generation != initial_gen;
-        drop(guard);
+    }
+}
 
-        if disposed.load(Ordering::Acquire) {
-            break;
-        }
-        if timed_out.timed_out() && !gen_changed && settings::backlight_schedule_enabled() {
-            let _ = apply_if_needed(&apply_lock, true);
-        }
+#[derive(Debug, PartialEq)]
+enum ScheduleWake { Stop, Clock, Changed, Deadline }
+
+fn schedule_wait(disposed: &AtomicBool, state: &(Mutex<ScheduleState>, Condvar),
+                 timeout: Option<Duration>, ready: impl FnOnce()) -> ScheduleWake {
+    use ScheduleWake::*;
+    let Ok(mut guard) = state.0.lock() else { return Stop };
+    // Capture shutdown and generation together under the same lock as Drop.
+    if disposed.load(Ordering::Acquire) { return Stop; }
+    if std::mem::take(&mut guard.clock_changed) { return Clock; }
+    let generation = guard.generation;
+    let pending = |s: &mut ScheduleState| s.generation == generation && !disposed.load(Ordering::Acquire);
+    ready();
+    let mut guard = match timeout {
+        Some(duration) => state.1.wait_timeout_while(guard, duration, pending).unwrap_or_else(|e| e.into_inner()).0,
+        None => state.1.wait_while(guard, pending).unwrap_or_else(|e| e.into_inner()),
+    };
+    if disposed.load(Ordering::Acquire) { Stop }
+    else if std::mem::take(&mut guard.clock_changed) { Clock }
+    else if guard.generation != generation { Changed }
+    else { Deadline }
+}
+
+#[test]
+fn schedule_stop_before_and_after_lock() {
+    for timeout in [None, Some(Duration::from_secs(3600))] {
+        let state = Arc::new((Mutex::new(ScheduleState::default()), Condvar::new()));
+        let disposed = Arc::new(AtomicBool::new(true));
+        assert_eq!(schedule_wait(&disposed, &state, timeout, || panic!()), ScheduleWake::Stop);
+        disposed.store(false, Ordering::Release);
+        state.0.lock().unwrap().clock_changed = true;
+        assert_eq!(schedule_wait(&disposed, &state, timeout, || panic!()), ScheduleWake::Clock);
+        let (ready, waiting) = std::sync::mpsc::channel();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let pair = state.clone();
+        let stopped = disposed.clone();
+        let worker = thread::spawn(move || {
+            tx.send(schedule_wait(&stopped, &pair, timeout, || ready.send(()).unwrap())).unwrap();
+        });
+        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+        disposed.store(true, Ordering::Release);
+        state.0.lock().unwrap().generation += 1;
+        state.1.notify_all();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), ScheduleWake::Stop);
+        worker.join().unwrap();
     }
 }
 

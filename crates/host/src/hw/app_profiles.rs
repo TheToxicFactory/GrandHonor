@@ -109,19 +109,13 @@ fn wake() {
     cv.notify_all();
 }
 
-static SENDER: OnceLock<Mutex<mpsc::Sender<Event>>> = OnceLock::new();
-
-fn send(event: Event) {
-    if let Some(tx) = SENDER.get().and_then(|m| m.lock().ok()) {
-        let _ = tx.send(event);
-    }
-}
+static SENDER: Mutex<Option<mpsc::Sender<Event>>> = Mutex::new(None);
 
 /// The list of programs changed: re-check what runs, subscribe or unsubscribe.
 pub fn settings_changed() {
     // The threads start with the first chosen program, not at sign-in.
     start();
-    send(Event::Rescan);
+
     wake();
 }
 
@@ -134,14 +128,23 @@ pub fn start_if_needed() {
 }
 
 fn start() {
-    static STARTED: OnceLock<()> = OnceLock::new();
-    STARTED.get_or_init(|| {
-        let (tx, rx) = mpsc::channel();
-        let _ = SENDER.set(Mutex::new(tx.clone()));
-        let _ = tx.send(Event::Rescan);
-        let _ = std::thread::Builder::new().name("app-profiles".into()).stack_size(256 * 1024).spawn(move || watch(tx));
-        let _ = std::thread::Builder::new().name("app-profiles-apply".into()).stack_size(128 * 1024).spawn(move || dispatch(rx));
-    });
+    let mut slot = SENDER.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.as_ref().is_some_and(|tx| tx.send(Event::Rescan).is_ok()) { return; }
+    *slot = None;
+    let (tx, rx) = mpsc::channel();
+    if std::thread::Builder::new().name("app-profiles-apply".into()).stack_size(128 * 1024)
+        .spawn(move || dispatch(rx)).is_err() {
+        crate::log::error("Could not start profile dispatcher");
+        return;
+    }
+    let watch_tx = tx.clone();
+    if std::thread::Builder::new().name("app-profiles".into()).stack_size(256 * 1024)
+        .spawn(move || watch(watch_tx)).is_err() {
+        crate::log::error("Could not start profile watcher");
+        return;
+    }
+    let _ = tx.send(Event::Rescan);
+    *slot = Some(tx);
 }
 
 /// Keeps one subscription while the list is not empty; sleeps without a timeout otherwise.
@@ -186,7 +189,10 @@ fn watch(sender: mpsc::Sender<Event>) {
             }
         };
         // Events from before the subscription are not delivered: look at what runs now.
-        let _ = sender.send(Event::Rescan);
+        if sender.send(Event::Rescan).is_err() {
+            let _ = unsafe { services.CancelAsyncCall(&sink) };
+            return;
+        }
         // The query names the programs, so a list change, a failure or an empty list ends this
         // subscription and the loop subscribes again with the new list.
         let Ok(guard) = lock.lock() else { return };
@@ -199,20 +205,36 @@ fn watch(sender: mpsc::Sender<Event>) {
     }
 }
 
+fn complete_list<T>(end: HRESULT, values: T) -> Option<T> {
+    (end == windows::Win32::Foundation::ERROR_NO_MORE_FILES.to_hresult()).then_some(values)
+}
+
+#[test]
+fn rejects_partial_profile_snapshots() {
+    use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_NO_MORE_FILES};
+    for values in [vec![], vec![17, 42]] {
+        assert_eq!(complete_list(ERROR_ACCESS_DENIED.to_hresult(), values.clone()), None);
+        assert_eq!(complete_list(ERROR_NO_MORE_FILES.to_hresult(), values.clone()), Some(values));
+    }
+}
+
 /// Process ids of the chosen programs that run now.
-fn running_listed(power_names: &[String], hdr_names: &[String]) -> (HashSet<u32>, HashSet<u32>) {
+fn running_listed(power_names: &[String], hdr_names: &[String]) -> Option<(HashSet<u32>, HashSet<u32>)> {
     let mut power_running = HashSet::new();
     let mut hdr_running = HashSet::new();
     if power_names.is_empty() && hdr_names.is_empty() {
-        return (power_running, hdr_running);
+        return Some((power_running, hdr_running));
     }
     unsafe {
         let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return (power_running, hdr_running);
+            return None;
         };
         let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-        let mut ok = Process32FirstW(snap, &mut entry).is_ok();
-        while ok {
+        if Process32FirstW(snap, &mut entry).is_err() {
+            let _ = CloseHandle(snap);
+            return None;
+        }
+        loop {
             let end = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
             let name = String::from_utf16_lossy(&entry.szExeFile[..end]).to_ascii_lowercase();
             if power_names.iter().any(|l| l == &name) {
@@ -221,11 +243,12 @@ fn running_listed(power_names: &[String], hdr_names: &[String]) -> (HashSet<u32>
             if hdr_names.iter().any(|l| l == &name) {
                 hdr_running.insert(entry.th32ProcessID);
             }
-            ok = Process32NextW(snap, &mut entry).is_ok();
+            if let Err(error) = Process32NextW(snap, &mut entry) {
+                let _ = CloseHandle(snap);
+                return complete_list(error.code(), (power_running, hdr_running));
+            }
         }
-        let _ = CloseHandle(snap);
     }
-    (power_running, hdr_running)
 }
 
 /// What to put back when the last watched program closes.
@@ -264,7 +287,23 @@ fn dispatch(events: mpsc::Receiver<Event>) {
     let mut running_hdr = HashSet::new();
     let mut hdr_active = None;
     let mut saved = load();
-    for event in events {
+    let mut retry = 0u64;
+    loop {
+        let event = if retry == 0 {
+            let Ok(event) = events.recv() else { break };
+            event
+        } else {
+            // A complete snapshot supersedes events received while state was uncertain.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(retry);
+            while std::time::Instant::now() < deadline {
+                match events.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+                    Ok(_) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    Err(mpsc::RecvTimeoutError::Timeout) => break,
+                }
+            }
+            Event::Rescan
+        };
         let power_names = settings::app_profiles();
         let hdr_names = display_hdr::watched_programs();
         match event {
@@ -280,7 +319,15 @@ fn dispatch(events: mpsc::Receiver<Event>) {
                 running.remove(&pid);
                 running_hdr.remove(&pid);
             }
-            Event::Rescan => (running, running_hdr) = running_listed(&power_names, &hdr_names),
+            Event::Rescan => {
+                let Some(snapshot) = running_listed(&power_names, &hdr_names) else {
+                    if retry == 0 { crate::log::info("Process snapshot incomplete; keeping current profiles"); }
+                    retry = (retry * 2).clamp(1, 30);
+                    continue;
+                };
+                retry = 0;
+                (running, running_hdr) = snapshot;
+            }
         }
         let hdr_now = !running_hdr.is_empty();
         if hdr_active != Some(hdr_now) {

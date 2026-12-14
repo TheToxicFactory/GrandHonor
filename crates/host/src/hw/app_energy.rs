@@ -72,10 +72,7 @@ pub fn begin() -> bool {
 fn collect() -> Result<Vec<AppUse>, String> {
     let dir = crate::known_dirs::windows()
         .join("Temp")
-        .join(format!("GrandHonor-energy-{}", std::process::id()));
-    if dir.exists() {
-        let _ = std::fs::remove_dir_all(&dir);
-    }
+        .join(format!("GrandHonor-energy-{}-{}", std::process::id(), grandhonor_core::protocol::now_dotnet_ticks()));
     // Administrators and SYSTEM only: a user could otherwise swap the file we read.
     crate::scheduler::create_protected_directory(&dir, true)?;
     let result = run_powercfg(&dir.join("srum.csv"));
@@ -83,10 +80,41 @@ fn collect() -> Result<Vec<AppUse>, String> {
     result
 }
 
+pub(super) fn wait_powercfg(child: &mut std::process::Child, seconds: u64, cancelled: impl Fn() -> bool) -> bool {
+    let deadline = Instant::now() + std::time::Duration::from_secs(seconds);
+    while !cancelled() && Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            Err(_) => break,
+        }
+    }
+    let _ = child.kill();
+    false
+}
+
+#[test]
+fn diagnostic_deadline_and_cancellation_stop_child() {
+    use std::os::windows::process::CommandExt;
+    for cancel in [false, true] {
+        let mut child = std::process::Command::new(crate::known_dirs::system32().join("more.com"))
+            .creation_flags(0x0800_0000)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn().unwrap();
+        assert!(!wait_powercfg(&mut child, if cancel { 60 } else { 0 }, || cancel));
+        let end = Instant::now() + std::time::Duration::from_secs(2);
+        while child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < end);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+}
+
 fn run_powercfg(file: &Path) -> Result<Vec<AppUse>, String> {
     use std::os::windows::process::CommandExt;
     let failed = || t("Windows не отдала данные о расходе", "Windows did not provide usage data", "Windows 未提供耗电数据").to_string();
-    let status = std::process::Command::new(crate::known_dirs::system32().join("powercfg.exe"))
+    let mut child = std::process::Command::new(crate::known_dirs::system32().join("powercfg.exe"))
         .arg("/srumutil")
         .arg("/output")
         .arg(file)
@@ -94,25 +122,29 @@ fn run_powercfg(file: &Path) -> Result<Vec<AppUse>, String> {
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status()
+        .spawn()
         .map_err(|_| failed())?;
-    if !status.success() {
+    if !wait_powercfg(&mut child, 60, || false) {
         return Err(failed());
     }
-    let bytes = std::fs::read(file).map_err(|_| failed())?;
+    use std::io::Read;
+    const MAX_CSV: u64 = 32 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    std::fs::File::open(file).map_err(|_| failed())?.take(MAX_CSV + 1)
+        .read_to_end(&mut bytes).map_err(|_| failed())?;
+    if bytes.len() as u64 > MAX_CSV { return Err(failed()); }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| failed())?.as_secs() as i64;
     let user = crate::scheduler::current_user_sid()?;
     Ok(parse(&decode(&bytes), now, &user))
 }
 
 /// powercfg may write UTF-16 (with BOM) or UTF-8/ANSI text.
-fn decode(bytes: &[u8]) -> String {
+pub(super) fn decode(bytes: &[u8]) -> String {
     if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
-        let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-        return String::from_utf16_lossy(&units);
+        let units = bytes[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]));
+        return char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect();
     }
-    let text = String::from_utf8_lossy(bytes);
-    text.strip_prefix('\u{FEFF}').unwrap_or(&text).to_string()
+    String::from_utf8_lossy(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)).into_owned()
 }
 
 fn split_csv(line: &str) -> Vec<String> {

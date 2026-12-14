@@ -235,3 +235,56 @@ pub fn rescan() -> bool {
             && CM_Reenumerate_DevNode(root, CM_REENUMERATE_SYNCHRONOUS) == CR_SUCCESS
     }
 }
+
+// Only the internal FTSC1000 touchscreen collection on ZQC-P. Never
+// disable the parent, a pen, a touchpad, or a separately attached display.
+pub fn touchscreen() -> Option<(String, u32, bool)> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::*;
+    let mut ids = [0u16; 8192];
+    let flags = CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT;
+    if unsafe { CM_Get_Device_ID_ListW(windows::core::w!("HID"), &mut ids, flags) } != CR_SUCCESS {
+        return None;
+    }
+    let mut found = None;
+    for raw in ids.split_inclusive(|&v| v == 0).take_while(|id| id.len() > 1) {
+        let id = String::from_utf16_lossy(&raw[..raw.len()-1]);
+        if !id.to_ascii_uppercase().starts_with("HID\\FTSC1000&COL01\\") { continue; }
+        let (mut node, mut parent) = (0, 0);
+        let mut bus = [0u16; 256];
+        let mut hw = [0u16; 512];
+        let mut len = std::mem::size_of_val(&hw) as u32;
+        let mut status = CM_DEVNODE_STATUS_FLAGS::default();
+        let mut problem = CM_PROB::default();
+        // raw includes its terminator. Registry property length is in bytes.
+        unsafe {
+            if CM_Locate_DevNodeW(&mut node, PCWSTR(raw.as_ptr()), CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS
+                || CM_Get_Parent(&mut parent, node, 0) != CR_SUCCESS
+                || CM_Get_Device_IDW(parent, &mut bus, 0) != CR_SUCCESS
+                || CM_Get_DevNode_Registry_PropertyW(node, CM_DRP_HARDWAREID, None,
+                    Some(hw.as_mut_ptr().cast()), &mut len, 0) != CR_SUCCESS
+                || CM_Get_DevNode_Status(&mut status, &mut problem, node, 0) != CR_SUCCESS {
+                return None;
+            }
+        }
+        if found.is_some() || !String::from_utf16_lossy(&bus).to_ascii_uppercase().starts_with("ACPI\\FTSC1000\\")
+            || !hw.split(|&v| v == 0).any(|s| s.iter().copied().eq("HID_DEVICE_UP:000D_U:0004".encode_utf16())) {
+            return None;
+        }
+        let enabled = status.0 & DN_HAS_PROBLEM.0 == 0 && status.0 & DN_STARTED.0 != 0;
+        if !enabled && problem != CM_PROB_DISABLED { return None; }
+        found = Some((id, node, enabled));
+    }
+    found
+}
+
+pub fn set_touchscreen(expected: &str, enable: bool) -> bool {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::*;
+    let Some((id, node, current)) = touchscreen() else { return false; };
+    if id != expected { return false; }
+    if current == enable { return true; }
+    // Omit CM_DISABLE_PERSIST so reboot restores touch.
+    let result = unsafe {
+        if enable { CM_Enable_DevNode(node, 0) } else { CM_Disable_DevNode(node, CM_DISABLE_UI_NOT_OK) }
+    };
+    result == CR_SUCCESS && touchscreen().is_some_and(|(key, _, on)| key == expected && on == enable)
+}

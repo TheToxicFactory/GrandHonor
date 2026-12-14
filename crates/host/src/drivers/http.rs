@@ -213,17 +213,25 @@ fn is_transient(err: &str) -> bool {
 }
 
 /// Runs `op` up to three times, waiting 1.5 s and then 4 s after a transient transport error.
-fn with_retries<T>(what: &str, mut op: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+fn with_retries<T>(what: &str, op: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    retry_if(what, op, |_| false)
+}
+
+fn retry_if<T>(what: &str, mut op: impl FnMut() -> Result<T, String>, temporary: impl Fn(&T) -> bool) -> Result<T, String> {
     let mut attempt = 0;
     loop {
-        match op() {
-            Err(err) if is_transient(&err) && attempt < 2 => {
-                attempt += 1;
-                crate::log::info(&format!("{what}: {err}; retry {attempt} of 2"));
-                std::thread::sleep(std::time::Duration::from_millis(if attempt == 1 { 1_500 } else { 4_000 }));
-            }
-            other => return other,
+        let result = op();
+        let retry = match &result {
+            Ok(value) => temporary(value),
+            Err(error) => is_transient(error),
+        };
+        if !retry || attempt >= 2 {
+            return result;
         }
+        attempt += 1;
+        let reason = result.as_ref().err().map(String::as_str).unwrap_or("temporary HTTP status");
+        crate::log::info(&format!("{what}: {reason}; retry {attempt} of 2"));
+        std::thread::sleep(std::time::Duration::from_millis(if attempt == 1 { 1_500 } else { 4_000 }));
     }
 }
 
@@ -307,7 +315,38 @@ fn post_json_once(url_str: &str, json_body: &[u8], timeout_ms: i32) -> Result<Ht
     Ok(HttpResponseData { status, body, rate_limit_reset: None })
 }
 
-pub fn head_package(url: &Url, timeout_ms: i32) -> Result<u16, String> {
+pub fn head_package(url: &Url, timeout_ms: i32) -> Result<Option<(u16, Option<u64>)>, String> {
+    probe_with_retries(|| head_once(url, timeout_ms))
+}
+
+// None denotes a rejected redirect. Never infer trust from translated diagnostics.
+fn probe_with_retries(probe: impl FnMut() -> Result<Option<(u16, Option<u64>)>, String>)
+    -> Result<Option<(u16, Option<u64>)>, String>
+{
+    retry_if("HEAD", probe, |response| matches!(response, Some((408 | 502 | 503 | 504, _))))
+}
+
+#[test]
+fn availability_retries_only_temporary_failures() {
+    let mut calls = 0;
+    let result = with_retries("HEAD", || {
+        calls += 1;
+        if calls == 1 { Err("0x80072EE2".into()) } else { Ok(200) }
+    });
+    assert_eq!((calls, result), (2, Ok(200)));
+    calls = 0;
+    let result: Result<(), String> = with_retries("HEAD", || {
+        calls += 1;
+        Err("invalid redirect".into())
+    });
+    assert!(result.is_err());
+    assert_eq!(calls, 1);
+    let mut responses = [Some((503, None)), Some((200, Some(21)))].into_iter();
+    assert_eq!(probe_with_retries(|| Ok(responses.next().unwrap())), Ok(Some((200, Some(21)))));
+    assert_eq!(probe_with_retries(|| Ok(None)), Ok(None));
+}
+
+fn head_once(url: &Url, timeout_ms: i32) -> Result<Option<(u16, Option<u64>)>, String> {
     let session = open_session(timeout_ms)?;
     let mut current = url.clone();
     for _ in 0..=MAX_REDIRECTS {
@@ -320,15 +359,16 @@ pub fn head_package(url: &Url, timeout_ms: i32) -> Result<u16, String> {
         }
         let status = query_status_code(&req)?;
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
-            let location = query_location_header(&req)
-                .ok_or(grandhonor_core::locale::t("Загрузка драйвера перенаправлена без нового адреса.", "The driver package redirected without a Location header.", "驱动程序下载重定向时未提供新地址。"))?;
-            current = validate_redirect_url(&current, &location)
-                .ok_or(grandhonor_core::locale::t("Загрузка драйвера перенаправлена на недоверенный адрес.", "The driver package redirected outside the trusted HTTPS sources.", "驱动程序下载被重定向到不受信任的地址。"))?;
+            let Some(next) = query_location_header(&req)
+                .and_then(|location| validate_redirect_url(&current, &location)) else {
+                return Ok(None);
+            };
+            current = next;
             continue;
         }
-        return Ok(status);
+        return Ok(Some((status, (status == 200).then(|| query_content_length(&req)).flatten())));
     }
-    Err(grandhonor_core::locale::t("Слишком много перенаправлений при загрузке драйвера.", "Too many driver package redirects.", "驱动程序下载重定向次数过多。").to_string())
+    Ok(None)
 }
 
 pub fn download_package_to_file(

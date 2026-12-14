@@ -66,8 +66,7 @@ pub fn extension_dir() -> Option<PathBuf> {
     dir.join("manifest.json").is_file().then_some(dir)
 }
 
-/// The NPU restoration model is part of this build (it is left out where its licence forbids
-/// redistribution).
+/// The NPU upscaling model is part of this build, next to the extension.
 pub fn npu_model_present() -> bool {
     extension_dir().is_some_and(|dir| dir.join("models").join("liveaction-webnn.bin").is_file())
 }

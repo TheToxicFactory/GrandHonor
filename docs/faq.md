@@ -12,7 +12,7 @@ Yes: PC Manager, HONOR OSD and Magicore can all go. Keep the HONOR **drivers** i
 The charge limits, keyboard backlight and fan readings are firmware settings that Windows only allows for administrators. The setup is not code-signed yet, so SmartScreen does not know it: choose **More info → Run anyway**, or build it from the source code. With **Smart App Control** turned on, Windows blocks unsigned programs without that button: GrandHonor can then only be built from source, or Smart App Control turned off in Windows Security → App & browser control (it cannot be turned back on without resetting Windows).
 
 ### How much does it use?
-In the background only `GrandHonor.exe` runs, in Windows' efficiency mode, without the GPU, waiting for events. The open panel uses about 80–150 MB of memory and about 0.2 % of the CPU; once closed, it uses nothing.
+The background service `GrandHonor.exe` uses Windows efficiency mode and does not render graphics. Closing the panel ends its window process. Each connected browser can keep a separate `GrandHonor.Panel.exe` process for settings. The browser handles video processing.
 
 ### Why is HONOR Performance unavailable in Performance?
 Performance requests the firmware's performance mode when the charger is connected, the battery has at least 20 % and HUNTER is off. If part of the profile is unavailable, check the message at the top of Power. Select the profile again after resolving the cause.
@@ -45,7 +45,9 @@ GitHub allows 60 update checks an hour per internet address without an account; 
 GrandHonor 2.5.2 and earlier could hang while quitting. Click **Cancel**, end **GrandHonor** in Task Manager (Details tab), run the setup again. Newer versions close by themselves.
 
 ### Are my settings kept when I update?
-Yes. They live in `%APPDATA%\GrandHonor\settings.json`, which setup never touches, and a copy is saved at every start and before each update. **System → Export settings** saves them to a file of your choice. A failed update rolls back by itself; **System → Roll back** does it by hand.
+Yes. They live in `%APPDATA%\GrandHonor\settings.json`, which setup never touches, and the app tries to save a copy at startup and before updates. If settings are empty, unreadable or fail import validation, the previous copy stays intact. The transfer file limit is 1 MiB. **System → Export settings** saves them to a file of your choice. If an update fails, GrandHonor tries to restore the previous version once the app has stopped. For a manual rollback, use **System → Roll back**. If the app will not start, reinstall it in the same folder.
+
+GrandHonor leaves an unreadable settings file untouched. If you have it open in an editor, close the editor and try again. If the error persists, keep the file and include the error message when asking for help.
 
 ### The icon vanished or the Fn keys stopped working.
 Closing the panel keeps GrandHonor running — Windows may have moved the icon into the hidden area (**^**): drag it onto the taskbar. If it is not there, start GrandHonor from the Start menu and check **System → Start with Windows**.
@@ -60,10 +62,34 @@ Open **Drivers → Device check → Run check**. The page reports Windows device
 On laptops where YOYO sends `F11`, its assignment also applies to regular `F11`, including on an external keyboard. Choose **Keyboard → Keys → YOYO key (F11) → Windows default** to restore the usual action.
 
 ### Why does the driver check ask me to try again?
-GrandHonor shows the packages it could check, how many requests failed and which requests they were. Run the check again to include the remaining packages.
+GrandHonor shows the packages it found and why the check was incomplete. If the catalogue is empty, the server did not respond or a link points to an untrusted site, try again later. In these cases, finding zero updates does not confirm that all drivers are up to date.
 
 ### The panel could not save a power profile.
 Check the Windows error shown in the panel. If the settings file is busy, wait a moment and select the profile again. GrandHonor keeps your previous selection until it can save the new one.
 
 ### How do I report a problem?
 Open **Drivers → Device check → System report** — it copies the model, BIOS, Windows version and the event log — and paste it into a [new issue](https://github.com/TheToxicFactory/GrandHonor/issues/new/choose). The log file itself is `%LOCALAPPDATA%\GrandHonor\GrandHonor.log`.
+
+### What if a driver installation takes a long time?
+
+Check whether the installer is waiting for your input. After 30 minutes GrandHonor displays a warning and lets you check and save packages. Installation and import become available again when the installer exits. Never interrupt a BIOS update. Refresh the version list when the update finishes.
+
+File selection times out after five minutes. If the file dialog is still open, close it and repeat the command.
+
+### Why does the panel ask me to try again?
+
+The available commands changed while you were making a selection. GrandHonor cancelled that selection. Check the updated options and try again if you still want to make the change.
+
+## Why does the video start without enhancement?
+
+Connect the charger. The player shows the original while the browser prepares the model for a supported video. If you switch processing off and back on within 30 seconds in the same visible tab, the browser can reuse the prepared model. Processing stops on battery power. Keep the tab visible to adjust HDR while paused. After seeking, smooth motion resumes once the player supplies two new frames.
+
+## How do I reduce glare from sunlight and reflections?
+
+Pause an SDR video and open **Display → Adjust HDR**. If the brightest patches under the photo merge, lower peak brightness. Then try **Highlight brightness** at 60% and compare clouds and reflections. The scale follows the peak and stays fixed as you adjust highlights. Solid white in the source can be dimmed, but lost detail cannot be recovered.
+
+## Why can motion look uneven at 120 fps?
+
+The output rate includes generated frames. When every fifth frame repeats, the extension needs several cycles to recognise the pattern. **Auto ×2** limits 30 fps video to 60 fps even at 120 Hz. The extension reduces changes in sharpness between frames. Grass and leaves may still shimmer. If motion skips, compare it with smoothing off.
+
+After updating GrandHonor, reload GrandHonor VSR once in **Extensions** and refresh the video tab. To check a jump in moving text or a blurred background, replay the same moment at the same resolution with **Video smoothness → Off**. Keep HDR and upscaling unchanged. A 24 fps source targets 48 fps with Auto ×2, even on a 120 Hz screen.

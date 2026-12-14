@@ -106,6 +106,7 @@ impl MenuBuilder {
             notice_is_error: false,
             restore_state: settings::panel_state_restore(),
             job_running: crate::updater::checking() || crate::updater::installing() || crate::drivers::diagnostics::busy()
+                || crate::drivers::diagnostics::pending_install()
                 || crate::hw::device_check::busy() || crate::hw::app_energy::busy(),
         };
         let mut state = state;
@@ -313,6 +314,17 @@ pub fn build_panel_snapshot(ctx: &HostContext) -> (PanelState, HashMap<u32, Acti
     let hdr = crate::hw::display_hdr::status();
     let hdr_command = build_hdr_section(&mut screen, hdr);
     build_oled_section(&mut screen, ctx.on_update_tray_icon.clone());
+    if let Some((id, _, enabled)) = crate::hw::devices::touchscreen() {
+        let mut card = screen.add_card(t("Сенсорный экран", "Touchscreen", "触摸屏"),
+            Some(t("Отключение до перезагрузки. Тачпад продолжит работать",
+                   "Off until restart. The touchpad stays active", "重启后恢复触摸，不影响触控板")), "display");
+        card.add_command_ex(t("Касания экрана", "Touch input", "屏幕触控"), Some(Box::new(move || {
+            if !crate::hw::devices::set_touchscreen(&id, !enabled) {
+                show_error_box(t("Не удалось подтвердить состояние сенсорного экрана",
+                    "Could not verify the touchscreen state", "无法确认触摸屏状态"));
+            }
+        })), None, None, Some("switch"), true, enabled);
+    }
     screen.add_item(t("Цвет и комфорт глаз", "Colour and eye comfort", "色彩与护眼"), None, false, false, None);
     build_display_filter_section(&mut screen);
     build_clarity_section(&mut screen);
@@ -1216,7 +1228,10 @@ fn build_battery_section(menu: &mut SubMenu<'_>) {
     options.add_command_ex(
         t("Умная зарядка", "Smart charging", "智能充电"),
         Some(Box::new(move || {
-            settings::set_smart_charge_enabled(!smart);
+            if let Err(message) = settings::set_smart_charge_enabled(!smart) {
+                show_error_box(&message);
+                return;
+            }
             if smart {
                 crate::hw::smart_charge::release();
             } else {
@@ -1247,7 +1262,9 @@ fn build_battery_section(menu: &mut SubMenu<'_>) {
             t("Зарядить до 100% один раз", "Charge to 100% once", "单次充满 100%"),
             Some(Box::new(move || {
                 if once {
-                    std::thread::spawn(|| crate::hw::battery_alerts::end_full_charge(false));
+                    if let Err(message) = crate::hw::battery_alerts::finish_full_charge(false) {
+                        show_error_box(&message);
+                    }
                 } else {
                     match crate::hw::battery_alerts::start_full_charge() {
                         Ok(()) => crate::osd::show(Icon::Battery, t("Заряжаем до 100%", "Charging to 100%", "正在充至 100%"), None),
@@ -1827,31 +1844,6 @@ fn build_oled_section(menu: &mut SubMenu<'_>, update_tray: Arc<dyn Fn() + Send +
         Some(t("Выберите ярлык повторно, чтобы вернуть исходный значок", "Choose the shortcut again to restore its original icon", "再次选择快捷方式以恢复原图标")),
         None, Some("card"), true, false,
     );
-}
-
-#[allow(dead_code)]
-fn build_tray_metrics_section(menu: &mut SubMenu<'_>, update: Arc<dyn Fn() + Send + Sync>) {
-    let selected = settings::tray_metrics();
-    let mut page = menu.add_submenu_ex(
-        t("Показания в трее", "Tray readings", "托盘读数"),
-        Some(if selected == 0 { t("Выключены", "Off", "已关闭") } else { t("Включены", "On", "已开启") }),
-        None, Some("collection"),
-    );
-    page.add_item(
-        t("Значки датчиков", "Sensor icons", "传感器图标"),
-        None, false, false, Some(t("Выберите значки и закрепите их в панели задач Windows", "Choose icons and pin them to the Windows taskbar", "选择图标并将其固定到 Windows 任务栏")),
-    );
-    for metric in TrayMetric::ALL {
-        let update = update.clone();
-        page.add_command_ex(
-            crate::tray_metrics::label(metric),
-            Some(Box::new(move || {
-                settings::toggle_tray_metric(metric);
-                update();
-            })),
-            None, None, Some("switch"), true, selected & metric.bit() != 0,
-        );
-    }
 }
 
 fn timeout_label(seconds: u32) -> String {
@@ -2715,13 +2707,12 @@ fn build_browser_video_section(menu: &mut SubMenu<'_>) {
     }
     let bits = settings::browser_vsr();
     let on = bits & 1 != 0;
-    let npu = bits & 16 != 0;
     let mut card = menu.add_card(
         t("Видео в браузере", "Video in the browser", "浏览器视频"),
         Some(t(
-            "Нейросеть на видеокарте делает видео плавным до 60 или 120 кадров/с",
-            "A neural network on the graphics makes video smooth, up to 60 or 120 frames/s",
-            "显卡上的神经网络让视频流畅至 60 或 120 帧/秒",
+            "Улучшение видео и удвоение частоты кадров работают только от сети",
+            "Video enhancement and frame doubling require AC power",
+            "仅接通电源时增强视频并将帧率加倍",
         )),
         "video",
     );
@@ -2739,42 +2730,78 @@ fn build_browser_video_section(menu: &mut SubMenu<'_>) {
     );
     let mut smooth = page.add_card(
         t("Плавность видео (RIFE)", "Video smoothness (RIFE)", "视频流畅度 (RIFE)"),
-        Some(t("Нейросеть RIFE на видеокарте достраивает промежуточные кадры. Видео, у которого кадров уже достаточно, не обрабатывается",
-               "The RIFE neural network on the graphics adds frames in between. Video that already has enough frames is left as it is",
-               "显卡上的 RIFE 神经网络生成中间帧。帧数已足够的视频不做处理")),
+        Some(t("30 → 60 или 60 → 120 кадров/с. Если экран не поддерживает удвоение, сохраняется исходная частота.",
+               "30 → 60 or 60 → 120 fps. Keeps the original rate if the display cannot show twice as many frames.",
+               "30 → 60 或 60 → 120 帧/秒。如果屏幕刷新率不足，则保留原始帧率。")),
         "video",
     );
-    let frames = if bits & 64 != 0 { 0 } else if bits & 512 != 0 { 120 } else { 60 };
+    let enabled = bits & 64 == 0;
     let mut seg = smooth.add_container("", "card-choice");
-    for (value, label) in [(0, t("Выкл.", "Off", "关")), (60, t("До 60", "Up to 60", "至 60")), (120, t("До 120", "Up to 120", "至 120"))] {
-        let stored = match value { 0 => 64, 120 => 512, _ => 0 };
-        seg.add_command_ex(label, Some(Box::new(move || settings::set_browser_vsr_bits(64 | 512, stored))), None, None, Some("pill"), on, frames == value);
+    for (value, label) in [(false, t("Выкл.", "Off", "关")), (true, t("Авто ×2", "Auto ×2", "自动 ×2"))] {
+        let stored = if value { 0 } else { 64 };
+        seg.add_command_ex(label, Some(Box::new(move || settings::set_browser_vsr_bits(64 | 512, stored))), None, None, Some("pill"), on, enabled == value);
     }
-    // (bit, title, help, the bit switches the feature off, needs the badge)
-    let mut switches: Vec<(u32, &str, Option<&str>, bool, bool)> = vec![
-        (1024, t("Экономить на батарее", "Save battery", "使用电池时节能"),
-            Some(t("Без зарядки — не больше 60 кадров/с и только для видео до 30 кадров/с",
-                   "Without the charger: at most 60 frames/s, and only for video up to 30 frames/s",
-                   "未接电源时：最多 60 帧/秒，且仅处理 30 帧/秒及以下的视频")), true, false),
-        (2, t("Плашка VSR", "VSR badge", "VSR 标记"), Some(t("В правом верхнем углу видео", "In the video's top-right corner", "显示在视频右上角")), false, false),
+    // Bit 11 enables video HDR. Each tuning field holds step + 1, zero uses the default.
+    let hdr = bits & 2048 != 0;
+    let mut hdr_card = page.add_card(
+        t("HDR для SDR-видео", "HDR for SDR video", "为 SDR 视频启用 HDR"),
+        Some(t("Требуется HDR в Windows и поддержка браузера. Яркость зависит от экрана",
+               "Requires Windows HDR and browser support. Brightness depends on the display",
+               "需要 Windows HDR 和浏览器支持。亮度取决于显示器")), "video");
+    hdr_card.add_command_ex(t("Расширить диапазон яркости", "Expand brightness range", "扩展亮度范围"),
+        Some(Box::new(|| settings::toggle_browser_vsr(2048))), None, None, Some("switch"), on, hdr);
+    let mut tuning = hdr_card.add_submenu_ex(t("Настроить HDR", "Adjust HDR", "调整 HDR"), None, None, Some("card-link"));
+    for (shift, title, unit, base, increment, default) in [
+        (12, t("Пиковая яркость", "Peak brightness", "峰值亮度"), t(" нит", " nits", " 尼特"), 150, 50, 9),
+        (37, t("Яркость бликов", "Highlight brightness", "高光亮度"), "%", 20, 4, 15),
+        (17, t("Яркость полутонов", "Middle grey", "中灰亮度"), "%", 50, 5, 10),
+        (32, t("Яркость полутеней", "Shadow brightness", "暗部亮度"), "%", 50, 5, 10),
+        (22, t("Контраст", "Contrast", "对比度"), "%", 50, 5, 10),
+        (27, t("Насыщенность", "Saturation", "饱和度"), "%", 0, 10, 10),
+    ] {
+        let stored = if shift == 37 { settings::hdr_highlights() } else if shift == 32 { settings::hdr_shadows() } else { (bits >> shift) & 31u32 };
+        let code = |i: u32| match (shift, i) {
+            (12, 0..=4) => 22 + i,
+            (12, 5..=25) => i - 4,
+            _ => i + 1,
+        };
+        let count = if shift == 12 { 28 } else { 21 };
+        let selected = (0..count).find(|&i| code(i) == stored).unwrap_or(default);
+        tuning.add_item(title, None, false, false, None);
+        let field = format!("video-hdr-{}", (shift - 12) / 5);
+        let mut slider = tuning.add_container("", "slider");
+        for i in 0..count {
+            let (mask, value) = if shift == 37 { (0, 32 + code(i)) } else if shift == 32 { (0, code(i)) } else { (31 << shift, code(i) << shift) };
+            let label = format!("{}{unit}", base + increment * i);
+            slider.add_command_ex(&label, Some(Box::new(move ||
+                settings::set_browser_vsr_bits(mask, value)
+            )), Some(title), None, Some(&field), true, i == selected);
+        }
+    }
+    tuning.add_command_ex(t("Сбросить настройки HDR", "Reset HDR settings", "重置 HDR 设置"),
+        Some(Box::new(settings::reset_video_hdr)), None, None, None, true, false);
+    // (bit, title, help, needs the badge)
+    let mut switches: Vec<(u32, &str, Option<&str>, bool)> = vec![
+        (2, t("Плашка VSR", "VSR badge", "VSR 标记"), Some(t("В правом верхнем углу видео", "In the video's top-right corner", "显示在视频右上角")), false),
         (4, t("Подробности на плашке", "Details on the badge", "在标记上显示详情"),
-            Some(t("Размеры, кадры/с и время обработки", "Sizes, frame rate and processing time", "尺寸、帧率和处理用时")), false, true),
+            Some(t("Размеры, кадры/с и время обработки", "Sizes, frame rate and processing time", "尺寸、帧率和处理用时")), true),
     ];
     if browser_vsr::npu_model_present() {
-        switches.insert(1, (16, t("Восстановление на NPU", "Restoration on the NPU", "NPU 修复"),
-            Some(t("Опыт: видео до 480p без блоков и лесенок. Нужен WebNN в браузере, запуск 15–30 с, только от зарядки",
-                   "Experimental: video up to 480p without blocks and jaggies. Needs WebNN in the browser, starts in 15–30 s, only on the charger",
-                   "实验功能：480p 及以下视频去除色块和锯齿。需要浏览器支持 WebNN，启动需 15–30 秒，仅在接通电源时")), false, false));
+        switches.insert(0, (16, t("Апскейлинг на NPU", "Upscaling on the NPU", "NPU 超分"),
+            Some(t("Опыт: видео до 480p увеличивается без блоков и лесенок (144p → 360p, 240p → 480p, 360p и 480p → 720p), 720p и выше остаётся оригиналом. Кадры достраивает RIFE, если он включён. Нужен WebNN в браузере, запуск около 30 с, только от зарядки",
+                   "Experimental: video up to 480p is enlarged without blocks and jaggies (144p → 360p, 240p → 480p, 360p and 480p → 720p); 720p and above stays original. RIFE adds frames when it is on. Needs WebNN in the browser, starts in about 30 s, only on the charger",
+                   "实验功能：480p 及以下视频放大并去除色块和锯齿（144p → 360p，240p → 480p，360p 和 480p → 720p），720p 及以上保持原样。开启 RIFE 时由其补帧。需要浏览器支持 WebNN，启动约需 30 秒，仅在接通电源时")), false));
     }
-    if npu && browser_vsr::npu_model_present() {
-        switches.push((8, t("Сравнить с оригиналом", "Compare with the original", "与原始画面对比"),
-            Some(t("Слева оригинал, справа результат NPU", "Original on the left, NPU result on the right", "左侧为原始画面，右侧为 NPU 结果")), false, false));
-    }
-    for (bit, title, help, inverted, needs_badge) in switches {
+    // Shown with or without the NPU: it splits whatever is switched on (upscaling, frame generation).
+    switches.push((8, t("Сравнить с оригиналом", "Compare with the original", "与原始画面对比"),
+        Some(t("Полоса посередине: слева оригинал, справа то, что включено",
+               "A bar in the middle: the original on the left, what is switched on on the right",
+               "中间一条竖线：左侧为原始画面，右侧为已开启的效果")), false));
+    for (bit, title, help, needs_badge) in switches {
         page.add_command_ex(
             title,
             Some(Box::new(move || settings::toggle_browser_vsr(bit))),
-            help, None, Some("switch"), on && (!needs_badge || bits & 2 != 0), (bits & bit != 0) != inverted,
+            help, None, Some("switch"), on && (!needs_badge || bits & 2 != 0), bits & bit != 0,
         );
     }
     page.add_item(

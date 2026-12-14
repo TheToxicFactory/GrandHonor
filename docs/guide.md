@@ -94,6 +94,22 @@ In **Brightness and screen care**, open **⋯** and drag the brightness slider. 
 
 Click the sun icon in the tray to open the built-in screen brightness slider. The screen brightness changes as you drag the slider. Turn the wheel over the icon or inside the popup to adjust brightness in five-percentage-point steps. The gear opens **Display**. The indicator stays in place. The number shows the requested brightness and the bar follows smoothly. If the display applies a different level, the number updates when Windows confirms it. In the Display brightness options, you can hide the icon or choose what clicking it with the middle button does: dim to 15% and restore the previous level, toggle Eye comfort, or turn off the screen.
 
+On supported laptops, **Display → Touchscreen** turns off touch on the built-in display until Windows restarts. Use the touchpad or mouse to turn it back on at any time.
+
+### Video in the browser
+
+Click the **H** icon → **Display** → **Video**. The **Video in the browser** card sets up the GrandHonor extension for Microsoft Edge and Google Chrome; until the extension is installed, the settings change nothing. A build without the extension has no **Video** section.
+
+- **Enhance video** — the master switch. Copy-protected video and sites that forbid processing stay unchanged.
+- **Video settings** — a sub-page with every other setting.
+  - **Video smoothness (RIFE)**: **Off** or **Auto ×2**. At most one midpoint is added between adjacent frames. 30 fps targets 60, and 60 fps targets 120 on a 120 Hz display. If doubling exceeds the display refresh rate, playback keeps the source rate. On a 120 Hz display, 24, 25 and 50 fps target 48, 50 and 100 fps. At normal speed without upscaling, the extension automatically smooths 30 fps video when every fifth frame repeats. When a power profile switches the display to 60 Hz, the extension follows the actual refresh rate of the browser. On bright pages with dense text, the extension may temporarily show original frames to keep lines straight.
+  - **Power** — on battery or when power information is unavailable, the original video plays without enhancements. Reconnecting the charger restores your choices.
+  - **HDR for SDR video** expands brightness on supported displays with HDR enabled in Windows. Use **Adjust HDR** to change peak brightness (150–1500 nits), highlight brightness (20–100% of peak, default 80%), middle grey, shadow brightness, contrast and saturation. Raise shadow brightness slightly if you lose detail in dark scenes. In the main panel, brightness and colour change as you drag a slider. Compare shadows along the waterfront and bright windows in the [Shanghai night photograph](https://polyhaven.com/a/shanghai_bund) by Greg Zaal (CC0). The four rightmost patches below it represent 85, 90, 95 and 100% of the selected peak. Lower the peak if they merge. With Windows HDR off, the preview uses SDR. To check highlights on AC power, pause an SDR video with video HDR active in a visible tab. The sliders update the paused picture. The value in nits is an estimate. Native HDR video stays unchanged.
+  - **Upscaling on the NPU** — for video up to 480p, the extension upscales up to 30 frames per second and blends the result with the original. RIFE then adds intermediate frames when smoothing is on. The actual output rate depends on display refresh and load. If processing falls behind, the browser shows the original. Neural upscaling is off at 720p and above. Needs WebNN in the browser, starts in about 30 s and runs only on the charger. If the browser refuses neural acceleration, the badge in the video corner says so in words. A build without the model has no such switch.
+  - **VSR badge** and **Details on the badge** — the badge in the video's top-right corner, and the sizes, frame rate and processing time on it. A clock means the next frame is pending. Original means upscaling is inactive. The arrow shows input and drawing rates. The display may show fewer distinct frames.
+  - **Compare with the original** — a bar in the middle: the original on the left, what is switched on on the right.
+  - **Installing** is a caption with a hint. The **Install in Microsoft Edge** / **Install in Google Chrome** buttons link GrandHonor with the browser and open the extensions page and the extension folder; a button is inactive when that browser is not installed. The extension itself is installed by hand: turn on developer mode on the extensions page, click Load unpacked and choose the folder that opens.
+
 <br clear="right">
 
 ---
@@ -128,13 +144,14 @@ Click the sun icon in the tray to open the built-in screen brightness slider. Th
 <img src="images/drivers.png" width="380" align="right" alt="Drivers tab">
 
 - **Check for updates** asks HONOR for drivers and BIOS for this exact laptop. An available update has an **Install** action with a confirmation and a **⋯** menu to save the verified package. GrandHonor checks the SHA-256 when HONOR publishes it. Otherwise, GrandHonor checks the HONOR signature on the installer, leaving the other files in the package without individual verification.
+  - A ZIP with several EXE files can only be saved using **⋯**. If HONOR provides a SHA-256 checksum, it must match. Otherwise the archive must contain at least one EXE and every EXE must be signed by HONOR. Other files are not individually verified. Installation from ZIP always requires exactly one validly signed EXE.
 - **Install BIOS** works only on the charger with at least 30 % battery. Keep the laptop on: it restarts by itself.
 - **Driver backup** — **Export** saves all installed drivers to an archive, **Import** puts them back.
 - **Device check**
   - Select **Run check** to check the hardware and Windows settings. Expand a group for individual results. You can cancel the check and keep the results collected so far.
   - Sound, camera, microphone and touchpad tests ask you to confirm what you hear or see. The memory checks cover 8 MiB allocated for the test. **Check internet access** sends a separate HTTPS request to Microsoft.
   - Devices with an error are listed with the reason. Open one to **restart** it or **roll back its driver** to the previous version (click twice to confirm).
-  - The NVMe health report shows wear, temperature, data written and hours when the drive provides them.
+  - The NVMe report shows wear, temperature, data written and hours of use for the drive containing Windows. Readings are unavailable if GrandHonor cannot identify a single system drive or the drive provides no data.
   - **Restart Bluetooth** or **Restart Wi-Fi** when a device will not connect (click twice: the connection drops for a few seconds).
   - **Sleep** shows which programs, drivers and services currently keep the laptop awake or the screen on, as listed by `powercfg /requests`.
   - **Scan for hardware changes** searches for newly connected devices, just like Device Manager.

@@ -258,6 +258,8 @@ c::ToggleSwitch switch_control(Json const &item, Actions const &actions, bool co
     }
     describe(toggle, name, help);
     if (auto id = command(item); id && actions.send && available(item)) {
+        if (actions.bind_switch)
+            actions.bind_switch(*id, toggle);
         toggle.Toggled([actions, id = *id](auto const &, auto const &) { actions.send(id); });
     }
     return toggle;
@@ -340,11 +342,17 @@ x::FrameworkElement context_button(Json const &item, Actions const &actions) {
     auto entries = children(item);
     bool live = std::any_of(entries.begin(), entries.end(),
                             [](auto const &e) { return str(e, L"kind") == L"brightness-slider"; });
+    // Closing a flyout asked for the page with a foreground request, and a foreground reply
+    // always rebuilds the page: that rebuild is the flash the whole window shows when a menu is
+    // dismissed by a click. Ask again as a background request instead. A page nobody changed
+    // comes back identical and is left alone; a level a slider in the menu really moved comes
+    // back different and is rebuilt.
     c::Flyout flyout;
+    bool sdr = std::any_of(entries.begin(), entries.end(),
+                           [](auto const &e) { return str(e, L"kind") == L"sdr-slider"; });
     // The display slider receives readbacks even before its menu opens.
     if (live) {
         flyout.Content(context_content(item, actions, true));
-        flyout.Closed([actions](auto &&, auto &&) { actions.send(0); });
     } else {
         flyout.Opening([item, actions](auto const &sender, auto const &) {
             auto menu = sender.template as<c::Flyout>();
@@ -352,14 +360,19 @@ x::FrameworkElement context_button(Json const &item, Actions const &actions) {
                 menu.Content(context_content(item, actions, false));
         });
     }
-    if (std::any_of(entries.begin(), entries.end(),
-                    [](auto const &e) { return str(e, L"kind") == L"sdr-slider"; })) {
-        flyout.Opened([actions](auto &&, auto &&) { actions.hold(true); });
-        flyout.Closed([actions](auto &&, auto &&) {
+    // A menu with a live slider writes its level straight to the host, so the page still names
+    // the level it was built with. While such a menu is open a background refresh must not
+    // rebuild the page under it: that rebuild would destroy the menu the user is dragging.
+    flyout.Opened([actions, sdr, live](auto &&, auto &&) {
+        if (sdr || live)
+            actions.hold(true);
+    });
+    // One handler for both menus: a card that ever carries two sliders must not ask twice.
+    flyout.Closed([actions, sdr, live](auto &&, auto &&) {
+        if (sdr || live)
             actions.hold(false);
-            actions.send(0); // The page still names the level it was built with.
-        });
-    }
+        actions.refresh();
+    });
     button.Flyout(flyout);
     return button;
 }
@@ -523,7 +536,15 @@ x::FrameworkElement slider(Json const &item, Actions const &actions, hstring acc
     auto handler = box_value(finish);
     view.AddHandler(x::UIElement::PointerReleasedEvent(), handler, true);
     view.AddHandler(x::UIElement::PointerCaptureLostEvent(), handler, true);
-    view.AddHandler(x::UIElement::PointerCanceledEvent(), handler, true);
+    view.AddHandler(x::UIElement::PointerCanceledEvent(),
+                    box_value(x::Input::PointerEventHandler{
+                        [state](auto const &source, auto const &) {
+                            // A queued capture-loss callback will see the last committed value.
+                            state->dragging = true;
+                            source.template as<c::Slider>().Value(state->sent);
+                            state->dragging = false;
+                        }}),
+                    true);
     c::StackPanel block;
     block.Children().Append(view);
     auto first = str(items.front());
@@ -603,8 +624,12 @@ x::FrameworkElement render_control(Json const &item, Actions const &actions) {
         return choice(item, actions, text);
     if (kind == L"card-context")
         return context_button(item, actions);
-    if (kind == L"slider")
+    if (kind == L"slider") {
+        auto stops = children(item);
+        if ((stops.size() == 21 || stops.size() == 28) && std::wstring_view(str(stops.front(), L"kind")).starts_with(L"video-hdr-"))
+            return actions.sdr_slider(item);
         return slider(item, actions);
+    }
     if (kind == L"row-2" || kind == L"group-grid")
         return tiles(item, actions);
     if (kind == L"profile-tiles")

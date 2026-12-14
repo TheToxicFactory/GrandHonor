@@ -105,11 +105,13 @@ pub fn open_with(target: &str, args: &str) {
     let file = target.to_string();
     let args = args.to_string();
     let dir = Path::new(target).parent().filter(|p| p.is_absolute()).map(|p| p.display().to_string()).unwrap_or_default();
-    let _ = std::thread::Builder::new().name("open-unelevated".into()).stack_size(256 * 1024).spawn(move || {
-        if let Err(err) = run(file.clone(), args, dir) {
-            crate::log::error(&format!("Could not open {file} as the user: {err}"));
+    if let Err(error) = std::thread::Builder::new().name("open-unelevated".into()).stack_size(256 * 1024).spawn(move || {
+        if let Err(err) = run(file, args, dir) {
+            crate::log::error(&format!("Could not open the requested item as the user: {err}"));
         }
-    });
+    }) {
+        crate::log::error(&format!("Could not start the user-session worker: {error}"));
+    }
 }
 
 /// True when Explorer's desktop can open things for the user (used by checks).

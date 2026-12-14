@@ -1,4 +1,4 @@
-use super::http::{download_package_to_file, get_text, head_package, post_json};
+use super::http::{MAX_PACKAGE_SIZE, download_package_to_file, get_text, head_package, post_json};
 use super::trust::{compute_sha256_hex, is_honor_signed, verify_authenticode};
 use crate::hw::com::{ComGuard, connect_wmi, get_prop_string, get_prop_u64, wmi_query, wmi_query_within};
 use crate::scheduler::create_protected_directory;
@@ -102,7 +102,8 @@ fn support_catalog_name() -> String {
     t("каталог сайта поддержки", "support site catalogue", "支持网站目录").to_string()
 }
 
-fn support_section_name(category: &str) -> String {
+fn support_section_name(id: &str) -> String {
+    let category = if id.len() <= 16 && id.bytes().all(|c| c.is_ascii_digit()) { id } else { "" };
     format!("{} {category}", t("раздел каталога", "catalogue section", "目录分类")).trim_end().to_string()
 }
 
@@ -397,14 +398,23 @@ fn check_platform(
             return (Vec::new(), HashMap::new());
         }
     };
-    let Ok(doc) = serde_json::from_slice::<Value>(&resp.body) else {
-        failures.record(platform_request_name());
-            return (Vec::new(), HashMap::new());
-    };
-    if doc.get("status").and_then(Value::as_str) != Some("0") || !doc["components"].is_array() {
-        failures.record(platform_request_name());
+    platform_reply(resp.status, &resp.body, components, failures)
+}
+
+fn platform_reply(status: u16, body: &[u8], components: &[DriverComponent], failures: &FailureLog)
+    -> (Vec<DriverUpdate>, HashMap<i32, String>)
+{
+    if status == 200 && let Ok(doc) = serde_json::from_slice::<Value>(body) {
+        match (doc.get("status").and_then(Value::as_str), doc.get("components")) {
+            (Some("0"), Some(Value::Array(_))) => return parse_platform_updates(&doc, components),
+            // HONOR also returns {"status":"1"} when it has no component list.
+            // The support catalogue must independently confirm coverage.
+            (Some("0" | "1"), None) => return (Vec::new(), HashMap::new()),
+            _ => {}
+        }
     }
-    parse_platform_updates(&doc, components)
+    failures.record(platform_request_name());
+    (Vec::new(), HashMap::new())
 }
 
 fn parse_platform_updates(
@@ -445,7 +455,7 @@ fn parse_platform_updates(
         if version.is_empty() || url.is_empty() {
             continue;
         }
-        let size = val_u64(item, "size").unwrap_or(0);
+        let size = catalog_bytes(item);
         let sha256 = val_str(item, "sha256").or_else(|| val_str(item, "hash"));
         let release_date = normalize_release_date(
             val_str(item, "releaseDate")
@@ -472,12 +482,23 @@ fn probe_failed(status: u16) -> bool {
     status >= 400 && ![403, 405].contains(&status)
 }
 
+fn catalog_bytes(item: &Value) -> u64 {
+    ["fileSizeBytes", "size", "fileSize"].into_iter()
+        .filter_map(|key| val_u64(item, key)).find(|n| *n > 0).unwrap_or(0)
+}
+
 fn filter_available_downloads(updates: Vec<DriverUpdate>, failures: &FailureLog) -> Vec<DriverUpdate> {
     let mut by_url: Vec<(url::Url, Vec<DriverUpdate>)> = Vec::new();
     let mut url_index: HashMap<String, usize> = HashMap::new();
 
     for upd in updates {
+        if upd.size > MAX_PACKAGE_SIZE {
+            failures.record(package_request_name(std::slice::from_ref(&upd)));
+            continue;
+        }
         let Some(url) = parse_package_url(&upd.download_base_url) else {
+            failures.record(package_request_name(std::slice::from_ref(&upd)));
+            crate::log::error(&format!("Rejected package URL for driver component {}", upd.component.id));
             continue;
         };
         let key = url.as_str().to_string();
@@ -489,9 +510,17 @@ fn filter_available_downloads(updates: Vec<DriverUpdate>, failures: &FailureLog)
         }
     }
 
-    let results = run_bounded_pool(by_url, SUPPORT_CONCURRENCY, |(url, group)| {
+    let results = run_bounded_pool(by_url, SUPPORT_CONCURRENCY, |(url, mut group)| {
         match head_package(&url, HEAD_TIMEOUT_MS) {
-            Ok(404 | 410) => {
+            Ok(None) => {
+                failures.record(package_request_name(&group));
+                Vec::new()
+            }
+            Ok(Some((200, Some(bytes)))) if bytes > MAX_PACKAGE_SIZE => {
+                failures.record(package_request_name(&group));
+                Vec::new()
+            }
+            Ok(Some((404 | 410, _))) => {
                 if let Some(first) = group.first() {
                     crate::log::info(&format!(
                         "Ignoring missing driver package: {} {} returned 404/410",
@@ -503,22 +532,20 @@ fn filter_available_downloads(updates: Vec<DriverUpdate>, failures: &FailureLog)
             // The version check has already succeeded: HONOR's package server answers 403 (or
             // 405) to the availability probe of most packages, which is not a failed check.
             // A package that really cannot be downloaded says so when it is requested.
-            Ok(code) => { if probe_failed(code) { failures.record(package_request_name(&group)); } group },
+            Ok(Some((code, size))) => {
+                if probe_failed(code) { failures.record(package_request_name(&group)); }
+                if let Some(bytes) = size.filter(|n| *n > 0) {
+                    for entry in &mut group { entry.size = bytes; }
+                }
+                group
+            }
             Err(err) => {
                 failures.record(package_request_name(&group));
-                if err.contains("redirected outside") {
-                    crate::log::error(&format!(
-                        "Rejected driver package URL for {}: {err}",
-                        url.host_str().unwrap_or("")
-                    ));
-                    Vec::new()
-                } else {
-                    crate::log::info(&format!(
-                        "Driver package availability check warning for {}: {err}",
-                        url.host_str().unwrap_or("")
-                    ));
-                    group
-                }
+                crate::log::info(&format!(
+                    "Driver package availability check warning for {}: {err}",
+                    url.host_str().unwrap_or("")
+                ));
+                group
             }
         }
     });
@@ -596,7 +623,14 @@ fn check_support_site(
         "Official HONOR support has no catalog match for {}/{}",
         machine.device_name, machine.c_version
     ));
-    (Vec::new(), Vec::new(), HashMap::new(), !had_failure)
+    record_empty_catalog(had_failure, failures);
+    (Vec::new(), Vec::new(), HashMap::new(), false)
+}
+
+fn record_empty_catalog(had_failure: bool, failures: &FailureLog) {
+    if !had_failure {
+        failures.record(t("в каталоге нет пакетов для этой модели", "no catalogue packages for this model", "目录中没有此型号的软件包"));
+    }
 }
 
 /// Support catalog category of HONOR PC Manager and its add-ons.
@@ -799,7 +833,7 @@ fn read_support_packages(
                     ("cflag", "1"),
                 ],
             ) else {
-                failures.record(support_section_name(&cat_name));
+                failures.record(support_section_name(&cat_id));
             return Vec::new();
             };
             let Some(details) = doc
@@ -807,7 +841,7 @@ fn read_support_packages(
                 .and_then(|d| d.get("detailList"))
                 .and_then(Value::as_array)
             else {
-                failures.record(support_section_name(&cat_name));
+                failures.record(support_section_name(&cat_id));
             return Vec::new();
             };
             details
@@ -831,12 +865,12 @@ fn read_support_packages(
                     if ver.trim().is_empty() || url.trim().is_empty() {
                         return None;
                     }
-                    Some((title, ver, url, update_time, cat_id.clone(), cat_name.clone()))
+                    Some((title, ver, url, update_time, cat_id.clone(), cat_name.clone(), catalog_bytes(item)))
                 })
                 .collect::<Vec<_>>()
         });
 
-        for (title, version, url, update_time, cat_id, cat_name) in pkg_lists.into_iter().flatten()
+        for (title, version, url, update_time, cat_id, cat_name, size) in pkg_lists.into_iter().flatten()
         {
             let mut id = support_component_id(&title, &cat_id, &cat_name);
             let component = if id > 0
@@ -855,10 +889,10 @@ fn read_support_packages(
                         .unwrap_or_else(|| title.clone()),
                     display_name: cat_entry
                         .map(|c| c.display_name.to_string())
-                        .unwrap_or_else(|| cat_name.clone()),
+                        .unwrap_or_else(|| support_section_name(&cat_id)),
                     current_version: "0".to_string(),
                     package_type: String::new(),
-                    device_name: Some(normalize_support_title(&title, &version)),
+                    device_name: (title != cat_name).then(|| normalize_support_title(&title, &version)),
                     app_name: cat_entry.and_then(|c| c.app_name.map(str::to_string)),
                 };
                 discovered.entry(id).or_insert_with(|| comp.clone());
@@ -879,11 +913,11 @@ fn read_support_packages(
                 component,
                 version: version.clone(),
                 download_base_url: url,
-                size: 0,
+                size,
                 sha256: None,
                 release_date: normalize_release_date(update_time.as_deref()),
                 is_update,
-                package_title: Some(normalize_support_title(&title, &version)),
+                package_title: (title != cat_name).then(|| normalize_support_title(&title, &version)),
             });
         }
     }
@@ -950,7 +984,7 @@ pub fn verify_download_to_temp(update: &DriverUpdate) -> Result<(String, u64), S
     let url = parse_package_url(&update.download_base_url)
         .ok_or(grandhonor_core::locale::t("Адрес пакета драйвера не поддерживается.", "The driver package address is not supported.", "不支持该驱动程序包地址。"))?;
     with_package_staging(|staging| {
-        let prepared = prepare_package(update, &url, staging)?;
+        let prepared = prepare_package(update, &url, staging, PackageUse::Install)?;
         let size = fs::metadata(&prepared).map_err(|e| e.to_string())?.len();
         let file_ext = prepared
             .extension()
@@ -977,7 +1011,7 @@ pub fn download_and_save_dialog(update: &DriverUpdate) -> Result<Option<PathBuf>
         .and_then(|s| s.to_str())
         .unwrap_or("HONOR-driver");
     with_package_staging(|staging| {
-        let prepared = prepare_package(update, &url, staging)?;
+        let prepared = prepare_package(update, &url, staging, PackageUse::Save)?;
         let ext = prepared
             .extension()
             .and_then(|e| e.to_str())
@@ -1001,10 +1035,14 @@ pub fn download_and_save_dialog(update: &DriverUpdate) -> Result<Option<PathBuf>
     })
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum PackageUse { Install, Save }
+
 fn prepare_package(
     update: &DriverUpdate,
     download_url: &url::Url,
     pkg_dir: &Path,
+    purpose: PackageUse,
 ) -> Result<PathBuf, String> {
     let ext = Path::new(download_url.path())
         .extension()
@@ -1054,23 +1092,20 @@ fn prepare_package(
     }
 
     let is_zip = is_zip_magic(&pkg_path);
-    // HONOR's support catalog lists packages without a SHA-256. Such a ZIP is accepted only
-    // when it holds exactly one installer and that installer carries a valid signature from
-    // HONOR itself (Honor Device Co., Ltd.): the signed program is what runs, and Windows
-    // checks that it was not modified. Anything else without a hash is refused.
+    // Only an explicit save may accept multiple HONOR installers.
     if expected_hash.is_none() && is_zip {
         let check_dir = pkg_dir.join("check");
         let mut budget = ArchiveBudget::default();
         fs::create_dir(&check_dir).map_err(|e| e.to_string())?;
         budget.extract(&pkg_path, &check_dir).map_err(|e| e.to_string())?;
         extract_nested_zips(&check_dir, &mut budget)?;
-        let signed = find_unique_exe(&check_dir).filter(|exe| is_honor_signed(exe));
+        let signed = trusted_installers(&check_dir, purpose, is_honor_signed)?;
         let _ = fs::remove_dir_all(&check_dir);
-        if signed.is_none() {
+        if !signed {
             return Err(t(
-                "Пакет без контрольной суммы HONOR не содержит установщика с подписью HONOR.",
-                "The package has no HONOR checksum and no installer signed by HONOR.",
-                "该软件包没有 HONOR 校验和，也没有 HONOR 签名的安装程序。",
+                "Без SHA-256 каждый EXE должен иметь подпись HONOR. Для установки нужен ровно один EXE.",
+                "Without SHA-256 every EXE must be signed by HONOR. Installation requires exactly one EXE.",
+                "没有 SHA-256 时，每个 EXE 都必须由荣耀签名。安装时必须只有一个 EXE。",
             )
             .to_string());
         }
@@ -1119,6 +1154,7 @@ fn check_installer_signature(path: &Path) -> Result<(), String> {
 pub fn download_and_run_verified_installer<F>(
     update: &DriverUpdate,
     confirm: F,
+    delayed: impl FnOnce(),
 ) -> Result<Option<i32>, String>
 where
     F: FnOnce(&str) -> bool,
@@ -1126,7 +1162,7 @@ where
     let url = parse_package_url(&update.download_base_url)
         .ok_or(grandhonor_core::locale::t("Адрес пакета драйвера не поддерживается.", "The driver package address is not supported.", "不支持该驱动程序包地址。"))?;
     with_package_staging(|staging| {
-        let package = prepare_package(update, &url, staging)?;
+        let package = prepare_package(update, &url, staging, PackageUse::Install)?;
         let installer = if is_zip_magic(&package) {
             let extract_dir = staging.join("package");
             let mut budget = ArchiveBudget::default();
@@ -1159,12 +1195,23 @@ where
             .current_dir(work_dir)
             .spawn()
             .map_err(|e| e.to_string())?;
-        Ok(Some(wait_for_installer(child)))
+        Ok(Some(wait_for_installer(child, 30 * 60 * 1000, delayed)))
     })
 }
 
 // Called only on the driver worker. Do not release staging until this process exits.
-fn wait_for_installer(mut child: std::process::Child) -> i32 {
+fn wait_for_installer(mut child: std::process::Child, deadline_ms: u32, delayed: impl FnOnce()) -> i32 {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::WaitForSingleObject;
+    // A package can be flashing firmware. Keep the staging owner asleep until exit.
+    let wait = unsafe { WaitForSingleObject(HANDLE(child.as_raw_handle()), deadline_ms) };
+    if wait != WAIT_OBJECT_0 {
+        if wait == windows::Win32::Foundation::WAIT_FAILED {
+            crate::log::error(&format!("Installer wait failed: {}", std::io::Error::last_os_error()));
+        }
+        delayed();
+    }
     loop {
         match child.wait() {
             Ok(status) => return status.code().unwrap_or(-1),
@@ -1210,7 +1257,7 @@ fn is_zip_magic(path: &Path) -> bool {
 
 fn extract_nested_zips(root: &Path, budget: &mut ArchiveBudget) -> Result<(), String> {
     let mut seen = HashSet::new();
-    for _ in 0..MAX_NESTED_DEPTH {
+    for depth in 0..=MAX_NESTED_DEPTH {
         let mut zips = Vec::new();
         collect_matching(
             root,
@@ -1220,13 +1267,16 @@ fn extract_nested_zips(root: &Path, budget: &mut ArchiveBudget) -> Result<(), St
                     .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
             },
             &mut zips,
-        );
+        ).map_err(|e| e.to_string())?;
         let pending: Vec<PathBuf> = zips
             .into_iter()
             .filter(|p| seen.insert(p.clone()))
             .collect();
         if pending.is_empty() {
             return Ok(());
+        }
+        if depth == MAX_NESTED_DEPTH {
+            return Err(t("Слишком много уровней ZIP.", "Too many nested ZIP levels.", "ZIP 嵌套层数过多。").to_string());
         }
         for z in pending {
             let dest = z
@@ -1246,24 +1296,33 @@ fn has_exe_extension(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
 }
 
+fn trusted_installers(root: &Path, purpose: PackageUse, signed: impl Fn(&Path) -> bool) -> Result<bool, String> {
+    let mut files = Vec::new();
+    collect_matching(root, &has_exe_extension, &mut files).map_err(|e| e.to_string())?;
+    Ok(!files.is_empty() && (purpose == PackageUse::Save || files.len() == 1)
+        && files.iter().all(|file| signed(file)))
+}
+
 fn find_unique_exe(root: &Path) -> Option<PathBuf> {
     let mut exes = Vec::new();
-    collect_matching(root, &has_exe_extension, &mut exes);
+    collect_matching(root, &has_exe_extension, &mut exes).ok()?;
     if exes.len() == 1 { exes.pop() } else { None }
 }
 
-fn collect_matching(dir: &Path, pred: &dyn Fn(&Path) -> bool, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
+fn collect_matching(dir: &Path, pred: &dyn Fn(&Path) -> bool, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
         let path = entry.path();
-        if path.is_dir() {
-            collect_matching(&path, pred, out);
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            collect_matching(&path, pred, out)?;
+        } else if !kind.is_file() {
+            return Err(std::io::ErrorKind::InvalidData.into());
         } else if pred(&path) {
             out.push(path);
         }
     }
+    Ok(())
 }
 
 fn get_original_package_name(url: &url::Url) -> Option<String> {
@@ -1794,7 +1853,12 @@ fn processor_identity_tokens(value: &str) -> Vec<String> {
 }
 
 fn support_component_id(title: &str, cat_id: &str, cat_name: &str) -> i32 {
-    let text = format!("{title} {cat_name}");
+    let matches = |needle: &str| [title, cat_name].into_iter().any(|label| {
+        let label = label.trim();
+        let label = label.rsplit_once('.').filter(|(_, ext)| ext.eq_ignore_ascii_case("txt"))
+            .map_or(label, |(stem, _)| stem);
+        label.split(|c: char| !c.is_alphanumeric()).any(|token| token.eq_ignore_ascii_case(needle))
+    });
     for (needle, id) in [
         ("camera", 76),
         ("isst", 65),
@@ -1812,7 +1876,7 @@ fn support_component_id(title: &str, cat_id: &str, cat_name: &str) -> i32 {
         ("vdisplay", 87),
         ("wdt", 12),
     ] {
-        if contains_ci(&text, needle) {
+        if matches(needle) {
             return id;
         }
     }
@@ -1878,7 +1942,7 @@ fn unique_token() -> String {
     )
 }
 
-fn run_bounded_pool<T, R, F>(items: Vec<T>, workers: usize, func: F) -> Vec<R>
+pub(super) fn run_bounded_pool<T, R, F>(items: Vec<T>, workers: usize, func: F) -> Vec<R>
 where
     T: Send,
     R: Send,
@@ -1892,12 +1956,16 @@ where
     let results = Mutex::new(Vec::new());
     std::thread::scope(|scope| {
         for _ in 0..count {
-            scope.spawn(|| loop {
-                let next = queue.lock().ok().and_then(|mut q| q.next());
-                let Some(item) = next else { break };
-                let res = func(item);
-                if let Ok(mut out) = results.lock() {
-                    out.push(res);
+            scope.spawn(|| {
+                // scope propagates any failure to the driver job after joining its workers.
+                let _boundary = super::diagnostics::DriverBoundary::enter();
+                loop {
+                    let next = queue.lock().ok().and_then(|mut q| q.next());
+                    let Some(item) = next else { break };
+                    let res = func(item);
+                    if let Ok(mut out) = results.lock() {
+                        out.push(res);
+                    }
                 }
             });
         }
@@ -1908,13 +1976,95 @@ where
 #[cfg(test)]
 mod tests {
     #[test]
+    fn hashless_archive_policy() {
+        use super::*;
+        use PackageUse::*;
+        let root = std::env::temp_dir().join(format!("gh-archive-test-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        assert!(!trusted_installers(&root, Save, |_| true).unwrap());
+        fs::write(root.join("a.exe"), b"fixture").unwrap();
+        assert!(trusted_installers(&root, Install, |_| true).unwrap());
+        assert!(!trusted_installers(&root, Save, is_honor_signed).unwrap());
+        fs::create_dir(root.join("nested")).unwrap();
+        fs::write(root.join("nested/b.EXE"), b"fixture").unwrap();
+        assert!(trusted_installers(&root, Save, |_| true).unwrap());
+        assert!(!trusted_installers(&root, Install, |_| true).unwrap());
+        assert!(!trusted_installers(&root, Save, |p| p.ends_with("a.exe")).unwrap());
+        assert!(find_unique_exe(&root).is_none());
+        fs::remove_dir_all(&root).unwrap();
+        assert!(trusted_installers(&root, Save, |_| true).is_err());
+    }
+
+    #[test]
+    fn category_and_package_boundaries() {
+        assert_eq!(super::support_component_id("readme.txt", "", ""), 0);
+        use super::*;
+        assert_eq!(support_component_id("Input Device", "", ""), 0);
+        assert_eq!(support_component_id("ContextTxt", "633", ""), 3);
+        assert_eq!(support_component_id("Intel_NpU-1.0", "", ""), 74);
+        assert_eq!(support_component_id("Unknown", "", "SerialIO"), 4);
+        assert!(!support_section_name("Дисплей").contains("Дисплей"));
+        assert!(support_section_name("123").ends_with("123"));
+        assert_eq!(catalog_bytes(&serde_json::json!({"fileSize":"1800"})), 1800);
+        assert_eq!(catalog_bytes(&serde_json::json!({"size":"2 MB"})), 0);
+        assert!(catalog_bytes(&serde_json::json!({"size":2147483649u64})) > MAX_PACKAGE_SIZE);
+    }
+
+    #[test]
+    fn delayed_package_retains_exit_status() {
+        use std::io::Write;
+        let mut child = std::process::Command::new(crate::known_dirs::system32().join("cmd.exe"))
+            .args(["/D", "/Q", "/C", "set /p value= & exit 23"])
+            .stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut delayed = false;
+        assert_eq!(super::wait_for_installer(child, 25, || {
+            delayed = true;
+            input.write_all(b"done\r\n").unwrap();
+        }), 23);
+        assert!(delayed);
+    }
+
+    #[test]
     fn waits_for_the_package_process_exit_status() {
         let child = std::process::Command::new(crate::known_dirs::system32().join("cmd.exe"))
             .args(["/D", "/C", "exit 23"]).spawn().unwrap();
-        assert_eq!(super::wait_for_installer(child), 23);
+        assert_eq!(super::wait_for_installer(child, 5000, || panic!("unexpected timeout")), 23);
     }
 
     use super::*;
+
+    #[test]
+    fn empty_catalog_and_rejected_packages_are_not_clean_checks() {
+        let failures = FailureLog::default();
+        record_empty_catalog(false, &failures);
+        assert_eq!(failures.count(), 1);
+        assert!(!failures.names()[0].is_empty());
+        record_empty_catalog(true, &failures);
+        assert_eq!(failures.count(), 1);
+        let invalid = DriverUpdate {
+            component: DriverComponent { id: 1, name: "test".into(), display_name: "test".into(),
+                current_version: "0".into(), package_type: String::new(), device_name: None, app_name: None },
+            version: "1".into(), download_base_url: "https://example.invalid/test.zip".into(),
+            size: 0, sha256: None, release_date: None, is_update: true, package_title: None,
+        };
+        assert!(filter_available_downloads(vec![invalid.clone(), invalid], &failures).is_empty());
+        assert_eq!(failures.count(), 3);
+    }
+
+    #[test]
+    fn platform_without_list_is_distinct_from_failed_transport() {
+        for (status, body, expected) in [
+            (200, r#"{"status":"1"}"#, 0), (200, r#"{"status":"0","components":[]}"#, 0),
+            (400, r#"{"status":"1"}"#, 1), (503, "{}", 1), (200, "bad", 1),
+            (200, r#"{"status":"2"}"#, 1), (200, r#"{"status":"0","components":false}"#, 1),
+        ] {
+            let failures = FailureLog::default();
+            let (updates, _) = platform_reply(status, body.as_bytes(), &[], &failures);
+            assert!(updates.is_empty());
+            assert_eq!(failures.count(), expected);
+        }
+    }
 
     #[test]
     fn a_refused_availability_probe_does_not_fail_the_check() {

@@ -119,7 +119,7 @@ pub enum StoredValue {
 }
 
 /// Runtime state, not user choices: never exported or imported.
-const RUNTIME_VALUES: [&str; 28] = [
+const RUNTIME_VALUES: [&str; 29] = [
     // Firmware and tray state, not the user's choice: never exported or imported.
     "SmartChargeHolding",
     "BatteryProtectionMode",
@@ -153,6 +153,9 @@ const RUNTIME_VALUES: [&str; 28] = [
     "ScreenTimeoutManualDc",
     // The Windows power mode was put back to Balanced once; the mark keeps a later choice.
     "WindowsPowerModeRestored",
+    // NPU upscaling is off until the user turns it on; the mark says a stored bit was cleared
+    // once, so a switch turned on later is never touched again.
+    "BrowserVsrNpuDefaultCleared",
 ];
 
 pub fn is_user_setting(name: &str) -> bool {
@@ -224,8 +227,8 @@ pub fn smart_charge_enabled() -> bool {
     read_u32("SmartCharge") == Some(1)
 }
 
-pub fn set_smart_charge_enabled(enabled: bool) {
-    write_u32("SmartCharge", Some(u32::from(enabled)));
+pub fn set_smart_charge_enabled(enabled: bool) -> Result<(), String> {
+    store::try_set("SmartCharge", Some(StoredValue::Dword(u32::from(enabled))))
 }
 
 /// True while smart charging holds the battery at 70–90 % on a long charger session.
@@ -233,8 +236,11 @@ pub fn smart_charge_holding() -> bool {
     read_u32("SmartChargeHolding") == Some(1)
 }
 
-pub fn set_smart_charge_holding(holding: bool) {
-    write_u32("SmartChargeHolding", holding.then_some(1));
+pub fn save_smart_hold(holding: bool, mode: BatteryMode) -> Result<(), String> {
+    store::try_batch(&[
+        ("SmartChargeHolding", holding.then_some(StoredValue::Dword(1))),
+        ("BatteryProtectionMode", Some(StoredValue::Text(mode.as_str().to_owned()))),
+    ])
 }
 
 /// Display → Eye comfort mode (see `hw/display_filter.rs`).
@@ -357,23 +363,70 @@ pub fn set_media_seek_enabled(enabled: bool) {
     write_u32("MediaSeekGestures", Some(u32::from(enabled)));
 }
 
-/// Browser video options as bits: 1 on, 2 badge, 4 details on the badge, 8 compare (NPU),
-/// 16 NPU restoration, 32 Intel AI upscaling off, 64 frame generation off, 128|256 sharpening
+/// Browser video options as bits: 1 on, 2 badge, 4 details on the badge, 8 compare,
+/// 16 NPU upscaling, 32 Intel AI upscaling off, 64 frame generation off, 128|256 sharpening
 /// (0 medium, 1 off, 2 light, 3 strong), 512 frame generation up to 120 instead of 60. The
 /// browser extension reads the same key through GrandHonor's native messaging host.
-pub const BROWSER_VSR_DEFAULT: u32 = 1 | 2 | 4 | 16 | 32;
+/// NPU upscaling (16) is off until the user turns it on: it costs 13–15 W and is experimental
+/// (owner's decision, 2026-12-11).
+pub const BROWSER_VSR_DEFAULT: u32 = 1 | 2 | 4 | 32;
 
 pub fn browser_vsr() -> u32 {
-    read_u32("BrowserVsr").unwrap_or(BROWSER_VSR_DEFAULT) & 2047
+    read_u32("BrowserVsr").unwrap_or(BROWSER_VSR_DEFAULT)
 }
 
 /// Replaces the bits in `mask` with `value` (for choices that span several bits).
 pub fn set_browser_vsr_bits(mask: u32, value: u32) {
-    write_u32("BrowserVsr", Some((browser_vsr() & !mask) | (value & mask)));
+    if let Err(error) = try_browser_vsr_bits(mask, value) {
+        crate::menu_builder::post_panel_error(&error);
+    }
+}
+
+pub fn hdr_shadows() -> u32 {
+    read_u32("BrowserHdrShadows").unwrap_or(0)
+}
+
+pub fn hdr_highlights() -> u32 {
+    read_u32("BrowserHdrHighlights").unwrap_or(0)
+}
+
+pub fn reset_video_hdr() {
+    if let Err(error) = store::try_batch(&[
+        ("BrowserVsr", Some(StoredValue::Dword(browser_vsr() & 4095))),
+        ("BrowserHdrShadows", None),
+        ("BrowserHdrHighlights", None),
+    ]) {
+        crate::menu_builder::post_panel_error(&error);
+    }
+}
+
+pub fn try_browser_vsr_bits(mask: u32, value: u32) -> Result<(), String> {
+    if mask == 0 && (33..=53).contains(&value) {
+        return store::try_set("BrowserHdrHighlights", Some(StoredValue::Dword(value - 32)));
+    }
+    if mask == 0 {
+        return store::try_set("BrowserHdrShadows", Some(StoredValue::Dword(value)));
+    }
+    let updated = (browser_vsr() & !mask) | (value & mask);
+    store::try_set("BrowserVsr", Some(StoredValue::Dword(updated)))
 }
 
 pub fn toggle_browser_vsr(bit: u32) {
     write_u32("BrowserVsr", Some(browser_vsr() ^ bit));
+}
+
+/// NPU upscaling is off until the user turns it on. The bit is cleared once from a stored value
+/// (an earlier choice, or a build that shipped no model); a switch turned on later stays.
+pub fn apply_browser_vsr_npu_default() {
+    if read_u32("BrowserVsrNpuDefaultCleared") == Some(1) {
+        return;
+    }
+    if let Some(bits) = read_u32("BrowserVsr") {
+        if bits & 16 != 0 {
+            write_u32("BrowserVsr", Some(bits & !16));
+        }
+    }
+    write_u32("BrowserVsrNpuDefaultCleared", Some(1));
 }
 
 /// Writes a string value under HKCU, creating the key.
@@ -506,10 +559,13 @@ pub fn full_charge_once() -> bool {
 
 pub fn full_charge_restoring() -> bool { read_u32("FullChargeOnce") == Some(2) }
 
-pub fn mark_full_charge_restoring() { write_u32("FullChargeOnce", Some(2)); }
+pub fn mark_full_charge_restoring() -> Result<(), String> { store::try_set("FullChargeOnce", Some(StoredValue::Dword(2))) }
 
-pub fn set_full_charge_once(active: bool) -> bool {
-    store::set("FullChargeOnce", active.then_some(StoredValue::Dword(1)))
+pub fn save_one_off_charge() -> Result<(), String> {
+    store::try_batch(&[
+        ("FullChargeOnce", Some(StoredValue::Dword(1))),
+        ("BatteryProtectionMode", Some(StoredValue::Text(BatteryMode::Disabled.as_str().to_owned()))),
+    ])
 }
 
 /// Monthly full-charge capacity, "yyyymm=mWh,..." (`hw/battery_alerts.rs`).
@@ -864,15 +920,13 @@ pub mod store {
             return None;
         }
         let map = root["settings"].as_object()?;
-        Some(
-            map.iter()
-                .filter_map(|(k, v)| match v {
+        map.iter()
+                .map(|(k, v)| match v {
                     Value::Number(n) => n.as_u64().filter(|&n| n <= u32::MAX as u64).map(|n| (k.clone(), StoredValue::Dword(n as u32))),
                     Value::String(s) => Some((k.clone(), StoredValue::Text(s.clone()))),
                     _ => None,
                 })
-                .collect(),
-        )
+                .collect()
     }
 
     pub fn render(values: &BTreeMap<String, StoredValue>) -> String {
@@ -889,29 +943,56 @@ pub mod store {
 
     fn write_file(values: &BTreeMap<String, StoredValue>) -> Result<(), String> {
         // The host is elevated and this folder is the user's: never write through a link.
-        crate::safe_fs::write_atomic(&path(), render(values).as_bytes())
+        let text = render(values);
+        if text.len() > grandhonor_core::SETTINGS_LIMIT {
+            return Err(grandhonor_core::locale::t("Слишком большой файл настроек.", "Settings file is too large.", "设置文件过大。").to_owned());
+        }
+        crate::safe_fs::write_atomic(&path(), text.as_bytes())
     }
 
-    /// Loads the file; migrates from the registry when it does not exist yet, and recovers
-    /// from the registry copy when it is unreadable (the broken file is kept aside).
-    fn load() -> BTreeMap<String, StoredValue> {
-        let file = path();
-        if let Ok(text) = std::fs::read_to_string(&file)
-            && let Some(values) = parse(&text) { return values; }
-        let values: BTreeMap<_, _> = super::registry_values().into_iter().collect();
-        // Readers never wait under CACHE for a writer that may be waiting for CACHE.
-        if let Some(_lock) = process_lock(0) {
-            match std::fs::read_to_string(&file) {
-                Ok(text) => {
-                    if let Some(current) = parse(&text) { return current; }
-                    if crate::safe_fs::rename(&file, &file.with_extension("json.broken")).is_err() { return values; }
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => return values,
-            }
-            let _ = write_file(&values);
+    // Only absence permits legacy migration. A failed read must never become
+    // the base for a full-file replacement, including during import.
+    fn read_existing(file: &std::path::Path) -> Result<Option<BTreeMap<String, StoredValue>>, String> {
+        let failure = || grandhonor_core::locale::t(
+            "Не удалось прочитать настройки. Файл оставлен без изменений.",
+            "Could not read settings. The file was left unchanged.",
+            "无法读取设置。文件未更改。").to_owned();
+        match grandhonor_core::read_settings(file) {
+            Ok(text) => parse(&text).map(Some).ok_or_else(failure),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(failure()),
         }
-        values
+    }
+
+    fn load() -> Result<BTreeMap<String, StoredValue>, String> {
+        let file = path();
+        if let Some(values) = read_existing(&file)? { return Ok(values); }
+        let _guard = process_lock(0).ok_or_else(|| grandhonor_core::locale::t(
+            "Файл настроек занят.", "Settings file is busy.", "设置文件正忙。").to_owned())?;
+        if let Some(values) = read_existing(&file)? { return Ok(values); }
+        let values = super::registry_values().into_iter().collect();
+        write_file(&values)?;
+        Ok(values)
+    }
+
+    #[test]
+    fn settings_file_missing_locked_corrupt_and_recovered() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let file = std::env::temp_dir().join(format!("gh-settings-{}.json", grandhonor_core::protocol::now_dotnet_ticks()));
+        assert_eq!(read_existing(&file), Ok(None));
+        std::fs::write(&file, "{").unwrap();
+        assert!(read_existing(&file).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"{");
+        let text = render(&BTreeMap::new());
+        std::fs::write(&file, &text).unwrap();
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+        assert!(read_existing(&file).is_err());
+        drop(lock);
+        assert_eq!(read_existing(&file), Ok(Some(BTreeMap::new())));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        std::fs::write(&file, vec![b' '; grandhonor_core::SETTINGS_LIMIT + 1]).unwrap();
+        assert!(grandhonor_core::read_settings(&file).is_err());
+        std::fs::remove_file(file).unwrap();
     }
 
     fn with_cache<R>(f: impl FnOnce(&mut Cache) -> R) -> R {
@@ -922,8 +1003,11 @@ pub mod store {
             None => true,
         };
         if stale {
-            let values = load();
-            *slot = Some(Cache { stamp: stamp(), values });
+            match load() {
+                Ok(values) => *slot = Some(Cache { stamp: now, values }),
+                Err(_) if slot.is_none() => *slot = Some(Cache { stamp: None, values: BTreeMap::new() }),
+                Err(_) => {} // Preserve the last good snapshot and retry on the next read.
+            }
         }
         f(slot.as_mut().expect("cache filled"))
     }
@@ -948,30 +1032,45 @@ pub mod store {
     }
 
     pub fn try_set(name: &str, value: Option<StoredValue>) -> Result<(), String> {
+        try_batch(&[(name, value)])
+    }
+
+    pub fn try_batch(changes: &[(&str, Option<StoredValue>)]) -> Result<(), String> {
         let _lock = process_lock(3_000).ok_or_else(|| grandhonor_core::locale::t(
             "Файл настроек занят. Повторите выбор.", "The settings file is busy. Try again.", "设置文件正忙，请重试。").to_owned())?;
         let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        let mut values = load();
-        if values.get(name) == value.as_ref() { return Ok(()); }
-        match &value {
-            Some(v) => { values.insert(name.to_owned(), v.clone()); }
-            None => { values.remove(name); }
+        let mut values = load()?;
+        if changes.iter().all(|(name, value)| values.get(*name) == value.as_ref()) { return Ok(()); }
+        for &(name, ref value) in changes {
+            match value {
+                Some(v) => { values.insert(name.to_owned(), v.clone()); }
+                None => { values.remove(name); }
+            }
         }
         write_file(&values)?;
         *cache = Some(Cache { stamp: stamp(), values });
-        super::mirror_to_registry(name, value.as_ref());
+        for (name, value) in changes { super::mirror_to_registry(name, value.as_ref()); }
         Ok(())
+    }
+
+    /// Export only a fresh, complete snapshot, never cached fallback values.
+    pub fn export_snapshot() -> Result<Vec<(String, StoredValue)>, String> {
+        let values = read_existing(&path())?.unwrap_or_default();
+        Ok(values.into_iter().filter(|(name, _)| super::is_user_setting(name)).collect())
     }
 
     pub fn import(incoming: &[(String, StoredValue)], backup: &std::path::Path) -> Result<(), String> {
         let _lock = process_lock(3_000).ok_or_else(|| "Could not lock the settings file".to_owned())?;
         let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        let mut values = load();
-        let original = values.iter().filter(|(name, _)| super::is_user_setting(name))
+        let mut values = load()?;
+        let original: Vec<_> = values.iter().filter(|(name, _)| super::is_user_setting(name))
             .map(|(name, value)| (name.clone(), value.clone())).collect();
-        crate::safe_fs::write_atomic(backup, render(&original).as_bytes())?;
+        if !original.is_empty() {
+            let text = crate::settings_transfer::encode(original)?;
+            crate::safe_fs::write_atomic(backup, text.as_bytes())?;
+        }
         values.extend(incoming.iter().cloned());
-        crate::safe_fs::write_atomic(&path(), render(&values).as_bytes())?;
+        write_file(&values)?;
         *cache = Some(Cache { stamp: stamp(), values });
         for (name, value) in incoming { super::mirror_to_registry(name, Some(value)); }
         Ok(())
@@ -1185,6 +1284,15 @@ pub fn battery_protection() -> Option<BatteryMode> {
     read_str("BatteryProtectionMode").and_then(|s| BatteryMode::parse(&s))
 }
 
+pub fn save_charge_choice(mode: BatteryMode, manual: bool) -> Result<(), String> {
+    let value = Some(StoredValue::Text(mode.as_str().to_owned()));
+    let changes = [
+        ("BatteryProtectionMode", value.clone()), ("FullChargeOnce", None),
+        ("PreferredBatteryProtectionMode", value), ("SmartChargeHolding", None),
+    ];
+    store::try_batch(if manual { &changes } else { &changes[..2] })
+}
+
 pub fn set_battery_protection(mode: Option<BatteryMode>) {
     write_str("BatteryProtectionMode", mode.map(BatteryMode::as_str));
 }
@@ -1193,12 +1301,7 @@ pub fn preferred_battery_protection() -> Option<BatteryMode> {
     read_str("PreferredBatteryProtectionMode").and_then(|s| BatteryMode::parse(&s))
 }
 
-pub fn set_preferred_battery_protection(mode: Option<BatteryMode>) {
-    write_str(
-        "PreferredBatteryProtectionMode",
-        mode.map(BatteryMode::as_str),
-    );
-}
+
 
 pub fn seed_preferred_battery_protection() {
     if read_str("PreferredBatteryProtectionMode").is_none()
@@ -1326,11 +1429,14 @@ mod store_tests {
         assert_eq!(store::parse(&text), Some(values));
         assert_eq!(store::parse(r#"{"settings":{}}"#), None);
         assert_eq!(store::parse("not json"), None);
+        let mut invalid: serde_json::Value = serde_json::from_str(&text).unwrap();
+        invalid["settings"]["invalid"] = serde_json::json!([1]);
+        assert_eq!(store::parse(&invalid.to_string()), None);
         assert!(super::is_user_setting("TouchpadEdgeGesture.Brightness"));
         assert!(!super::is_user_setting("PerformanceModeActive"));
         assert!(!super::is_user_setting("hDrGaMmApRoFiLe"));
         assert!(super::is_user_setting("Profile.Dc.4.Hdr"));
-        for key in ["ProfileScreenOwner", "ProfileHdrOwner", "ProfileTimeoutOwner", "SaverKeyboardOwner", "SaverWifiMimoOwner", "SaverWifiUapsdOwner", "SaverBluetoothOwner", "ScreenTimeoutManualAc", "ScreenTimeoutManualDc"] {
+        for key in ["ProfileScreenOwner", "ProfileHdrOwner", "ProfileTimeoutOwner", "SaverKeyboardOwner", "SaverWifiMimoOwner", "SaverWifiUapsdOwner", "SaverBluetoothOwner", "ScreenTimeoutManualAc", "ScreenTimeoutManualDc", "BrowserVsrNpuDefaultCleared"] {
             assert!(!super::is_user_setting(key));
         }
         assert!(!super::is_user_setting("../x"));

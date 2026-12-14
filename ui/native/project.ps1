@@ -20,3 +20,4 @@ foreach ($inputFile in $inputs) { $argsList += @('-in',$inputFile) }
 & "$($paths['Microsoft.Windows.CppWinRT'])/bin/cppwinrt.exe" @argsList
 if ($LASTEXITCODE) { throw 'C++/WinRT projection failed' }
 Copy-Item "$ui/include/microsoft.ui.xaml.window.h" $Output -Force
+Copy-Item "$ui/include/microsoft.ui.xaml.media.dxinterop.h" $Output -Force

@@ -54,13 +54,19 @@ inline hstring tr(hstring const &language, wchar_t const *ru, wchar_t const *en,
 }
 constexpr unsigned brightness = 0xfffffe00;
 constexpr unsigned sdr_white = 0xfffffc00; // SDR_WHITE_BASE: steps 0..100
+constexpr unsigned video_hdr = sdr_white + 128;
+constexpr bool live_level(unsigned id) {
+    return (id >= sdr_white && id <= sdr_white + 100) || (id >= video_hdr && id < video_hdr + 133);
+}
 struct Actions {
     hstring language;
     std::function<void(unsigned)> send;
     std::function<void(Json const &)> navigate;
     std::function<x::FrameworkElement(int)> brightness_slider;
     std::function<x::FrameworkElement(Json const &)> sdr_slider;
-    std::function<void(bool)> hold; // a menu is open: leave the page alone
+    std::function<void(bool)> hold;    // a menu is open: leave the page alone
+    std::function<void()> refresh;      // a menu closed: ask again, rebuild only what differs
+    std::function<void(unsigned, c::ToggleSwitch const &)> bind_switch;
 };
 x::FrameworkElement render_control(Json const &item, Actions const &actions);
 struct Sensors {

@@ -7,7 +7,7 @@ use crate::menu_builder::SubMenu;
 use grandhonor_core::locale::t;
 use serde::Serialize;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 const BIOS_ID: i32 = 23;
@@ -208,7 +208,7 @@ impl DriverPanel {
             Some(t("Вернуть драйверы из архива", "Restore drivers from an archive", "从压缩包还原驱动")),
             None,
             Some("card-action"),
-            !busy(),
+            JOB.load(Ordering::Acquire) == 0,
             false,
         );
     }
@@ -253,6 +253,10 @@ impl DriverPanel {
                 }
                 text
             };
+            if let Some(bytes) = update.map(|u| u.size).filter(|n| *n > 0) {
+                let unit = t("МиБ", "MiB", "MiB");
+                details.push_str(&format!("  ·  {:.2} {unit}", bytes as f64 / 1_048_576.0));
+            }
             if let Some(dev) = &comp.device_name
                 && !dev.eq_ignore_ascii_case(&comp.display_name)
             {
@@ -260,12 +264,13 @@ impl DriverPanel {
                 details.push_str(dev);
             }
 
+            let label = component_label(comp.id, &comp.display_name);
             let Some(upd) = update.cloned() else {
-                target.add_command_ex(&comp.display_name, None, Some(&details), Some(&badge), Some("driver"), true, false);
+                target.add_command_ex(label, None, Some(&details), Some(&badge), Some("driver"), true, false);
                 continue;
             };
 
-            let title = format!("{} · {badge}", comp.display_name);
+            let title = format!("{label} · {badge}");
             let summary = if comp.id == BIOS_ID && is_update_group {
                 if crate::menu_builder::is_armed("driver:bios") {
                     t("Сохраните работу. Ноутбук перезагрузится сам.", "Save your work. The laptop restarts automatically.", "请保存工作。笔记本电脑会自动重启。")
@@ -278,7 +283,7 @@ impl DriverPanel {
             let mut item = if is_update_group {
                 target.add_card(&title, Some(summary), "driver")
             } else {
-                target.add_submenu_ex(&comp.display_name, Some(&details), Some(&badge), Some("driver"))
+                target.add_submenu_ex(label, Some(&details), Some(&badge), Some("driver"))
             };
             if comp.id != BIOS_ID && upd.is_update {
                 let u_inst = upd.clone();
@@ -305,7 +310,7 @@ impl DriverPanel {
                     )),
                     None,
                     Some(if armed { "card-danger" } else { "card-action" }),
-                    !busy(),
+                    JOB.load(Ordering::Acquire) == 0,
                     false,
                 );
             }
@@ -333,7 +338,7 @@ impl DriverPanel {
                     )),
                     None,
                     Some(if armed { "card-danger" } else { "card-primary" }),
-                    !busy(),
+                    JOB.load(Ordering::Acquire) == 0,
                     false,
                 );
             }
@@ -379,9 +384,14 @@ impl DriverPanel {
     }
 
     fn set_message(&self, msg: String) {
-        if let Ok(mut d) = self.data.lock() {
-            d.message = Some(msg);
-        }
+        let mut data = self.data.lock().unwrap_or_else(|poisoned| {
+            // Discard a potentially incomplete scan before publishing an interruption.
+            let mut guard = poisoned.into_inner();
+            *guard = PanelData::default();
+            self.data.clear_poison();
+            guard
+        });
+        data.message = Some(msg);
     }
 
     fn scan(&self) {
@@ -473,20 +483,51 @@ impl DriverPanel {
 
     /// A check of the catalogue, a package download, an export or an import takes seconds to
     /// minutes: it runs on its own thread and the panel keeps asking until it is done.
-    /// One driver job at a time (install, check, download, export, import): they share `BUSY`.
-    /// Returns false when nothing was started.
+    /// One driver job at a time. Claim its kind and ownership in one operation.
     fn in_background(&self, work: impl FnOnce(&DriverPanel) + Send + 'static) -> bool {
-        if BUSY.swap(true, Ordering::AcqRel) {
+        self.start_job(JobKind::General, work)
+    }
+
+    fn start_job(&self, kind: JobKind, work: impl FnOnce(&DriverPanel) + Send + 'static) -> bool {
+        self.start_job_with(kind, work, |task| {
+            std::thread::Builder::new().name("drivers-work".into()).spawn(task).map(drop)
+        })
+    }
+
+    fn start_job_with<F, S>(&self, kind: JobKind, work: F, spawn: S) -> bool
+    where
+        F: FnOnce(&DriverPanel) + Send + 'static,
+        S: FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+    {
+        let Some(lease) = JobLease::claim(&JOB, kind) else {
+            if JOB.load(Ordering::Acquire) & PENDING != 0 {
+                self.set_message(t("Дождитесь закрытия установщика.", "Wait for the installer to exit.", "请等待安装程序退出。").to_string());
+                return false;
+            }
             self.set_message(t("Подождите: идёт другая операция с драйверами", "Please wait: another driver task is running", "请稍候：另一项驱动任务正在进行").to_string());
             return false;
-        }
+        };
         let this = self.clone();
-        let spawned = std::thread::Builder::new().name("drivers-work".into()).spawn(move || {
+        let spawned = spawn(Box::new(move || {
+            // Dropping the closure also releases the lease if thread creation fails.
+            let _lease = lease;
+            #[cfg(panic = "unwind")]
+            {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _boundary = DriverBoundary::enter();
+                    work(&this);
+                }));
+                if result.is_err() {
+                    this.set_message(t("Операция с драйверами прервана. Проверьте состояние устройства.",
+                        "Driver task interrupted. Check the device status.", "驱动任务已中断。请检查设备状态。").to_string());
+                }
+            }
+            #[cfg(panic = "abort")]
             work(&this);
-            BUSY.store(false, Ordering::Release);
-        });
+        }));
         if spawned.is_err() {
-            BUSY.store(false, Ordering::Release);
+            self.set_message(t("Не удалось запустить операцию с драйверами. Повторите попытку.",
+                "Could not start the driver task. Try again.", "无法启动驱动任务。请重试。").to_string());
             return false;
         }
         true
@@ -494,14 +535,8 @@ impl DriverPanel {
 
     /// Downloading and installing takes minutes; the user already confirmed with a second click.
     fn install_in_background(&self, update: DriverUpdate, bios: bool) {
-        if busy() {
-            self.set_message(t("Подождите: идёт другая операция с драйверами", "Please wait: another driver task is running", "请稍候：另一项驱动任务正在进行").to_string());
-            return;
-        }
-        INSTALLING.store(true, Ordering::Release);
-        let started = self.in_background(move |this| {
+        self.start_job(JobKind::Install, move |this| {
             let ok = if bios { this.install_bios(&update) } else { this.install_direct(&update, false) };
-            INSTALLING.store(false, Ordering::Release);
             // The panel may be closed by now: say how it ended; details are on the Drivers page.
             let (icon, text) = if ok {
                 (crate::osd::Icon::Normal, t("Драйвер установлен", "Driver installed", "驱动已安装"))
@@ -510,9 +545,6 @@ impl DriverPanel {
             };
             crate::osd::notify(icon, text);
         });
-        if !started {
-            INSTALLING.store(false, Ordering::Release);
-        }
     }
 
     /// Returns true when the installer ran and reported success.
@@ -527,10 +559,19 @@ impl DriverPanel {
             true
         };
 
-        match download_and_run_verified_installer(update, confirm) {
+        let mut delayed = false;
+        match download_and_run_verified_installer(update, confirm, || {
+            delayed = true;
+            let _ = JOB.compare_exchange(JobKind::Install as u8, PENDING, Ordering::AcqRel, Ordering::Acquire);
+            let msg = t("Проверьте окно установщика. До его закрытия установка и импорт недоступны.",
+                "Check the installer window. Installation and import are unavailable until it exits.",
+                "请检查安装窗口。安装程序退出前无法安装或导入。");
+            self.set_message(msg.to_string());
+            crate::osd::notify(crate::osd::Icon::Warning, msg);
+        }) {
             Ok(None) => false,
             Ok(Some(code @ (0 | 3010 | 1641))) => {
-                self.scan();
+                if !delayed { self.scan(); }
                 self.set_message(if code == 3010 || code == 1641 {
                     t(
                         "Установщик завершён. Требуется перезагрузка.",
@@ -538,6 +579,8 @@ impl DriverPanel {
                         "安装完成，需要重启。",
                     )
                     .to_string()
+                } else if delayed {
+                    t("Драйвер установлен. Обновите список версий.", "Driver installed. Refresh the version list.", "驱动已安装。请刷新版本列表。").to_string()
                 } else {
                     t(
                         "Драйвер установлен. Список версий обновлён.",
@@ -571,28 +614,43 @@ impl DriverPanel {
     }
 
     fn export(&self) {
-        let Ok(Some(path)) = save_file_dialog(
+        let selection = save_file_dialog(
             t("Экспорт драйверов", "Export drivers", "导出驱动"),
             "GrandHonor-drivers.zip",
             "ZIP (*.zip)",
             "*.zip",
             "zip",
-        ) else {
-            return;
-        };
-        // The dialog runs while the panel waits (it stays open); the export itself in the background.
-        self.in_background(move |p| p.apply_transfer_result(export_drivers(&path), false));
+        );
+        self.transfer_selection(selection, false);
     }
 
     fn import(&self) {
-        let Ok(Some(path)) = open_file_dialog(
+        if JOB.load(Ordering::Acquire) & PENDING != 0 {
+            self.set_message(t("Дождитесь закрытия установщика.", "Wait for the installer to exit.", "请等待安装程序退出。").to_string());
+            return;
+        }
+        let selection = open_file_dialog(
             t("Импорт драйверов", "Import drivers", "导入驱动"),
             "Drivers (*.zip;*.inf)",
             "*.zip;*.inf",
-        ) else {
-            return;
+        );
+        self.transfer_selection(selection, true);
+    }
+
+    fn transfer_selection(&self, selection: Result<Option<std::path::PathBuf>, String>, import: bool) {
+        let path = match selection {
+            Ok(Some(path)) => path,
+            Ok(None) => return,
+            Err(e) if e == super::transfer::dialog_timeout() => { self.set_message(e); return; }
+            Err(_) => {
+                self.set_message(t("Не удалось открыть диалог выбора файла.", "Could not open the file dialog.", "无法打开文件对话框。").to_string());
+                return;
+            }
         };
-        self.in_background(move |p| p.apply_transfer_result(import_drivers(&path), true));
+        self.start_job(if import { JobKind::Import } else { JobKind::General }, move |p| {
+            let result = if import { import_drivers(&path) } else { export_drivers(&path) };
+            p.apply_transfer_result(result, import);
+        });
     }
 
     fn apply_transfer_result(&self, res: grandhonor_core::protocol::DriverTransferResult, imported: bool) {
@@ -641,15 +699,175 @@ fn power_refusal() -> &'static str {
     )
 }
 
-static INSTALLING: AtomicBool = AtomicBool::new(false);
-static BUSY: AtomicBool = AtomicBool::new(false);
+static JOB: AtomicU8 = AtomicU8::new(0);
+
+thread_local! {
+    static IN_DRIVER_JOB: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn inside_driver_job() -> bool {
+    IN_DRIVER_JOB.try_with(std::cell::Cell::get).unwrap_or(false)
+}
+
+// Only enter on threads whose caller catches the panic or joins the thread.
+pub(super) struct DriverBoundary(bool);
+
+impl DriverBoundary {
+    pub(super) fn enter() -> Self {
+        Self(IN_DRIVER_JOB.replace(true))
+    }
+}
+
+impl Drop for DriverBoundary {
+    fn drop(&mut self) {
+        IN_DRIVER_JOB.set(self.0);
+    }
+}
+
+#[repr(u8)]
+enum JobKind { General = 1, Install = 2, Import = 8 }
+const PENDING: u8 = 4;
+
+struct JobLease<'a>(&'a AtomicU8, u8);
+
+impl<'a> JobLease<'a> {
+    fn claim(state: &'a AtomicU8, kind: JobKind) -> Option<Self> {
+        let bit = kind as u8;
+        state.try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            (current == 0 || (current == PENDING && bit == JobKind::General as u8))
+                .then_some(current | bit)
+        }).ok().map(|_| Self(state, if bit == JobKind::Install as u8 { bit | PENDING } else { bit }))
+    }
+}
+
+impl Drop for JobLease<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_and(!self.1, Ordering::AcqRel);
+    }
+}
 
 /// True while driver work runs in the background (install, check, download, export, import).
 pub fn busy() -> bool {
-    BUSY.load(Ordering::Acquire) || INSTALLING.load(Ordering::Acquire)
+    JOB.load(Ordering::Acquire) & !PENDING != 0
 }
 
 /// True while a driver or BIOS package downloads and installs (the panel keeps asking).
+pub fn pending_install() -> bool {
+    JOB.load(Ordering::Acquire) & PENDING != 0
+}
+
 pub fn installing() -> bool {
-    INSTALLING.load(Ordering::Acquire)
+    JOB.load(Ordering::Acquire) == JobKind::Install as u8
+}
+
+#[cfg(test)]
+mod job_tests {
+    use super::*;
+
+    #[test]
+    fn rejected_work_cannot_clear_the_active_install() {
+        let state = AtomicU8::new(0);
+        let lease = JobLease::claim(&state, JobKind::Install).unwrap();
+        assert!(JobLease::claim(&state, JobKind::General).is_none());
+        assert!(JobLease::claim(&state, JobKind::Install).is_none());
+        assert_eq!(state.load(Ordering::Acquire), JobKind::Install as u8);
+        let unstarted = move || drop(lease);
+        drop(unstarted);
+        assert!(JobLease::claim(&state, JobKind::General).is_some());
+    }
+
+    #[test]
+    fn delayed_install_allows_only_general_work() {
+        let state = AtomicU8::new(0);
+        let installer = JobLease::claim(&state, JobKind::Install).unwrap();
+        state.store(PENDING, Ordering::Release);
+        assert!(JobLease::claim(&state, JobKind::Install).is_none());
+        assert!(JobLease::claim(&state, JobKind::Import).is_none());
+        let general = JobLease::claim(&state, JobKind::General).unwrap();
+        drop(installer);
+        assert_eq!(state.load(Ordering::Acquire), 1);
+        drop(general);
+        assert_eq!(state.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn interrupted_job_releases_ownership_and_reports_failure() {
+        let panel = DriverPanel::default();
+        assert!(!panel.start_job_with(JobKind::Install, |_| unreachable!(), |_| {
+            Err(std::io::Error::other("simulated spawn failure"))
+        }));
+        assert!(!busy() && !installing());
+        assert!(panel.data.lock().unwrap().message.take().is_some());
+        assert!(panel.start_job(JobKind::Install, |p| {
+            assert!(inside_driver_job());
+            let _guard = p.data.lock().unwrap();
+            panic!("fixture failure while publishing results");
+        }));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while busy() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!busy() && !installing());
+        assert!(panel.data.lock().unwrap().message.take().is_some());
+        assert!(panel.in_background(|_| {
+            crate::drivers::catalog::run_bounded_pool(vec![1, 2], 2, |item| {
+                if item == 1 { panic!("catalogue worker failure"); }
+                item
+            });
+        }));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while busy() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!busy() && !installing());
+        assert!(panel.data.lock().unwrap().message.take().is_some());
+        for import in [true, false] {
+            panel.transfer_selection(Ok(None), import);
+            assert!(panel.data.lock().unwrap().message.is_none());
+            let result = crate::drivers::transfer::dialog_thread(|| panic!("dialog failure"));
+            assert!(result.is_err());
+            panel.transfer_selection(result, import);
+            assert!(panel.data.lock().unwrap().message.take().is_some());
+            assert!(!busy());
+        }
+        let (sent, received) = std::sync::mpsc::channel();
+        assert!(panel.in_background(move |_| sent.send(inside_driver_job()).unwrap()));
+        assert!(received.recv_timeout(std::time::Duration::from_secs(3)).unwrap());
+        assert!(!inside_driver_job());
+        let (release, wait) = std::sync::mpsc::channel();
+        let (done, finished) = std::sync::mpsc::channel();
+        let limit = std::time::Duration::from_secs(2);
+        let expired = super::super::transfer::bounded_dialog(move || {
+            wait.recv_timeout(limit).unwrap();
+            done.send(()).unwrap();
+            Ok(Some("ignored".into()))
+        }, std::time::Duration::from_millis(25));
+        assert_eq!(expired, Err(super::super::transfer::dialog_timeout()));
+        assert!(super::super::transfer::dialog_thread(|| Ok(None)).is_err());
+        release.send(()).unwrap();
+        finished.recv_timeout(limit).unwrap();
+        let deadline = std::time::Instant::now() + limit;
+        while super::super::transfer::dialog_thread(|| Ok(None)).is_err() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+    }
+}
+
+fn component_label(id: i32, name: &str) -> &str {
+    match id {
+        1 => t("Чипсет", "Chipset", "芯片组"),
+        3 => t("Графика", "Graphics", "显卡"),
+        4 => t("Последовательный ввод-вывод", "Serial IO", "串行输入输出"),
+        6 => t("Управление платформой", "Platform framework", "平台管理框架"),
+        12 => t("Сторожевой таймер", "Watchdog", "看门狗定时器"),
+        14 => t("Звук", "Audio", "音频"),
+        18 => t("Сканер отпечатков пальцев", "Fingerprint", "指纹识别"),
+        41 => t("Монитор", "Monitor", "显示器"),
+        76 => t("Камера", "Camera", "摄像头"),
+        78 => t("Студийные эффекты Windows", "Windows Studio Effects", "Windows 工作室效果"),
+        87 => t("Виртуальный дисплей", "Virtual Display", "虚拟显示器"),
+        88 => t("Виртуальное устройство HID", "Virtual HID", "虚拟 HID 设备"),
+        _ => name,
+    }
 }

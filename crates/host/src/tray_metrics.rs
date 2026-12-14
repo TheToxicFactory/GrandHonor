@@ -2,7 +2,7 @@ use crate::hw::sensors;
 use grandhonor_core::locale::t;
 use grandhonor_core::protocol::TrayMetric;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock, mpsc};
+use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Shell::{
@@ -71,8 +71,10 @@ pub fn request(hwnd: HWND, result_message: u32, tooltip: bool) {
     if !display_on() {
         return;
     }
-    static WORK: OnceLock<Option<mpsc::SyncSender<()>>> = OnceLock::new();
-    let worker = WORK.get_or_init(|| {
+    static WORK: Mutex<Option<mpsc::SyncSender<()>>> = Mutex::new(None);
+    if tooltip { TOOLTIP.store(true, Ordering::Release); }
+    // A full queue already has a pending refresh.
+    let _ = crate::tray::enqueue_worker(&WORK, (), || {
         let raw = hwnd.0 as isize;
         let (send, receive) = mpsc::sync_channel(1);
         std::thread::Builder::new().name("tray-sensors".into()).stack_size(256 * 1024).spawn(move || {
@@ -114,12 +116,6 @@ pub fn request(hwnd: HWND, result_message: u32, tooltip: bool) {
             }
         }).ok().map(|_| send)
     });
-    if let Some(worker) = worker {
-        if tooltip {
-            TOOLTIP.store(true, Ordering::Release);
-        }
-        let _ = worker.try_send(());
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

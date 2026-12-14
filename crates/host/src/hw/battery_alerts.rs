@@ -101,37 +101,33 @@ pub fn start_full_charge() -> Result<(), String> {
         Some((true, _)) => {}
         _ => return Err(t("Сначала подключите зарядку.", "Plug in the charger first.", "请先连接充电器。").to_string()),
     }
-    if !settings::set_full_charge_once(true) {
-        return Err(t("Не удалось сохранить режим зарядки.", "Could not save the charging mode.", "无法保存充电模式。").to_owned());
-    }
-    if let Err(error) = set_battery_mode(BatteryMode::Disabled) {
-        settings::mark_full_charge_restoring();
-        return Err(error.to_string());
-    }
-    settings::set_battery_protection(Some(BatteryMode::Disabled));
+    super::battery::change_mode(BatteryMode::Disabled, settings::save_one_off_charge)?;
     crate::log::info("Full charge once: limit lifted until 100% or unplug");
     Ok(())
 }
 
 /// Puts the chosen limit back after a one-off full charge.
 pub fn end_full_charge(full: bool) {
+    if let Err(message) = finish_full_charge(full) {
+        crate::log::error(&message);
+        crate::osd::notify(Icon::Warning, &message);
+    }
+}
+
+pub fn finish_full_charge(full: bool) -> Result<(), String> {
     let _guard = super::battery::CHOICE.lock().unwrap_or_else(|e| e.into_inner());
     if !settings::full_charge_once() {
-        return;
+        return Ok(());
     }
-    settings::mark_full_charge_restoring();
+    settings::mark_full_charge_restoring()?;
     let preferred = settings::preferred_battery_protection().unwrap_or(BatteryMode::Disabled);
     let mode = crate::hw::smart_charge::without_one_off(preferred);
-    match set_battery_mode(mode) {
-        Ok(()) => {
-            settings::set_battery_protection(Some(mode));
-            settings::set_full_charge_once(false);
-        }
-        Err(err) => { crate::log::error_with("Full charge once: could not restore the limit", &err); return; }
-    }
+    set_battery_mode(mode).map_err(|e| e.to_string())?;
+    settings::save_charge_choice(mode, false)?;
     if full {
         crate::osd::notify(Icon::Battery, t("Батарея заряжена до 100%", "Battery charged to 100%", "电池已充至 100%"));
     }
+    Ok(())
 }
 
 pub fn on_suspend() {

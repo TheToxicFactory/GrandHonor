@@ -19,7 +19,7 @@ use crate::settings;
 use grandhonor_core::shadow::blur_shadow;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
-use std::sync::{OnceLock, mpsc};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -205,20 +205,55 @@ fn show_notice(notice: Notice) {
 }
 
 fn window() -> Option<HWND> {
-    static HWND_RAW: OnceLock<Option<isize>> = OnceLock::new();
-    let raw = HWND_RAW.get_or_init(|| {
+    use std::sync::Mutex;
+    // Keep an outstanding handshake after timeout; a slow startup must not
+    // create multiple windows. A disconnected sender permits a fresh attempt.
+    static START: Mutex<Option<mpsc::Receiver<Option<isize>>>> = Mutex::new(None);
+    static LIVE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+    use std::sync::atomic::Ordering;
+    let mut slot = START.try_lock().ok()?;
+    let raw = LIVE.load(Ordering::Acquire);
+    if raw != 0 { return Some(HWND(raw as *mut c_void)); }
+    let first = slot.is_none();
+    if first {
         let (tx, rx) = mpsc::channel();
-        std::thread::Builder::new()
-            .name("osd".into())
-            .stack_size(256 * 1024)
-            .spawn(move || run(tx))
-            .ok()?;
-        rx.recv().ok().flatten()
-    });
-    raw.map(|h| HWND(h as *mut c_void))
+        std::thread::Builder::new().name("osd".into()).stack_size(256 * 1024)
+            .spawn(move || {
+                run(tx, &LIVE);
+                LIVE.store(0, Ordering::Release);
+            }).ok()?;
+        *slot = Some(rx);
+    }
+    let timeout = if first { Duration::from_millis(500) } else { Duration::ZERO };
+    if !startup_finished(&mut slot, timeout) { return None; }
+    let raw = LIVE.load(Ordering::Acquire);
+    (raw != 0).then_some(HWND(raw as *mut c_void))
 }
 
-fn run(tx: mpsc::Sender<Option<isize>>) {
+fn startup_finished<T>(slot: &mut Option<mpsc::Receiver<T>>, timeout: Duration) -> bool {
+    if let Some(rx) = slot && matches!(rx.recv_timeout(timeout), Err(mpsc::RecvTimeoutError::Timeout)) {
+        return false;
+    }
+    *slot = None;
+    true
+}
+
+#[test]
+fn worker_handshake_timeout_keeps_a_single_receiver() {
+    let (tx, rx) = mpsc::channel();
+    let mut slot = Some(rx);
+    assert!(!startup_finished(&mut slot, Duration::ZERO));
+    tx.send(1).unwrap();
+    assert!(startup_finished(&mut slot, Duration::ZERO));
+    assert!(slot.is_none());
+    let (tx, rx) = mpsc::channel::<i32>();
+    slot = Some(rx);
+    drop(tx);
+    assert!(startup_finished(&mut slot, Duration::ZERO));
+    assert!(slot.is_none());
+}
+
+fn run(tx: mpsc::Sender<Option<isize>>, live: &std::sync::atomic::AtomicIsize) {
     unsafe {
         let mut token = 0usize;
         let input = GdiplusStartupInput { version: 1, callback: std::ptr::null_mut(), no_thread: 0, no_codecs: 1 };
@@ -254,6 +289,7 @@ fn run(tx: mpsc::Sender<Option<isize>>) {
         let power = [ENERGY_SAVER, BATTERY_SAVER].map(|guid| {
             RegisterPowerSettingNotification(HANDLE(hwnd.0), &guid, DEVICE_NOTIFY_WINDOW_HANDLE).ok()
         });
+        live.store(hwnd.0 as isize, std::sync::atomic::Ordering::Release);
         let _ = tx.send(Some(hwnd.0 as isize));
         let mut msg = MSG::default();
         use windows::Win32::UI::WindowsAndMessaging::{PeekMessageW, PM_REMOVE, WM_QUIT};
@@ -1482,12 +1518,51 @@ unsafe extern "system" {
 mod tests {
     use super::*;
 
-    #[test]
-    fn parses_every_icon() {
-        for icon in [Icon::Mic, Icon::MicOff, Icon::Camera, Icon::CameraOff, Icon::KeyboardLight, Icon::KeyboardOff,
+    const ICONS: [Icon; 20] = [Icon::Mic, Icon::MicOff, Icon::Camera, Icon::CameraOff, Icon::KeyboardLight, Icon::KeyboardOff,
             Icon::Touchpad, Icon::TouchpadOff, Icon::Lock, Icon::Unlock, Icon::WindowsKey, Icon::WindowsKeyOff,
             Icon::Display, Icon::Brightness, Icon::Performance, Icon::Balanced, Icon::Normal,
-            Icon::Warning, Icon::Charger, Icon::Battery]
+            Icon::Warning, Icon::Charger, Icon::Battery];
+
+    #[test]
+    fn every_marker_survives_both_themes_and_scaling() {
+        #[link(name = "gdiplus")]
+        unsafe extern "system" { fn GdiplusShutdown(token: usize); }
+        let mut token = 0usize;
+        let input = GdiplusStartupInput { version: 1, callback: std::ptr::null_mut(), no_thread: 0, no_codecs: 1 };
+        assert_eq!(unsafe { GdiplusStartup(&mut token, &input, std::ptr::null_mut()) }, 0);
+        for dpi in [96, 120, 144, 168, 192] {
+            for light in [false, true] {
+                let mut shapes = std::collections::HashSet::new();
+                for icon in ICONS {
+                    let notice = Notice::new(icon, "", None);
+                    let frame = unsafe { render_with(&notice, look_for(Some(light)), Some(dpi)) }.unwrap();
+                    let surface = &frame.content;
+                    let pixels = unsafe { std::slice::from_raw_parts(surface.bits, surface.len()) };
+                    let stride = surface.size.cx as usize;
+                    let s = frame.scale;
+                    let cx = (stride as f32 * 0.5 - (WIDTH * 0.5 - 29.0) * s).round() as usize;
+                    let cy = (FACE_CENTER_Y * s).round() as usize;
+                    let radius = (12.0 * s).round() as usize;
+                    let mut mask = Vec::new();
+                    for y in cy - radius..cy + radius {
+                        for x in cx - radius..cx + radius {
+                            if pixels[y * stride + x] >> 24 > 128 {
+                                assert!(x.abs_diff(cx) < radius && y.abs_diff(cy) < radius);
+                                mask.push((x, y));
+                            }
+                        }
+                    }
+                    assert!(mask.len() > 15, "missing {icon:?} at {dpi} dpi, light={light}");
+                    assert!(shapes.insert(mask), "duplicate {icon:?} at {dpi} dpi, light={light}");
+                }
+            }
+        }
+        unsafe { GdiplusShutdown(token) };
+    }
+
+    #[test]
+    fn parses_every_icon() {
+        for icon in ICONS
         {
             let paths: Vec<_> = path_data(svg(icon)).collect();
             assert!(!paths.is_empty(), "{icon:?}");

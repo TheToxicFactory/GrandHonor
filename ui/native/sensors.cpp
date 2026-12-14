@@ -173,6 +173,12 @@ constexpr std::array<uint32_t, 6> light_colors{0x0067c0, 0x0f7b0f, 0x6b4eff, 0x9
 constexpr std::array<uint32_t, 6> dark_colors{0x56ccff, 0x6ccb5f, 0xc6adff, 0xffc933, 0xff8a80, 0xe2e2e6};
 
 void color_marker(c::FontIcon const &marker, int color, x::ElementTheme theme) {
+    HIGHCONTRASTW contrast{sizeof(contrast)};
+    if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0)
+        && (contrast.dwFlags & HCF_HIGHCONTRASTON)) {
+        marker.ClearValue(c::IconElement::ForegroundProperty());
+        return;
+    }
     auto rgb = theme == x::ElementTheme::Dark ? dark_colors[color] : light_colors[color];
     marker.Foreground(x::Media::SolidColorBrush{Windows::UI::Color{
         255,

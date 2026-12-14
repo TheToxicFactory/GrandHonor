@@ -16,6 +16,43 @@ pub const BRIGHTNESS_BASE: u32 = 0xffff_fe00;
 /// SDR content brightness steps 0..=100, sent while the slider moves. Like the brightness range
 /// they keep their numbers, so a drag neither rebuilds the page nor closes the menu holding it.
 pub const SDR_WHITE_BASE: u32 = 0xffff_fc00;
+/// The first 84 commands retain their original encoding. Mask zero selects
+/// separate shadows (1..21) and highlights (33..53). Keep legacy peak IDs.
+pub const VIDEO_HDR_BASE: u32 = SDR_WHITE_BASE + 128;
+pub fn video_hdr_step(id: u32) -> Option<(u32, u32)> {
+    let offset = id.checked_sub(VIDEO_HDR_BASE)?;
+    match offset {
+        84..=104 => return Some((0, offset - 83)),
+        105..=111 => return Some((31 << 12, (offset - 83) << 12)),
+        112..=132 => return Some((0, offset - 79)),
+        133.. => return None,
+        _ => {}
+    }
+    let shift = 12 + 5 * (offset / 21);
+    Some((31 << shift, (1 + offset % 21) << shift))
+}
+
+#[test]
+fn video_hdr_steps_are_disjoint() {
+    assert_eq!(video_hdr_step(VIDEO_HDR_BASE - 1), None);
+    assert_eq!(video_hdr_step(VIDEO_HDR_BASE + 133), None);
+    for i in 112..133 {
+        assert_eq!(video_hdr_step(VIDEO_HDR_BASE + i), Some((0, i - 79)));
+    }
+    for i in 84..105 {
+        assert_eq!(video_hdr_step(VIDEO_HDR_BASE + i), Some((0, i - 83)));
+    }
+    for i in 105..112 {
+        assert_eq!(video_hdr_step(VIDEO_HDR_BASE + i), Some((31 << 12, (i - 83) << 12)));
+    }
+    for i in 0..84 {
+        let (mask, value) = video_hdr_step(VIDEO_HDR_BASE + i).unwrap();
+        assert_eq!(mask & 4095, 0);
+        assert_eq!(mask.count_ones(), 5);
+        assert_eq!(value >> (12 + 5 * (i / 21)), i % 21 + 1);
+        assert_eq!(value & !mask, 0);
+    }
+}
 /// The open Power tab asks for a live sample this often.
 pub const PANEL_TELEMETRY_INTERVAL_MS: u64 = 500;
 

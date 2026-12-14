@@ -152,9 +152,9 @@ pub(crate) fn panel_action(owner: isize, id: u32) -> serde_json::Value {
 
 // Active only on request, with one WMI apartment for the entire read/modify/read-back cycle.
 fn dispatch(owner: HWND, operation: Operation) {
-    static WORKER: OnceLock<Option<mpsc::SyncSender<Operation>>> = OnceLock::new();
+    static WORKER: std::sync::Mutex<Option<mpsc::SyncSender<Operation>>> = std::sync::Mutex::new(None);
     let raw = owner.0 as isize;
-    let worker = WORKER.get_or_init(|| {
+    let create = || {
         let (send, receive) = mpsc::sync_channel(1);
         std::thread::Builder::new().name("tray-brightness".into()).stack_size(256 * 1024)
             .spawn(move || {
@@ -173,8 +173,9 @@ fn dispatch(owner: HWND, operation: Operation) {
                     }
                 }
             }).ok().map(|_| send)
-    });
-    if !worker.as_ref().is_some_and(|worker| worker.try_send(operation).is_ok()) {
+    };
+    let sent = super::enqueue_worker(&WORKER, operation, create);
+    if !sent {
         WORK.with(|work| *work.borrow_mut() = Work::new());
         show_readback();
         super::report_brightness_error();

@@ -1,0 +1,13 @@
+2xLiveActionV1_SPAN_490000 (jcj83429, Apache License 2.0)
+
+Source: https://github.com/jcj83429/upscaling/tree/main/2xLiveActionV1_SPAN/2xLiveActionV1_SPAN_490000.onnx
+Source SHA-256: bfa72f3c6347076aed140d0836cee30c27ea434c047beeaf9466469483836ecc
+
+Changes made by GrandHonor (Apache License 2.0, section 4(b)):
+
+liveaction-webnn.bin and liveaction-webnn.json are a repack of the file above for WebNN.
+The learned weights are unchanged. Convolution filters were transposed from OIHW to OHWI,
+the constants were laid out in one FP32 buffer, and the graph was written as a JSON node
+list. The pixel shuffle and the output clamp run on WebGPU instead of the graph.
+
+Licence and notice: liveaction-webnn-LICENSE.txt, liveaction-webnn-NOTICE.txt

@@ -93,6 +93,23 @@ fn sample<T>(read: impl FnOnce(&Query) -> T) -> Option<T> {
     Some(read(query))
 }
 
+fn reading(value: PDH_FMT_COUNTERVALUE) -> Option<f64> {
+    if value.CStatus > 1 { return None; }
+    // All callers request PDH_FMT_DOUBLE. Only VALID_DATA and NEW_DATA are usable.
+    let number = unsafe { value.Anonymous.doubleValue };
+    (number.is_finite() && number >= 0.0).then_some(number)
+}
+
+#[test]
+fn rejects_invalid_counter_samples() {
+    for (status, number, expected) in [(0, 0.0, Some(0.0)), (1, 25.0, Some(25.0)),
+        (2, 128.0, None), (0, f64::NAN, None), (0, -1.0, None)] {
+        let mut sample = PDH_FMT_COUNTERVALUE { CStatus: status, ..Default::default() };
+        sample.Anonymous.doubleValue = number;
+        assert_eq!(reading(sample), expected);
+    }
+}
+
 impl Query {
     fn watts(&self, index: usize) -> Option<f64> {
         let counter = self.counters[index];
@@ -100,12 +117,10 @@ impl Query {
             return None;
         }
         let mut value = PDH_FMT_COUNTERVALUE::default();
-        if unsafe { PdhGetFormattedCounterValue(PDH_HCOUNTER(counter as *mut _), PDH_FMT_DOUBLE, None, &mut value) } != 0
-            || value.CStatus > 1 {
+        if unsafe { PdhGetFormattedCounterValue(PDH_HCOUNTER(counter as *mut _), PDH_FMT_DOUBLE, None, &mut value) } != 0 {
             return None;
         }
-        let milliwatts = unsafe { value.Anonymous.doubleValue };
-        (milliwatts.is_finite() && milliwatts >= 0.0).then_some(milliwatts / 1000.0)
+        reading(value).map(|mw| mw / 1000.0)
     }
 }
 
@@ -114,8 +129,7 @@ pub fn read() -> ChipPower {
         let raw = |counter: isize| -> Option<f64> {
             let mut value = PDH_FMT_COUNTERVALUE::default();
             (counter != 0 && PdhGetFormattedCounterValue(PDH_HCOUNTER(counter as *mut _), PDH_FMT_DOUBLE, None, &mut value) == 0)
-                .then(|| value.Anonymous.doubleValue)
-                .filter(|v| v.is_finite() && *v > 0.0)
+                .then(|| reading(value)).flatten().filter(|v| *v > 0.0)
         };
         let clock_mhz = raw(query.counters[4]).zip(raw(query.counters[5])).map(|(base, percent)| (base * percent / 100.0).round() as u32);
         ChipPower {
@@ -147,14 +161,8 @@ unsafe fn largest_instance(counter: isize) -> Option<f64> {
     if unsafe { PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut size, &mut count, Some(items)) } != 0 {
         return None;
     }
+    if count as usize > buffer.len() * 8 / size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>() { return None; }
     (0..count as usize)
-        .map(|i| unsafe { (*items.add(i)).FmtValue.Anonymous.doubleValue })
-        .filter(|v| v.is_finite())
+        .filter_map(|i| reading(unsafe { (*items.add(i)).FmtValue }))
         .fold(None, |best: Option<f64>, v| Some(best.map_or(v, |b| b.max(v))))
-}
-
-/// CPU package power in watts, or `None` when the platform has no energy meter.
-#[allow(dead_code)]
-pub fn package_watts() -> Option<f64> {
-    read().package
 }

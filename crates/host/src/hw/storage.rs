@@ -8,7 +8,8 @@ use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows::Win32::System::IO::DeviceIoControl;
-use windows::Win32::System::Ioctl::IOCTL_STORAGE_QUERY_PROPERTY;
+use windows::Win32::Storage::FileSystem::IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS;
+use windows::Win32::System::Ioctl::{IOCTL_STORAGE_QUERY_PROPERTY, VOLUME_DISK_EXTENTS};
 use windows_core::HSTRING;
 
 const PROPERTY_DEVICE: u32 = 0; // StorageDeviceProperty
@@ -135,7 +136,43 @@ pub fn parse_health_log(log: &[u8], model: String) -> Option<SsdHealth> {
     })
 }
 
-/// Health of the first NVMe disk (normally the system SSD); None for SATA or when not readable.
+fn system_disk() -> Option<u32> {
+    use std::path::{Component, Prefix};
+    let root = crate::known_dirs::windows();
+    let Component::Prefix(prefix) = root.components().next()? else { return None };
+    let Prefix::Disk(letter) = prefix.kind() else { return None };
+    let path = HSTRING::from(format!(r"\\.\{}:", char::from(letter)));
+    let volume = Handle(unsafe {
+        CreateFileW(&path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING,
+                    FILE_FLAGS_AND_ATTRIBUTES(0), None).ok()?
+    });
+    let mut extents = VOLUME_DISK_EXTENTS::default();
+    let size = std::mem::size_of_val(&extents) as u32;
+    let mut returned = 0;
+    unsafe {
+        DeviceIoControl(volume.0, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, None, 0,
+                        Some(std::ptr::addr_of_mut!(extents).cast()), size, Some(&mut returned), None).ok()?;
+    }
+    // Never attribute another disk's health to an ambiguous or spanned volume.
+    (returned >= size && extents.NumberOfDiskExtents == 1 && extents.Extents[0].DiskNumber != u32::MAX)
+        .then_some(extents.Extents[0].DiskNumber)
+}
+
+fn health_payload(out: &[u8]) -> Option<&[u8]> {
+    let descriptor = 8 + SPECIFIC_DATA_SIZE;
+    if out.len() < descriptor || u32_at(out, 8) != PROTOCOL_NVME || u32_at(out, 12) != NVME_LOG_PAGE {
+        return None;
+    }
+    let offset = 8 + u32_at(out, 24) as usize;
+    let length = u32_at(out, 28) as usize;
+    if offset < descriptor || length < LOG_SIZE || length > out.len().saturating_sub(offset) {
+        return None;
+    }
+    let log = out.get(offset..offset + LOG_SIZE)?;
+    (log.iter().any(|&b| b != 0) && log[3] <= 100).then_some(log)
+}
+
+/// Health of the Windows SSD; unavailable for unreadable or ambiguous volumes.
 /// Cached for a minute (it opens the physical disks).
 pub fn read() -> Option<SsdHealth> {
     static CACHE: crate::cache::Ttl<Option<SsdHealth>> = crate::cache::Ttl::new(std::time::Duration::from_secs(60));
@@ -143,30 +180,45 @@ pub fn read() -> Option<SsdHealth> {
 }
 
 pub(super) fn read_for_check() -> Option<SsdHealth> {
-    for index in 0..4 {
-        let Some(handle) = open(index) else { continue };
-        let mut input = vec![0u8; 8 + SPECIFIC_DATA_SIZE + LOG_SIZE];
-        input[..4].copy_from_slice(&PROPERTY_PROTOCOL.to_le_bytes());
-        let spec = 8;
-        for (i, v) in [PROTOCOL_NVME, NVME_LOG_PAGE, HEALTH_LOG, 0, SPECIFIC_DATA_SIZE as u32, LOG_SIZE as u32].into_iter().enumerate() {
-            input[spec + i * 4..spec + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
-        }
-        let mut out = vec![0u8; input.len()];
-        let Some(n) = query(&handle, &input, &mut out) else { continue };
-        // STORAGE_PROTOCOL_DATA_DESCRIPTOR: Version, Size, then the specific data (offset 8).
-        let offset = 8 + u32_at(&out, 8 + 16) as usize;
-        let length = u32_at(&out, 8 + 20) as usize;
-        if offset < 8 + SPECIFIC_DATA_SIZE || length < LOG_SIZE || offset + LOG_SIZE > n {
-            continue;
-        }
-        return parse_health_log(&out[offset..offset + LOG_SIZE], model(&handle));
+    let handle = open(system_disk()?)?;
+    let mut input = vec![0u8; 8 + SPECIFIC_DATA_SIZE + LOG_SIZE];
+    input[..4].copy_from_slice(&PROPERTY_PROTOCOL.to_le_bytes());
+    let spec = 8;
+    for (i, v) in [PROTOCOL_NVME, NVME_LOG_PAGE, HEALTH_LOG, 0, SPECIFIC_DATA_SIZE as u32, LOG_SIZE as u32].into_iter().enumerate() {
+        input[spec + i * 4..spec + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
     }
-    None
+    let mut out = vec![0u8; input.len()];
+    let n = query(&handle, &input, &mut out)?;
+    parse_health_log(health_payload(out.get(..n)?)?, model(&handle))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_empty_or_incomplete_health_replies() {
+        let mut out = [0u8; 8 + SPECIFIC_DATA_SIZE + LOG_SIZE];
+        for (i, v) in [PROTOCOL_NVME, NVME_LOG_PAGE, HEALTH_LOG, 0, SPECIFIC_DATA_SIZE as u32, LOG_SIZE as u32].into_iter().enumerate() {
+            out[8 + 4*i..12 + 4*i].copy_from_slice(&v.to_le_bytes());
+        }
+        assert!(health_payload(&out).is_none());
+        out[51] = 100;
+        assert_eq!(health_payload(&out).unwrap().len(), LOG_SIZE);
+        assert!(health_payload(&out[..out.len() - 1]).is_none());
+        out[51] = 255;
+        assert!(health_payload(&out).is_none());
+        out[51] = 99;
+        out[24] = 0;
+        assert!(health_payload(&out).is_none());
+    }
+
+    #[test]
+    #[ignore = "requires a physical Windows NVMe system volume"]
+    fn read_system_nvme_on_hardware() {
+        println!("System disk {}", system_disk().unwrap());
+        println!("{}", read_for_check().expect("NVMe health unavailable").summary());
+    }
 
     #[test]
     fn health_log_fields_are_read_from_their_offsets() {

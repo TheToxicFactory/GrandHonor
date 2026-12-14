@@ -8,12 +8,11 @@
 //! - `%LOCALAPPDATA%\GrandHonor\settings-backup.json` is refreshed at every start and before
 //!   every update, and is the default file offered by Import.
 
-use crate::settings::{self, StoredValue};
-use serde_json::{Map, Value, json};
+use crate::settings::{self, StoredValue, store::FORMAT};
+use serde_json::Value;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-const FORMAT: &str = "GrandHonor settings";
 /// An export of every user setting is a few kilobytes; anything far larger is not one.
 const MAX_IMPORT_BYTES: usize = 1024 * 1024;
 
@@ -25,16 +24,12 @@ pub fn backup_path() -> PathBuf {
         .join("settings-backup.json")
 }
 
-fn to_json() -> Value {
-    let mut map = Map::new();
-    for (name, value) in settings::all_user_settings() {
-        let v = match value {
-            StoredValue::Dword(n) => json!(n),
-            StoredValue::Text(s) => json!(s),
-        };
-        map.insert(name, v);
-    }
-    json!({ "format": FORMAT, "version": env!("CARGO_PKG_VERSION"), "settings": map })
+pub(crate) fn encode(values: Vec<(String, StoredValue)>) -> Result<String, String> {
+    let text = settings::store::render(&values.into_iter().collect());
+    // The import limit also applies to exports. Never replace a recoverable file
+    // with an empty or unusable one.
+    parse(&text)?;
+    Ok(text)
 }
 
 fn parse(text: &str) -> Result<Vec<(String, StoredValue)>, String> {
@@ -65,17 +60,16 @@ fn parse(text: &str) -> Result<Vec<(String, StoredValue)>, String> {
     Ok(values)
 }
 
-pub fn write_file(path: &Path) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(&to_json()).map_err(|e| e.to_string())?;
+fn write_file(path: &Path, automatic: bool) -> Result<(), String> {
+    let values = settings::store::export_snapshot()?;
+    if automatic && values.is_empty() { return Ok(()); }
+    let text = encode(values)?;
     crate::safe_fs::write_atomic(path, text.as_bytes())
 }
 
 /// Refreshes the automatic backup (start-up, before updates). Errors are only logged.
 pub fn refresh_backup() {
-    if settings::all_user_settings().is_empty() {
-        return; // never overwrite a good backup with an empty one
-    }
-    if let Err(err) = write_file(&backup_path()) {
+    if let Err(err) = write_file(&backup_path(), true) {
         crate::log::error(&format!("Settings backup failed: {err}"));
     }
 }
@@ -92,7 +86,7 @@ pub fn export_dialog() -> Result<bool, String> {
     else {
         return Ok(false);
     };
-    write_file(&path)?;
+    write_file(&path, false)?;
     Ok(true)
 }
 
@@ -117,13 +111,25 @@ pub fn import_dialog() -> Result<bool, String> {
     // Keep what was there before, in case the imported file was the wrong one.
     settings::store::import(&values, &backup_path().with_file_name("settings-before-import.json"))?;
     let written = values.len();
-    crate::log::info(&format!("Imported {written} settings from {}", path.display()));
+    crate::log::info(&format!("Imported {written} settings"));
     Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_snapshot_roundtrip_and_limits() {
+        let old = r#"{"format":"GrandHonor settings","version":"2.5.6","settings":{"Language":"zh","BrowserVsr":39,"FullChargeOnce":1,"Profile.Ac.2.Display":42}}"#;
+        let values = parse(old).unwrap();
+        assert_eq!(values.len(), 3);
+        assert_eq!(parse(&super::encode(values.clone()).unwrap()).unwrap(), values);
+        assert!(super::encode(vec![]).is_err());
+        assert!(super::encode(vec![("Language".into(), StoredValue::Text("x".repeat(32768)))]).is_err());
+        let oversized = (0..35).map(|i| (format!("Key{i}"), StoredValue::Text("a".repeat(32767)))).collect();
+        assert!(super::encode(oversized).is_err());
+    }
 
     #[test]
     fn parses_exports_and_rejects_foreign_files() {

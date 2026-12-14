@@ -314,7 +314,7 @@ fn publish_backup(next: &Path, current: &Path, previous: &Path, current_complete
 /// renamed copies of running executables.
 fn skipped_in_backup(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower.starts_with("unins") || lower.ends_with(".old") || lower == "version.txt"
+    lower.starts_with(".restore-") || lower.starts_with("unins") || lower.ends_with(".old") || lower == "version.txt"
 }
 
 /// Copies `from` into `to` recursively (no links followed). `top` marks the installation root,
@@ -440,22 +440,23 @@ pub fn start_rollback() -> Result<(), String> {
     Ok(())
 }
 
-fn host_running() -> bool {
+fn host_running() -> Option<bool> {
     let name = HSTRING::from("GrandHonor.SingleInstance");
     match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &name) } {
         Ok(handle) => {
             unsafe {
                 let _ = CloseHandle(handle);
             }
-            true
+            Some(true)
         }
-        Err(_) => false,
+        Err(e) if e.code() == windows::Win32::Foundation::ERROR_FILE_NOT_FOUND.to_hresult() => Some(false),
+        Err(_) => None,
     }
 }
 
 fn wait_host_exit(limit: Duration) -> bool {
     let start = Instant::now();
-    while host_running() {
+    while host_running() != Some(false) {
         if start.elapsed() > limit {
             return false;
         }
@@ -474,10 +475,10 @@ fn start_installed_host() -> Option<std::process::Child> {
 fn healthy(child: Option<std::process::Child>) -> bool {
     let Some(mut child) = child else { return false };
     std::thread::sleep(Duration::from_secs(15));
-    matches!(child.try_wait(), Ok(None)) && host_running()
+    matches!(child.try_wait(), Ok(None)) && host_running() == Some(true)
 }
 
-fn restore_backup() -> Result<(), String> {
+fn restore_backup() -> Result<PathBuf, String> {
     let app = install_root();
     if !crate::scheduler::safe_update_target(&app) { return Err("The installation folder is not protected.".into()); }
     let root = ensure_protected_root()?;
@@ -485,49 +486,124 @@ fn restore_backup() -> Result<(), String> {
     let Some((dir, version)) = available_backup() else {
         return Err(grandhonor_core::locale::t("Сохранённая прошлая версия лежит в незащищённой папке, восстанавливать её нельзя", "The stored previous version is not in a protected folder; not restoring it", "保存的旧版本不在受保护的文件夹中，无法恢复").into());
     };
-    restore_files(&dir, &app)?;
-    let key = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\GrandHonor_is1";
-    if !crate::settings::write_hklm_string(key, "DisplayVersion", &version) { return Err("Could not restore the installed version".into()); }
-    Ok(())
+    if host_running() != Some(false) { return Err("Host exit not confirmed".into()); }
+    restore_files(&dir, &app, || {
+        let key = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\GrandHonor_is1";
+        if crate::settings::write_hklm_string(key, "DisplayVersion", &version) { Ok(()) }
+        else { Err("Could not restore the installed version".into()) }
+    })
 }
 
-fn restore_files(dir: &Path, app: &Path) -> Result<(), String> {
-    // A running executable (the browser may hold the panel as its settings link) cannot be
-    // overwritten but can be renamed: move it aside first, then copy.
-    for file in ["GrandHonor.Panel.exe", "GrandHonor.Video.exe"] {
-        let path = app.join(file);
-        if path.is_file() && std::fs::OpenOptions::new().write(true).open(&path).is_err() {
-            let _ = std::fs::rename(&path, app.join(format!("{file}.old")));
+// Preserve extra files in shared directories. Never inject unknown scripts
+// into an older extension. Keep them outside the loadable package instead.
+fn preserve_extras(current: &Path, next: &Path, retained: &Path, browser: bool) -> Result<(), String> {
+    use std::fs;
+    use std::os::windows::fs::MetadataExt;
+    let err = |e: std::io::Error| e.to_string();
+    for entry in fs::read_dir(current).map_err(err)? {
+        let entry = entry.map_err(err)?;
+        let name = entry.file_name();
+        let meta = entry.metadata().map_err(err)?;
+        if meta.file_attributes() & 0x400 != 0 { return Err("Unexpected link during restore".into()); }
+        let target = next.join(&name);
+        if meta.is_dir() {
+            preserve_extras(&entry.path(), &target, &retained.join(&name), browser)?;
+        } else if !target.try_exists().map_err(err)? {
+            let code = browser && target.extension().is_some_and(|ext|
+                ["js", "mjs", "css", "html", "json", "bin"].iter().any(|e| ext.eq_ignore_ascii_case(e)));
+            let folder = if code { retained } else { next };
+            fs::create_dir_all(folder).map_err(err)?;
+            copy_with_retry(&entry.path(), &folder.join(&name))?;
         }
     }
-    copy_tree(dir, app, true)?;
-    // Only prune GrandHonor-owned optional components. Keep Inno's current uninstaller
-    // and its installation log, which know about shortcuts created by the last setup.
-    for name in ["BrowserVsr", "GrandHonor.Video.exe", "GrandHonor.VideoHost.json", "GrandHonor.BrowserHost.json", "THIRD-PARTY-NOTICES.txt"] {
-        prune_optional(&dir.join(name), &app.join(name)).map_err(|e| e.to_string())?;
-    }
     Ok(())
 }
 
-fn prune_optional(backup: &Path, installed: &Path) -> std::io::Result<()> {
-    let meta = match std::fs::symlink_metadata(installed) {
-        Ok(meta) => meta,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-    };
-    use std::os::windows::fs::MetadataExt;
-    if meta.file_attributes() & 0x400 != 0 { return Err(std::io::Error::other("Unexpected reparse point in installation")); }
-    if !backup.exists() {
-        if meta.is_dir() { std::fs::remove_dir_all(installed) } else { std::fs::remove_file(installed) }
-    } else {
-        if meta.is_dir() {
-            for entry in std::fs::read_dir(installed)? {
-                let entry = entry?;
-                prune_optional(&backup.join(entry.file_name()), &entry.path())?;
+// Stage on the installation volume, including for a custom installation path.
+// No destination is moved until the entire copy is ready. Undo in reverse on error.
+fn restore_files(dir: &Path, app: &Path, commit: impl FnOnce() -> Result<(), String>) -> Result<PathBuf, String> {
+    use std::fs;
+    let work = app.join(format!(".restore-{}-{}", std::process::id(), grandhonor_core::protocol::now_dotnet_ticks()));
+    fs::create_dir(&work).map_err(|e| e.to_string())?;
+    let next = work.join("next");
+    let old = work.join("old");
+    let mut moved = Vec::new();
+    let mut published = Vec::new();
+    let result = (|| {
+        for folder in [&next, &old] { fs::create_dir(folder).map_err(|e| e.to_string())?; }
+        copy_tree(dir, &next, true)?;
+        for required in ["GrandHonor.exe", "GrandHonor.Panel.exe"] {
+            if !next.join(required).is_file() { return Err(format!("Missing {required}")); }
+        }
+        let mut names = fs::read_dir(&next).map_err(|e| e.to_string())?
+            .map(|entry| entry.map(|e| e.file_name())).collect::<std::io::Result<Vec<_>>>()
+            .map_err(|e| e.to_string())?;
+        for optional in ["BrowserVsr", "GrandHonor.Video.exe", "GrandHonor.VideoHost.json",
+                         "GrandHonor.BrowserHost.json", "THIRD-PARTY-NOTICES.txt"] {
+            if !next.join(optional).try_exists().map_err(|e| e.to_string())? {
+                names.push(optional.into());
             }
         }
-        Ok(())
+        for name in &names {
+            let current = app.join(name);
+            if current.is_dir() {
+                preserve_extras(&current, &next.join(name), &work.join("retained").join(name),
+                    name.eq_ignore_ascii_case("BrowserVsr"))?;
+            }
+        }
+        // Publish the entry point last.
+        names.sort_by_key(|name| name.eq_ignore_ascii_case("GrandHonor.exe"));
+        for name in &names {
+            let path = app.join(name);
+            if path.try_exists().map_err(|e| e.to_string())? {
+                let prior = old.join(name);
+                fs::rename(&path, &prior).map_err(|e| format!("{}: {e}", path.display()))?;
+                moved.push((prior, path));
+            }
+        }
+        for name in names {
+            let staged = next.join(&name);
+            if staged.try_exists().map_err(|e| e.to_string())? {
+                let path = app.join(name);
+                fs::rename(&staged, &path).map_err(|e| e.to_string())?;
+                published.push((path, staged));
+            }
+        }
+        commit()
+    })();
+    if result.is_err() {
+        let mut failed = false;
+        for (from, to) in published.into_iter().rev().chain(moved.into_iter().rev()) {
+            failed |= fs::rename(from, to).is_err();
+        }
+        if failed { return Err(format!("Incomplete recovery. Retained files in {}", work.display())); }
     }
+    if result.is_err() { let _ = fs::remove_dir_all(&work); }
+    result.map(|()| work)
+}
+
+fn discard_stage(work: &Path) {
+    if work.join("retained").is_dir() {
+        // Keep only unmatched extension resources, not the entire replaced installation.
+        if std::fs::remove_dir_all(work.join("old")).is_err() {
+            crate::log::error("Could not remove previous rollback payload");
+        }
+        let _ = std::fs::remove_dir_all(work.join("next"));
+        crate::log::info(&format!("Unmatched extension resources retained in {}", work.display()));
+        return;
+    }
+    if let Err(e) = std::fs::remove_dir_all(work) {
+        crate::log::error(&format!("Could not remove restore staging folder: {e}"));
+    }
+}
+
+fn start_restored_host(work: &Path) -> bool {
+    if !healthy(start_installed_host()) {
+        crate::log::error(&format!("Restored host failed its startup check. Previous files retained in {}", work.display()));
+        return false;
+    }
+    discard_stage(work);
+    true
 }
 
 /// Helper entry: `--apply-update <setup>`.
@@ -549,12 +625,12 @@ pub fn apply_update(setup: &str) -> i32 {
         return 0;
     }
     crate::log::error(&format!("Update failed (setup exit {code:?}); restoring the previous version"));
-    let _ = wait_host_exit(Duration::from_secs(10));
+    if !wait_host_exit(Duration::from_secs(10)) {
+        crate::log::error("Rollback cancelled: could not confirm host exit");
+        return 3;
+    }
     match restore_backup() {
-        Ok(()) => {
-            let _ = start_installed_host();
-            2
-        }
+        Ok(work) => if start_restored_host(&work) { 2 } else { 3 },
         Err(err) => {
             crate::log::error(&err);
             3
@@ -593,7 +669,7 @@ pub fn apply_rollback() -> i32 {
         grandhonor_core::version::compare_versions(&version, "2.5.6") != std::cmp::Ordering::Greater
     });
     match restore_backup() {
-        Ok(()) => {
+        Ok(work) => {
             // Earlier versions only knew about their own processor profile selections.
             // Restore each scheme before the older host reapplies those selections.
             if old_processor_host {
@@ -602,13 +678,12 @@ pub fn apply_rollback() -> i32 {
                 }
                 crate::hw::cpu_profile::restore_original();
             }
+            if !start_restored_host(&work) { return 3; }
             crate::log::info("Rolled back to the stored version");
-            let _ = start_installed_host();
             0
         }
         Err(err) => {
             crate::log::error(&err);
-            let _ = start_installed_host();
             3
         }
     }
@@ -649,13 +724,32 @@ mod tests {
         std::fs::write(backup.join("GrandHonor.exe"), b"old").unwrap();
         std::fs::write(backup.join("BrowserVsr/shared.js"), b"old-extension").unwrap();
         std::fs::write(app.join("GrandHonor.exe"), b"new").unwrap();
+        std::fs::write(app.join("BrowserVsr/user.txt"), b"user").unwrap();
         std::fs::write(app.join("BrowserVsr/new.js"), b"new").unwrap();
         std::fs::write(app.join("GrandHonor.Video.exe"), b"optional").unwrap();
         std::fs::write(app.join("unins000.dat"), b"retain").unwrap();
-        restore_files(&backup, &app).unwrap();
+        assert!(restore_files(&backup, &app, || Ok(())).is_err());
+        assert_eq!(std::fs::read(app.join("GrandHonor.exe")).unwrap(), b"new");
+        std::fs::write(backup.join("GrandHonor.Panel.exe"), b"panel").unwrap();
+        use std::os::windows::fs::OpenOptionsExt;
+        let busy = std::fs::OpenOptions::new().read(true).share_mode(0).open(app.join("GrandHonor.exe")).unwrap();
+        assert!(restore_files(&backup, &app, || panic!("busy host must prevent commit")).is_err());
+        drop(busy);
+        assert!(app.join("BrowserVsr/new.js").exists());
+        assert_eq!(std::fs::read(app.join("GrandHonor.exe")).unwrap(), b"new");
+        assert!(restore_files(&backup, &app, || Err("registry failure".into())).is_err());
+        assert_eq!(std::fs::read(app.join("GrandHonor.exe")).unwrap(), b"new");
+        assert!(app.join("BrowserVsr/new.js").exists());
+        assert!(!app.join("GrandHonor.Panel.exe").exists());
+        let work = restore_files(&backup, &app, || Ok(())).unwrap();
+        assert_eq!(std::fs::read(work.join("old/GrandHonor.exe")).unwrap(), b"new");
+        discard_stage(&work);
         assert_eq!(std::fs::read(app.join("GrandHonor.exe")).unwrap(), b"old");
         assert_eq!(std::fs::read(app.join("BrowserVsr/shared.js")).unwrap(), b"old-extension");
         assert!(!app.join("BrowserVsr/new.js").exists());
+        assert_eq!(std::fs::read(app.join("BrowserVsr/user.txt")).unwrap(), b"user");
+        assert_eq!(std::fs::read(work.join("retained/BrowserVsr/new.js")).unwrap(), b"new");
+        assert!(skipped_in_backup(work.file_name().unwrap().to_str().unwrap()));
         assert!(!app.join("GrandHonor.Video.exe").exists());
         assert_eq!(std::fs::read(app.join("unins000.dat")).unwrap(), b"retain");
         std::fs::remove_dir_all(root).unwrap();

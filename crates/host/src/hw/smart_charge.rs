@@ -4,7 +4,7 @@
 //! while the chosen mode is Unrestricted or Travel, and restores that mode when the charger is
 //! removed. One thread waits once for the hold time (no timer ticks); nothing runs on battery.
 
-use crate::hw::battery::set_battery_mode;
+use crate::hw::battery::change_mode;
 use crate::settings;
 use grandhonor_core::protocol::BatteryMode;
 use std::sync::{Condvar, Mutex};
@@ -74,9 +74,8 @@ pub fn on_source(on_ac: bool) {
             {
                 return;
             }
-            match set_battery_mode(HOLD_MODE) {
+            match change_mode(HOLD_MODE, || settings::save_smart_hold(true, HOLD_MODE)) {
                 Ok(()) => {
-                    settings::set_smart_charge_holding(true);
                     crate::log::info("Smart charging: holding the battery at 70-90% after 3 h on the charger");
                     crate::osd::notify(
                         crate::osd::Icon::Battery,
@@ -86,7 +85,7 @@ pub fn on_source(on_ac: bool) {
                             "智能充电：保持 70–90%",
                         ));
                 }
-                Err(err) => crate::log::error_with("Smart charging could not set the hold", &err),
+                Err(err) => crate::log::error(&format!("Smart charging could not set the hold: {err}")),
             }
             drop(guard);
         });
@@ -101,12 +100,11 @@ pub fn release() {
     }
     let preferred = settings::preferred_battery_protection().unwrap_or(BatteryMode::Disabled);
     let target = if settings::full_charge_once() && !settings::full_charge_restoring() { BatteryMode::Disabled } else { preferred };
-    match set_battery_mode(target) {
+    match change_mode(target, || settings::save_smart_hold(false, target)) {
         Ok(()) => {
-            settings::set_smart_charge_holding(false);
             crate::log::info("Smart charging: hold released");
         }
-        Err(err) => crate::log::error_with("Smart charging could not restore the battery mode", &err),
+        Err(err) => crate::log::error(&format!("Smart charging could not restore the battery mode: {err}")),
     }
 }
 

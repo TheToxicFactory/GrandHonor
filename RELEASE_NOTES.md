@@ -1,10 +1,15 @@
-# GrandHonor 2.8.12
+# GrandHonor 2.8.13
 
-- The WinUI panel opens from the tray at once with a loading ring instead of waiting for the first readings. A panel that fails to start or never connects is replaced, so a tray click is no longer swallowed by a stuck window.
-- System → Remember the last state: the panel reopens on the tab and scroll position it was closed on.
-- Long actions — a driver check, an update check, a device check — show an animated ring in the panel header while they run.
-- Every card on the Display tab has its own icon, and on the Power tab the power-source presets card no longer shares the Performance tile's icon.
-- The Balanced and Performance tiles show their name only; what each profile does is explained in the profile editor below them.
-- "Keep current" for Wi-Fi in a power profile ends the saving an earlier profile left on the adapter and returns it to its normal mode.
-- Fixed a crash of GrandHonor when it read the screen brightness.
-- The panel keeps its last readings while the firmware answers a slow sensor request instead of freezing.
+**Video in Edge and Chrome**
+
+- Set up the optional GrandHonor VSR 0.12.9 extension under Display → Video. If you already loaded the unpacked extension, reload it once on the extensions page and refresh open video tabs.
+- Auto ×2 inserts at most one frame between originals. It targets 30 → 60 fps or 60 → 120 fps when the display allows it. Fine textures and moving captions can still shimmer.
+- Adjust video HDR on a paused SDR video or use the Shanghai photograph. Set peak brightness, highlights, midtones, shadows, contrast and saturation separately.
+- Video enhancements run on AC power only. Experimental NPU upscaling is off by default. Its effect depends on the source.
+
+**Laptop controls and reliability**
+
+- Turn touchscreen input on or off from Display while keeping the touchpad available.
+- The panel reports rejected commands and asks you to retry if a background refresh changes the available actions.
+- Driver checks retry temporary connection failures. Packages with several installers can be saved but cannot be launched from the panel. Without a published checksum, every executable must be signed by HONOR.
+- If an installer takes over 30 minutes, you can check and save packages again. The running installer is left alone and another installation stays blocked until it exits.

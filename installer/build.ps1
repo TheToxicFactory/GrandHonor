@@ -1,4 +1,4 @@
-param([string]$OutputDirectory = '')
+param([string]$OutputDirectory = '', [switch]$WithoutBrowser)
 
 $ErrorActionPreference = 'Stop'
 
@@ -29,16 +29,7 @@ if (!(Test-Path -LiteralPath $cargo -PathType Leaf)) { throw 'Rust Cargo was not
 $env:PATH = "$(Split-Path -Parent $cargo);$env:PATH"
 $cargoPath = $cargo
 
-# Third-party notices: every crate in the shipped binaries with its version, licence and source.
-function Write-ThirdPartyNotices([string]$Destination) {
-    $meta = & $cargoPath metadata --locked --format-version 1 | ConvertFrom-Json
-    $lines = @('GrandHonor includes these open-source components. Each is used under its own licence;', 'licence texts are at the listed source.', '')
-    foreach ($package in ($meta.packages | Where-Object { $_.source } | Sort-Object name, version)) {
-        $lines += '{0} {1} - {2} - {3}' -f $package.name, $package.version, $package.license, ($(if ($package.repository) { $package.repository } else { "https://crates.io/crates/$($package.name)" }))
-    }
-    Set-Content -LiteralPath $Destination -Value $lines -Encoding utf8
-}
-
+. (Join-Path $root 'installer\notices.ps1')
 . (Join-Path $root 'installer\browser-extension.ps1')
 
 & $cargo build --locked --release -p grandhonor-panel --features winui --target-dir $target
@@ -48,7 +39,7 @@ $panelInput = Join-Path $target 'release\grandhonor-panel.exe'
 $panelHash = (Get-FileHash -LiteralPath $panelInput -Algorithm SHA256).Hash
 $env:GRANDHONOR_PANEL_HASH = $panelHash
 
-& $cargo build --locked --release -p grandhonor --target-dir $target
+& $cargo build --locked --profile host-release -p grandhonor --target-dir $target
 if ($LASTEXITCODE -ne 0) { throw 'Host build failed.' }
 
 
@@ -66,12 +57,12 @@ $null = New-Item -ItemType Directory -Path $payload -Force
 
 $hostExe = Join-Path $payload 'GrandHonor.exe'
 $panelExe = Join-Path $payload 'GrandHonor.Panel.exe'
-Copy-Item -LiteralPath (Join-Path $target 'release\grandhonor.exe') -Destination $hostExe -Force
+Copy-Item -LiteralPath (Join-Path $target 'host-release\grandhonor.exe') -Destination $hostExe -Force
 Copy-Item -LiteralPath $panelInput -Destination $panelExe -Force
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $payload 'LICENSE.txt') -Force
 Copy-Item -LiteralPath (Join-Path $root 'Assets\GrandHonor.ico') -Destination (Join-Path $payload 'GrandHonor.ico') -Force
 Write-ThirdPartyNotices (Join-Path $payload 'THIRD-PARTY-NOTICES.txt')
-Copy-BrowserExtension $payload
+Copy-BrowserExtension $payload -WithoutBrowser:$WithoutBrowser
 
 $hostHash = (Get-FileHash -LiteralPath $hostExe -Algorithm SHA256).Hash
 $spec = Join-Path $PSScriptRoot 'GrandHonor.iss'

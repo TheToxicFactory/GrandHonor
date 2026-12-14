@@ -492,9 +492,10 @@ pub fn apply_gesture(gesture: TouchpadEdgeGesture, enabled: bool) -> Result<(), 
 
 pub fn reapply_gestures() {
     for gesture in [TouchpadEdgeGesture::Brightness, TouchpadEdgeGesture::Volume] {
-        let Some(enabled) = settings::touchpad_edge_gesture(gesture) else {
-            continue;
-        };
+        // The firmware keeps its own switch and can lose it (a device reset, a driver reload).
+        // Without a stored choice the host treats the gesture as on, so the device is put back
+        // the same way: skipping it left the edges dead until someone toggled them by hand.
+        let enabled = is_gesture_enabled(gesture);
         if let Err(err) = send_vendor_command(gesture as u8, if enabled { 1 } else { 0 }) {
             crate::log::error(&format!(
                 "Failed to reapply touchpad edge gesture {:?}: {err}",
@@ -580,12 +581,7 @@ impl TouchpadService {
             prev.stop();
         }
         match self.spawn_reader() {
-            Ok(Some(group)) => *guard = Some(group),
-            Ok(None) => crate::log::error(t(
-                "Совместимый тачпад Honor не найден.",
-                "No compatible Honor touchpad was found.",
-                "未找到兼容的荣耀触控板。",
-            )),
+            Ok(group) => *guard = Some(group),
             Err(err) => crate::log::error(&format!(
                 "{}{err}",
                 t(
@@ -598,50 +594,79 @@ impl TouchpadService {
     }
 
     pub fn restart(&self) {
-        let Ok(mut guard) = self.lifecycle.lock() else {
-            return;
-        };
-        if let Some(prev) = guard.take() {
-            prev.stop();
-        }
-        if let Ok(Some(group)) = self.spawn_reader() {
-            *guard = Some(group);
-            crate::log::info("Touchpad reader restarted");
-        }
+        self.start();
     }
 
-    fn spawn_reader(&self) -> Result<Option<Reader>, String> {
-        GESTURES.store(0, Ordering::Release);
-        let candidates = enumerate_hid_devices()?;
-        if let Ok(mut paths) = KNOWN_PATHS.lock() {
-            *paths = candidates.iter().filter(|d| supported_identity(d)).map(|d| d.path.clone()).collect();
-        }
-        let device = candidates.iter().find(|d| vendor_control(d)).cloned();
-        if let Ok(mut cached) = device_cache().lock() {
-            *cached = Some(device.clone());
-        }
-        let Some(device) = device else { return Ok(None) };
-        let consumer_volume = candidates.iter().any(|d| {
-            d.vendor_id == device.vendor_id && d.product_id == device.product_id && d.consumer_volume
-        });
-
+    fn spawn_reader(&self) -> Result<Reader, String> {
+        let initial = open_reader();
         let stop_event = Arc::new(OwnedHandle(unsafe { CreateEventW(None, true, false, None) }.map_err(|e| e.to_string())?));
-        let wide = HSTRING::from(device.path.as_str());
-        let reader = OwnedHandle(unsafe {
-            CreateFileW(&wide, GENERIC_READ.0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, None)
-        }.map_err(|e| e.to_string())?);
         let stop = stop_event.clone();
         let window = self.window;
-        let read_device = device.clone();
         let thread = thread::Builder::new().name("touchpad-hid".into()).stack_size(256 * 1024)
-            .spawn(move || read_device_loop(read_device, reader, stop, consumer_volume, window))
+            .spawn(move || supervise_reader(initial, stop, window, open_reader))
             .map_err(|e| e.to_string())?;
-        // This report only asks for the supported gesture bitmask. The already-open reader
-        // receives the reply in the same input collection as its regular gesture events.
-        if let Err(err) = try_send(&device, GESTURE_SUPPORT_QUERY, 0) {
-            crate::log::error(&format!("Touchpad gesture capabilities unavailable: {err}"));
+        Ok(Reader { stop_event, thread })
+    }
+}
+
+type Connection = (HidDeviceInfo, OwnedHandle, bool);
+
+fn open_reader() -> Result<Option<Connection>, String> {
+    GESTURES.store(0, Ordering::Release);
+    let candidates = enumerate_hid_devices()?;
+    if let Ok(mut paths) = KNOWN_PATHS.lock() {
+        *paths = candidates.iter().filter(|d| supported_identity(d)).map(|d| d.path.clone()).collect();
+    }
+    let device = candidates.iter().find(|d| vendor_control(d)).cloned();
+    if let Ok(mut cached) = device_cache().lock() {
+        *cached = Some(device.clone());
+    }
+    let Some(device) = device else { return Ok(None) };
+    let consumer_volume = candidates.iter().any(|d| {
+        d.vendor_id == device.vendor_id && d.product_id == device.product_id && d.consumer_volume
+    });
+
+    let wide = HSTRING::from(device.path.as_str());
+    let reader = OwnedHandle(unsafe {
+        CreateFileW(&wide, GENERIC_READ.0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, None)
+    }.map_err(|e| e.to_string())?);
+    Ok(Some((device, reader, consumer_volume)))
+}
+
+// Recover short HID outages without a polling thread. After repeated failures
+// the normal device-change and resume handlers will start a fresh reader.
+fn supervise_reader(
+    mut connection: Result<Option<Connection>, String>, stop: Arc<OwnedHandle>, window: isize,
+    mut reopen: impl FnMut() -> Result<Option<Connection>, String>,
+) {
+    const RETRY_MS: [u32; 4] = [500, 1500, 5000, 15000];
+    let mut attempt = 0;
+    loop {
+        if unsafe { WaitForSingleObject(stop.0, 0) } == WAIT_OBJECT_0 { return; }
+        match connection {
+            Ok(Some((device, handle, consumer_volume))) => {
+                let started = Instant::now();
+                if let Err(err) = try_send(&device, GESTURE_SUPPORT_QUERY, 0) {
+                    crate::log::error(&format!("Touchpad gesture capabilities unavailable: {err}"));
+                }
+                if attempt > 0 {
+                    reapply_haptics();
+                    reapply_gestures();
+                }
+                read_device_loop(device, handle, stop.clone(), consumer_volume, window);
+                if started.elapsed().as_secs() >= 60 { attempt = 0; }
+            }
+            Err(ref err) => crate::log::error(&format!("Touchpad reader unavailable: {err}")),
+            Ok(None) => {}
+        }
+        if unsafe { WaitForSingleObject(stop.0, 0) } == WAIT_OBJECT_0 { return; }
+        let Some(&delay) = RETRY_MS.get(attempt) else {
+            crate::log::error("Touchpad reader unavailable until reconnect or resume");
+            return;
         };
-        Ok(Some(Reader { stop_event, thread }))
+        if unsafe { WaitForSingleObject(stop.0, delay) } != windows::Win32::Foundation::WAIT_TIMEOUT { return; }
+        attempt += 1;
+        connection = reopen();
     }
 }
 
@@ -730,6 +755,28 @@ fn read_device_loop(
 #[cfg(test)]
 mod tests {
     use super::{Gesture, gesture_mask};
+
+    #[test]
+    fn stop_interrupts_reconnect_without_opening_hardware() {
+        use super::{Arc, CreateEventW, OwnedHandle, SetEvent, supervise_reader};
+        let stop = Arc::new(OwnedHandle(unsafe { CreateEventW(None, true, true, None) }.unwrap()));
+        supervise_reader(Ok(None), stop.clone(), 0, || panic!("already stopped"));
+        unsafe { windows::Win32::System::Threading::ResetEvent(stop.0) }.unwrap();
+        let wake = stop.clone();
+        let (done, received) = std::sync::mpsc::channel();
+        let (attempt, retry) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            supervise_reader(Ok(None), wake, 0, || {
+                attempt.send(()).unwrap();
+                Ok(None)
+            });
+            done.send(()).unwrap();
+        });
+        retry.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        unsafe { SetEvent(stop.0) }.unwrap();
+        received.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        reader.join().unwrap();
+    }
 
     #[test]
     fn reported_capabilities_distinguish_edge_and_corner_gestures() {

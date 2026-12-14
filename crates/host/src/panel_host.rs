@@ -10,12 +10,13 @@ use crate::panel_launch::PanelProcess;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{GetWindowRgnBox, NULLREGION};
 use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
 use windows::Win32::UI::Shell::{NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetPropW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW,
-    SW_RESTORE, SetForegroundWindow, ShowWindow, WM_APP, WM_CLOSE,
+    EnumWindows, GetClassNameW, GetPropW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    PostMessageW, SW_RESTORE, SetForegroundWindow, ShowWindow, WM_APP, WM_CLOSE,
 };
 use windows_core::{BOOL, PCWSTR, w};
 
@@ -399,6 +400,30 @@ impl PanelHost {
             });
         }
 
+        // The wait the user feels: from the click to the first pixels. Only the host can time it
+        // against the click, so it is polled here and written once. A visible window is not
+        // enough: while the panel prepares its first frame it is clipped to nothing. The small
+        // brightness flyout has its own window and is not measured.
+        if !brightness {
+            let visible_opened = opened;
+            let _ = thread::Builder::new().name("panel-visible".into()).stack_size(64 * 1024).spawn(move || {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(3_000);
+                loop {
+                    if find_revealed_panel_hwnd(pid).is_some() {
+                        crate::log::info(&format!(
+                            "Panel started to reveal its content {} ms after the click",
+                            visible_opened.elapsed().as_millis()
+                        ));
+                        return;
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        return;
+                    }
+                    thread::sleep(std::time::Duration::from_millis(5));
+                }
+            });
+        }
+
         let worker = thread::Builder::new()
             .name("panel-ipc".into())
             .spawn(move || {
@@ -552,6 +577,12 @@ fn serve_ipc(
             .filter(|level| *level <= 101)
         {
             serde_json::to_vec(&crate::tray::brightness::panel_action(ctx.tray_hwnd, level))
+        } else if let Some((mask, value)) = grandhonor_core::protocol::video_hdr_step(cmd_id) {
+            let error = crate::settings::try_browser_vsr_bits(mask, value).err();
+            if let Some(err) = &error {
+                crate::menu_builder::post_panel_error(err);
+            }
+            serde_json::to_vec(&serde_json::json!({ "error": error }))
         } else if let Some(step) = cmd_id.checked_sub(grandhonor_core::protocol::SDR_WHITE_BASE)
             .filter(|step| *step <= 100)
         {
@@ -624,6 +655,47 @@ fn find_process_hwnd(target_pid: u32) -> Option<HWND> {
             GetWindowThreadProcessId(hwnd, Some(&mut pid));
         }
         if pid == state.pid && unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            state.found = Some(hwnd);
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+    let mut search = Search {
+        pid: target_pid,
+        found: None,
+    };
+    unsafe {
+        let _ = EnumWindows(Some(callback), LPARAM(&mut search as *mut Search as isize));
+    }
+    search.found
+}
+
+/// The panel's own window once its reveal has started. A visible window is not enough: while the
+/// panel prepares its first frame it is clipped to nothing and shows the user nothing, and its
+/// shadow frame shares the process. Only a window whose region is no longer empty counts.
+fn find_revealed_panel_hwnd(target_pid: u32) -> Option<HWND> {
+    struct Search {
+        pid: u32,
+        found: Option<HWND>,
+    }
+    unsafe extern "system" fn callback(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let state = unsafe { &mut *(lparam.0 as *mut Search) };
+        let mut pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        }
+        if pid != state.pid || !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            return BOOL(1);
+        }
+        let mut class = [0u16; 64];
+        let len = unsafe { GetClassNameW(hwnd, &mut class) }.max(0) as usize;
+        if String::from_utf16_lossy(&class[..len.min(class.len())]) == "GrandHonorRevealShadow" {
+            return BOOL(1);
+        }
+        let mut bounds = RECT::default();
+        // The empty region hides the surface; a clip means the reveal is running and no region
+        // at all means it has finished.
+        if unsafe { GetWindowRgnBox(hwnd, &mut bounds) } != NULLREGION {
             state.found = Some(hwnd);
             return BOOL(0);
         }

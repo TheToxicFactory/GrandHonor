@@ -28,15 +28,51 @@ pub fn set_battery_mode(mode: BatteryMode) -> Result<(), WmiError> {
 
 pub(super) static CHOICE: Mutex<()> = Mutex::new(());
 
+// A single firmware operation can involve two writes. Even an error on the
+// second command requires compensation. Read the actual hold, not a preference.
+pub(super) fn change_mode(mode: BatteryMode, persist: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    let _com = ComGuard::mta();
+    let mut session = super::wmi::HonorWmiSession::new();
+    let (start, end) = sensors::read_battery_thresholds(&mut session);
+    let previous = BatteryMode::from_thresholds(start, end).ok_or_else(|| grandhonor_core::locale::t(
+        "Не удалось прочитать пороги зарядки. Режим не изменён.",
+        "Could not read the charging limits. No change was made.",
+        "无法读取充电限制，模式未更改。").to_owned())?;
+    change_checked(previous, mode, |target| set_battery_mode(target).map_err(|e| e.to_string()), persist)
+}
+
+fn change_checked(previous: BatteryMode, mode: BatteryMode,
+                  mut apply: impl FnMut(BatteryMode) -> Result<(), String>,
+                  persist: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    if let Err(error) = apply(mode).and_then(|()| persist()) {
+        if previous != mode && apply(previous).is_err() {
+            crate::log::error(&error);
+            return Err(grandhonor_core::locale::t(
+                "Не удалось восстановить режим. Проверьте ограничение зарядки.",
+                "Could not restore the mode. Check the charging limit.",
+                "无法恢复模式，请检查充电限制。").to_owned());
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 pub fn apply_battery_mode_and_save(mode: BatteryMode) -> Result<(), WmiError> {
     let _guard = CHOICE.lock().unwrap_or_else(|e| e.into_inner());
-    set_battery_mode(mode)?;
-    settings::set_battery_protection(Some(mode));
-    settings::set_preferred_battery_protection(Some(mode));
-    // A choice made by hand ends a smart-charging hold.
-    settings::set_smart_charge_holding(false);
-    settings::set_full_charge_once(false);
-    Ok(())
+    change_mode(mode, || settings::save_charge_choice(mode, true)).map_err(WmiError::Unavailable)
+}
+
+#[test]
+fn charge_reverts_actual_hold_on_either_failure() {
+    for firmware_error in [true, false] {
+        let mut writes = Vec::new();
+        let result = change_checked(BatteryMode::Office, BatteryMode::Disabled, |m| {
+            writes.push(m);
+            if firmware_error && writes.len() == 1 { Err("second command".into()) } else { Ok(()) }
+        }, || { assert!(!firmware_error); Err("disk".into()) });
+        assert!(result.is_err());
+        assert_eq!(writes, [BatteryMode::Disabled, BatteryMode::Office]);
+    }
 }
 
 pub struct BatteryProtectionService {

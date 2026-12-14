@@ -1,0 +1,96 @@
+.grandhonor-vsr-video {
+  position: absolute;
+  display: block;
+  box-sizing: border-box;
+  pointer-events: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color-scheme: normal;
+  opacity: 0;
+}
+
+.grandhonor-vsr-badge {
+  position: absolute;
+  z-index: 2147483647;
+  transform: translateX(-100%);
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 14px;
+  padding: 4px 10px 4px 7px;
+  background: rgb(17 21 29 / 89%);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 15%), 0 1px 4px rgb(0 0 0 / 18%);
+  color: white;
+  font: 600 12px/1.25 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  /* An absolutely positioned box shrinks to the space left of its anchor: without this a long
+     message wraps into a column of single letters. */
+  width: max-content;
+}
+
+.grandhonor-vsr-badge[hidden],
+.grandhonor-vsr-badge > :empty { display: none; }
+
+.grandhonor-vsr-badge > svg { width: 16px; height: 16px; flex: none; color: #82e6c6; }
+.grandhonor-vsr-badge[data-symbol='native'] > svg,
+.grandhonor-vsr-badge[data-symbol='paused'] > svg { color: #d3dae7; }
+.grandhonor-vsr-badge[data-symbol='loading'] > svg,
+.grandhonor-vsr-badge[data-symbol='standby'] > svg,
+.grandhonor-vsr-badge[data-symbol='frames'] > svg { color: #94d6ff; }
+.grandhonor-vsr-badge[data-symbol='error'] > svg,
+.grandhonor-vsr-badge[data-symbol='hdr'] > svg { color: #ffd085; }
+.grandhonor-vsr-badge > :last-child {
+  color: #e0e6f0; font-weight: 400; padding-left: 7px;
+  border-left: 1px solid rgb(255 255 255 / 25%);
+}
+
+.grandhonor-vsr-badge[data-vsr-state='error'] {
+  max-width: min(42ch, 75vw);
+  white-space: normal;
+  overflow-wrap: break-word;
+  align-items: baseline;
+}
+
+/* "Compare with the original": a bar on the picture's middle with a label on each side. */
+.grandhonor-vsr-split {
+  position: absolute;
+  z-index: 2147483647;
+  width: 0;
+  pointer-events: none;
+}
+
+.grandhonor-vsr-split::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -1px;
+  width: 2px;
+  background: rgb(255 255 255 / 85%);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 40%);
+}
+
+.grandhonor-vsr-split > span {
+  position: absolute;
+  top: 8px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: rgb(0 0 0 / 69%);
+  color: white;
+  font: 600 12px/1.25 system-ui, sans-serif;
+  white-space: nowrap;
+}
+
+.grandhonor-vsr-split > :first-child { right: 10px; }
+.grandhonor-vsr-split > :last-child { left: 10px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .grandhonor-vsr-badge[data-vsr-state='loading'] > svg {
+    animation: grandhonor-vsr-loading 1200ms linear infinite;
+  }
+  @keyframes grandhonor-vsr-loading { to { transform: rotate(360deg); } }
+}

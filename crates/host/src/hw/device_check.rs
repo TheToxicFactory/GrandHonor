@@ -449,22 +449,58 @@ fn scan() {
 /// `powercfg /requests` lists them (it needs administrator rights, which the host has).
 fn sleep_requests() -> Outcome {
     use std::os::windows::process::CommandExt;
-    let Ok(output) = std::process::Command::new(crate::known_dirs::system32().join("powercfg.exe"))
-        .arg("/requests")
-        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-        .output()
-    else {
-        return Outcome::new(Status::Unavailable);
-    };
-    if !output.status.success() {
-        return Outcome::new(Status::Unavailable);
+    use std::io::Read;
+    use std::process::Stdio;
+    let unavailable = || Outcome::new(Status::Unavailable);
+    let Ok(mut child) = std::process::Command::new(crate::known_dirs::system32().join("powercfg.exe"))
+        .arg("/requests").creation_flags(0x0800_0000)
+        .stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return unavailable() };
+    let Some(stdout) = child.stdout.take() else { let _ = child.kill(); return unavailable() };
+    let (tx, rx) = std::sync::mpsc::channel();
+    const LIMIT: u64 = 256 * 1024;
+    if std::thread::Builder::new().name("power-requests".into()).spawn(move || {
+        let mut bytes = Vec::new();
+        if stdout.take(LIMIT + 1).read_to_end(&mut bytes).is_ok() { let _ = tx.send(bytes); }
+    }).is_err() {
+        let _ = child.kill();
+        return unavailable();
     }
-    let holders = parse_requests(&String::from_utf8_lossy(&output.stdout));
+    if !super::app_energy::wait_powercfg(&mut child, 10, cancelled) { return unavailable(); }
+    let Ok(bytes) = rx.recv_timeout(std::time::Duration::from_secs(1)) else { return unavailable() };
+    if bytes.len() as u64 > LIMIT { return unavailable(); }
+    let Some(holders) = checked_requests(&super::app_energy::decode(&bytes)) else { return unavailable() };
     if holders.is_empty() {
         Outcome::detail(Status::Passed, t("Ничто не держит ноутбук включённым", "Nothing is keeping it awake", "没有项目阻止睡眠"))
     } else {
         Outcome::detail(Status::Problem, holders.join(", "))
     }
+}
+
+fn checked_requests(text: &str) -> Option<Vec<String>> {
+    let holders = parse_requests(text);
+    if !holders.is_empty() { return Some(holders); }
+    let mut display = false;
+    let mut system = false;
+    let mut empty = 0;
+    for line in text.lines().map(str::trim).filter(|s| !s.is_empty()) {
+        match line {
+            "DISPLAY:" => display = true,
+            "SYSTEM:" => system = true,
+            "None." | "Нет." | "无。" | "无" => empty += 1,
+            _ if line.ends_with(':') => {}
+            _ => return None,
+        }
+    }
+    (display && system && empty >= 2).then_some(holders)
+}
+
+#[test]
+fn sleep_request_recognition() {
+    assert_eq!(checked_requests("DISPLAY:\nNone.\nSYSTEM:\nNone."), Some(vec![]));
+    assert_eq!(checked_requests("DISPLAY:\nНет.\nSYSTEM:\nНет."), Some(vec![]));
+    assert_eq!(checked_requests("DISPLAY:\nSYSTEM:\n???"), None);
+    assert_eq!(checked_requests("unavailable"), None);
+    assert_eq!(checked_requests("[PROCESS] C:\\apps\\test.exe"), Some(vec!["test.exe".into()]));
 }
 
 /// The holders in `powercfg /requests` output: lines starting with [PROCESS], [DRIVER] or

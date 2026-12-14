@@ -70,7 +70,8 @@ struct Reveal {
         if (icon)
             tray = {icon[0], icon[1], icon[2], icon[3]};
         POINT point{(tray.left + tray.right) / 2, (tray.top + tray.bottom) / 2};
-        auto monitor = MonitorFromPoint(point, MONITOR_DEFAULTTOPRIMARY);
+        if (!icon) GetCursorPos(&point);
+        auto monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
         MONITORINFO info{sizeof(info)};
         check_bool(GetMonitorInfoW(monitor, &info));
         UINT dx = 96, dy = 96;
@@ -104,7 +105,10 @@ struct Reveal {
         start = now;
         // A closing topmost flyout must release the desktop on schedule even
         // when only the low-frequency occlusion watchdog is running.
-        elapsed = first ? 0. : elapsed + (closing ? delta : std::min(delta, 24.));
+        // Opening advances in real time. A 24 ms cap stretched the 260 ms reveal to twice
+        // that whenever the compositor delivered frames slowly, which is exactly when the
+        // wait is felt most; a stall still cannot skip the whole expansion in one frame.
+        elapsed = first ? 0. : elapsed + (closing ? delta : std::min(delta, 100.));
         double ms = animated ? elapsed : 1000.;
         if (closing) {
             opacity = fade * std::pow(1 - std::min(1., ms / 135.), 2);

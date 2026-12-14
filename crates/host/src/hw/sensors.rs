@@ -353,7 +353,7 @@ fn read_temperature(session: &mut HonorWmiSession, zone: u8) -> Option<i32> {
     }
 }
 
-fn read_battery_thresholds(session: &mut HonorWmiSession) -> (Option<i32>, Option<i32>) {
+pub(super) fn read_battery_thresholds(session: &mut HonorWmiSession) -> (Option<i32>, Option<i32>) {
     match session.call(BATTERY_THRESHOLDS_GET_COMMAND) {
         Ok(out) => (
             out.get(1).copied().map(i32::from),

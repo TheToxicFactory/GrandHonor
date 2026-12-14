@@ -1,9 +1,12 @@
 #include "common.h"
+#include "photo.h"
 #include "motion.h"
 #include "runtime.h"
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <map>
+#include <array>
+#include <cmath>
 #include <memory>
 #include <microsoft.ui.xaml.window.h>
 #include <winrt/Microsoft.UI.Windowing.h>
@@ -22,6 +25,7 @@ extern "C" void gh_save_state(char const *);
 namespace gh {
 constexpr GUID energy_saver{0x550e8400, 0xe29b, 0x41d4, {0xa7, 0x16, 0x44, 0x66, 0x55, 0x44, 0x00, 0x00}};
 constexpr UINT refresh_message = WM_APP + 0x471;
+constexpr UINT layout_message = WM_APP + 0x473;
 constexpr UINT suspend_message = WM_APP + 0x472;
 constexpr UINT_PTR tick = 11, motion = 12, activation = 13, initial_reply = 14, drain_timeout = 15;
 constexpr unsigned sample = UINT_MAX;
@@ -91,14 +95,22 @@ struct Panel : std::enable_shared_from_this<Panel> {
     bool explicit_tab{};
     // A refresh nobody asked for: it must not dim controls or rebuild an unchanged page.
     bool quiet{}, job_beat{};
+    c::ToggleSwitch video_switch{nullptr};
     // The SDR slider is held by the pointer; a menu that a rebuild would destroy is open.
     bool sliding{}, holding{};
     // The page now on screen (without readings), and the last live sensor sample.
     hstring rendered;
     Json live{nullptr};
     std::optional<unsigned> queued;
-    // The newest SDR slider step waits apart from `queued`, so a drag never replaces a click.
-    std::optional<unsigned> queued_level;
+    // Coalesce each slider independently. Switching fields must keep the last drag.
+    std::map<unsigned, unsigned> levels;
+    bool level_in_flight{};
+    unsigned pop_level() {
+        auto first = levels.begin();
+        auto id = first->second;
+        levels.erase(first);
+        return id;
+    }
     ULONGLONG last_write{}; // GetTickCount64() of the last command that changes the host's state
     hstring tab, language, notice;
     bool notice_error{};
@@ -188,31 +200,113 @@ struct Panel : std::enable_shared_from_this<Panel> {
         stack.Children().Append(buttons);
         root.Children().Append(stack);
     }
+    c::StackPanel reference{nullptr};
+    std::array<int, 6> hdrSteps{9,10,10,10,10,15};
+    std::vector<x::Media::SolidColorBrush> patches;
+    std::unique_ptr<Photo> photo;
+    void paint_reference() {
+        if (photo) {
+            if (photo->paint(hdrSteps)) return;
+            photo.reset();
+            reference.Children().Clear();
+            show_reference(false);
+        }
+        // Same linear-light curve as the browser. Compress highlights for the SDR panel.
+        const double peak = (150 + 50 * hdrSteps[0]) / 203.0;
+        size_t index = 0;
+        auto patch = [&](double r, double g, double b) {
+            const double y = .2126*r + .7152*g + .0722*b;
+            const float light = hdr_light(float(y),float(peak),hdrSteps);
+            const float chroma = hdr_chroma(float(r),float(g),float(b),float(y),light,float(peak),
+                                            float(.1*hdrSteps[3]*light/std::max(y,.00001)));
+            auto channel = [&](double c) {
+                double v = std::clamp(light+(c-y)*chroma,0.,peak);
+                v = v/(1.+v);
+                return static_cast<uint8_t>(std::lround(255*(v<=.0031308 ? 12.92*v : 1.055*std::pow(v,1./2.4)-.055)));
+            };
+            patches.at(index++).Color(Windows::UI::Color{255,channel(r),channel(g),channel(b)});
+        };
+        for (double v : {0.,.003,.009,.02,.045,.09,.18,.32,.5,.68,.83,1.}) patch(v,v,v);
+        patch(.25,.095,.055); patch(.72,.39,.255); patch(.85,.08,.04);
+        patch(.95,.44,.035); patch(.12,.48,.12); patch(.02,.43,.48);
+        patch(.05,.16,.74); patch(.42,.10,.55);
+    }
+    void show_reference(bool tryPhoto = true) {
+        if (tryPhoto) {
+            const bool hdr=flag(snapshot,L"hdrActive");
+            c::SwapChainPanel scene;
+            scene.Width(960);
+            scene.Height(332);
+            photo=make_photo(scene,hdr);
+            if (photo) {
+                auto title=hdr ? local(L"Шанхай · HDR",L"Shanghai · HDR",L"上海 · HDR")
+                               : local(L"Шанхай · Предпросмотр SDR",L"Shanghai · SDR preview",L"上海 · SDR 预览");
+                reference.Children().Append(label(title,13));
+                c::Viewbox box;
+                box.MaxHeight(164);
+                box.Child(scene);
+                box.IsHitTestVisible(false);
+                reference.Children().Append(box);
+                reference.Visibility(x::Visibility::Visible);
+                return;
+            }
+        }
+        reference.Children().Append(label(local(L"Образец SDR · Тени, полутона и света", L"SDR preview · Shadows, midtones and highlights", L"SDR 预览 · 阴影、中间调和高光"), 13));
+        for (int count : {12,8}) {
+            c::Grid strip;
+            strip.Height(count == 12 ? 30 : 22);
+            strip.CornerRadius({5,5,5,5});
+            for (int i=0; i<count; ++i) {
+                strip.ColumnDefinitions().Append(c::ColumnDefinition{});
+                c::Border tile;
+                tile.Background(patches.emplace_back());
+                c::Grid::SetColumn(tile,i);
+                strip.Children().Append(tile);
+            }
+            reference.Children().Append(strip);
+        }
+        reference.Visibility(x::Visibility::Visible);
+    }
     x::FrameworkElement sdr_control(Json const &item) {
         auto stops = children(item);
         int selected = 0;
         for (size_t i = 0; i < stops.size(); ++i)
             if (flag(stops[i], L"selected"))
                 selected = static_cast<int>(i);
-        // WHITE_MIN 80 nits, WHITE_STEP 4: hw/hdr_tone.rs.
-        auto nits = [this](int step) {
+        unsigned base = sdr_white;
+        if ((stops.size() == 21 || stops.size() == 28)) {
+            auto kind = str(stops.front(), L"kind");
+            if (kind.size() != 11 || kind[10] < L'0' || kind[10] > L'5') return nullptr;
+            base = video_hdr + (kind[10] == L'5' ? 112 : 21 * (kind[10] - L'0'));
+            hdrSteps[kind[10] - L'0'] = selected;
+            if (base == video_hdr && !photo && patches.empty()) show_reference();
+        }
+        auto nits = [this, base, stops](int step) {
+            if (base != sdr_white) return str(stops.at(step));
             return to_hstring(80 + step * 4) + local(L" нит", L" nits", L" 尼特");
         };
         c::StackPanel block;
         auto value = label(nits(selected), 14);
         c::Slider view;
         view.Minimum(0);
-        view.Maximum(100);
+        view.Maximum(base == sdr_white ? 100 : static_cast<double>(stops.size() - 1));
         view.StepFrequency(1);
         view.Width(280);
         view.IsThumbToolTipEnabled(false);
         view.Value(selected);
         x::Automation::AutomationProperties::SetName(
-            view, local(L"Яркость обычного изображения", L"SDR content brightness", L"SDR 内容亮度"));
-        view.ValueChanged([this, value, nits](auto const &, auto const &args) {
+            view, base != sdr_white ? str(stops.front(), L"help") : local(L"Яркость обычного изображения", L"SDR content brightness", L"SDR 内容亮度"));
+        view.ValueChanged([this, value, nits, base](auto const &, auto const &args) {
             int step = static_cast<int>(std::lround(args.NewValue()));
             value.Text(nits(step));
-            request(sdr_white + step);
+            if (base != sdr_white && (photo || !patches.empty())) {
+                hdrSteps[(base-video_hdr)/21] = step;
+                paint_reference();
+            }
+            // Preserve command IDs for the original 400..1400 nit range.
+            if (base == video_hdr)
+                step = step < 5 ? 105 + step : step < 26 ? step - 5 : 110 + step - 26;
+            request(base + step);
         });
         view.AddHandler(x::UIElement::PointerPressedEvent(),
                         box_value(x::Input::PointerEventHandler{[this](auto &&, auto &&) { sliding = true; }}), true);
@@ -472,6 +566,7 @@ struct Panel : std::enable_shared_from_this<Panel> {
         });
         root.Children().Append(nav);
         row(body, x::GridUnitType::Auto);
+        row(body, x::GridUnitType::Auto);
         row(body, x::GridUnitType::Star);
         header.Margin({20, 12, 12, 10});
         heading.Margin({0, 0, 94, 0});
@@ -495,6 +590,8 @@ struct Panel : std::enable_shared_from_this<Panel> {
         tools.Children().Append(refresh);
         tools.Children().Append(close);
         refresh.Click([this](auto &&, auto &&) {
+            if (!scroll.IsHitTestVisible())
+                return;
             notice = L"";
             request(0);
         });
@@ -504,9 +601,21 @@ struct Panel : std::enable_shared_from_this<Panel> {
         page.Padding({20, 4, 20, 24});
         page.Spacing(5);
         scroll.Content(page);
+        // Keep the focused switch and the rest of the page in their normal visual
+        // state while the host replaces command IDs. Pointer blocking alone does
+        // not stop Space/Enter on a control that already owns keyboard focus.
+        scroll.PreviewKeyDown([this](auto &&, x::Input::KeyRoutedEventArgs const &e) {
+            if (!scroll.IsHitTestVisible() && e.Key() != Windows::System::VirtualKey::Escape)
+                e.Handled(true);
+        });
         scroll.HorizontalScrollBarVisibility(c::ScrollBarVisibility::Disabled);
         scroll.VerticalScrollBarVisibility(c::ScrollBarVisibility::Auto);
-        c::Grid::SetRow(scroll, 1);
+        reference = c::StackPanel{};
+        reference.Spacing(4);
+        reference.Margin({20,0,20,8});
+        c::Grid::SetRow(reference, 1);
+        body.Children().Append(reference);
+        c::Grid::SetRow(scroll, 2);
         body.Children().Append(scroll);
         // The page gets its height only after a layout pass: apply a remembered position then.
         scroll.LayoutUpdated([this](auto &&, auto &&) { apply_pending_scroll(); });
@@ -561,9 +670,15 @@ struct Panel : std::enable_shared_from_this<Panel> {
         nav.MenuItems().Clear();
         nav.FooterMenuItems().Clear();
         nav.PaneTitle(L"GrandHonor");
-        auto subtitle = label(str(snapshot, L"subtitle"), 12);
+        auto identity = str(snapshot, L"subtitle");
+        std::wstring lines{identity};
+        if (auto bios = lines.rfind(L" · BIOS "); bios != std::wstring::npos)
+            lines.replace(bios, 3, L"\n");
+        auto subtitle = label(hstring{lines}, 12);
+        subtitle.TextWrapping(x::TextWrapping::WrapWholeWords);
+        subtitle.MaxLines(3);
         subtitle.Margin({16, 8, 6, 12});
-        describe(subtitle, subtitle.Text());
+        describe(subtitle, identity);
         nav.PaneFooter(subtitle);
         for (auto const &item : children(snapshot, L"items")) {
             auto kind = str(item, L"kind");
@@ -583,9 +698,12 @@ struct Panel : std::enable_shared_from_this<Panel> {
         c::Button b;
         b.Content(box_value(title));
         b.Padding({10, 3, 10, 3});
-        b.IsEnabled(id.has_value());
+        b.IsEnabled(id.has_value() && scroll.IsHitTestVisible() && scroll.IsEnabled());
         if (id)
-            b.Click([this, id](auto &&, auto &&) { request(*id); });
+            b.Click([this, id](auto &&, auto &&) {
+                if (scroll.IsHitTestVisible() && scroll.IsEnabled())
+                    request(*id);
+            });
         quick.Children().Append(b);
     }
     // Age of a sensor sample in 100 ns ticks (its stamp counts from year 1).
@@ -622,6 +740,7 @@ struct Panel : std::enable_shared_from_this<Panel> {
     }
     void render() {
         ++generation;
+        video_switch = nullptr;
         heading.Text(str(path.back()));
         describe(home, local(L"Питание", L"Power", L"电源"));
         describe(refresh, str(snapshot, L"refresh"));
@@ -634,6 +753,10 @@ struct Panel : std::enable_shared_from_this<Panel> {
         tracking = false;
         sliding = holding = false;
         page.Children().Clear();
+        reference.Visibility(x::Visibility::Collapsed);
+        photo.reset();
+        reference.Children().Clear();
+        patches.clear();
         if (!notice.empty()) {
             c::InfoBar bar;
             bar.Message(notice);
@@ -647,14 +770,18 @@ struct Panel : std::enable_shared_from_this<Panel> {
         }
         Actions actions{language,
                         [this, g = generation](unsigned id) {
-                            if (g == generation)
+                            if (g == generation && scroll.IsHitTestVisible())
                                 request(id);
                         },
                         [this, g = generation](Json const &item) {
-                            if (g != generation)
+                            if (g != generation || !scroll.IsHitTestVisible())
                                 return;
                             remember_scroll();
                             path.push_back(item);
+                            // A retained card's link captures the old submenu. Resolve
+                            // its controls and command IDs from the latest reply.
+                            if (video_switch && str(item, L"kind") == L"card-link")
+                                select();
                             render();
                         },
                         [this](int value) { return brightness_control(value); },
@@ -662,6 +789,14 @@ struct Panel : std::enable_shared_from_this<Panel> {
                         [this, g = generation](bool open) {
                             if (g == generation)
                                 holding = open;
+                        },
+                        [this, g = generation] {
+                            if (g == generation)
+                                request(0, true);
+                        },
+                        [this](unsigned id, c::ToggleSwitch const &control) {
+                            if (video_card(id))
+                                video_switch = control;
                         }};
         for (auto const &item : children(path.back())) {
             if (str(item, L"kind") == L"metric-pins") {
@@ -670,6 +805,7 @@ struct Panel : std::enable_shared_from_this<Panel> {
             } else if (auto view = render_control(item, actions))
                 page.Children().Append(view);
         }
+        if (photo || !patches.empty()) paint_reference();
         if (path.size() == 1 && tab == L"settings") {
             auto about = label(L"GrandHonor  " GH_VERSION L"  ·  MIT", 12);
             about.HorizontalAlignment(x::HorizontalAlignment::Center);
@@ -701,7 +837,7 @@ struct Panel : std::enable_shared_from_this<Panel> {
         std::unique_ptr<char, decltype(&gh_free_reply)> reply(gh_exchange(work->id), gh_free_reply);
         try {
             auto text = reply ? to_hstring(reply.get()) : hstring{};
-            work->queue.TryEnqueue([weak = work->owner, id = work->id, text] {
+            if (!work->queue.TryEnqueue([weak = work->owner, id = work->id, text] {
                 if (auto panel = weak.lock()) {
                     try {
                         panel->received(id, text);
@@ -712,11 +848,66 @@ struct Panel : std::enable_shared_from_this<Panel> {
                         panel->fail(to_hresult());
                     }
                 }
-            });
+            })) {
+                if (auto panel = work->owner.lock())
+                    PostMessageW(panel->hwnd, suspend_message, 0, 0);
+            }
         } catch (...) {
             if (auto panel = work->owner.lock())
-                PostMessageW(panel->hwnd, WM_CLOSE, 0, 0);
+                PostMessageW(panel->hwnd, suspend_message, 0, 0);
         }
+    }
+    static Json find_video(Json const &display, unsigned id) {
+        if (!id || str(display, L"kind") != L"display")
+            return nullptr;
+        for (auto const &card : children(display)) {
+            if (str(card, L"kind") != L"settings-card:video")
+                continue;
+            auto items = children(card);
+            if (items.size() == 2 && str(items[0], L"kind") == L"switch" &&
+                command(items[0]) == id && str(items[1], L"kind") == L"card-link")
+                return card;
+        }
+        return nullptr;
+    }
+    Json video_card(unsigned id) const {
+        return path.size() == 1 ? find_video(path.front(), id) : Json{nullptr};
+    }
+    bool keep_video_page(unsigned id, Json const &next) const {
+        if (!video_switch || scroll.IsHitTestVisible() || !video_card(id) ||
+            !notice.empty() || !str(next, L"notice").empty())
+            return false;
+        // Only the visible tab and the shell are retained. Other tabs are
+        // resolved from the new snapshot when selected.
+        for (auto key : {L"language", L"subtitle", L"refresh", L"back", L"hdrActive",
+                         L"hdrCommand", L"refreshHz", L"rateCommand"}) {
+            if (snapshot.HasKey(key) != next.HasKey(key) ||
+                (next.HasKey(key) && snapshot.GetNamedValue(key).Stringify() != next.GetNamedValue(key).Stringify()))
+                return false;
+        }
+        auto before = children(snapshot, L"items"), after = children(next, L"items");
+        if (before.size() != after.size())
+            return false;
+        Json display{nullptr};
+        for (size_t i = 0; i < after.size(); ++i) {
+            if (str(before[i]) != str(after[i]) || str(before[i], L"kind") != str(after[i], L"kind"))
+                return false;
+            if (str(after[i], L"kind") == L"display")
+                display = after[i];
+        }
+        auto card = find_video(display, id);
+        if (!card)
+            return false;
+        auto fresh = children(card);
+        if (flag(fresh[0], L"selected") != video_switch.IsOn())
+            return false;
+        // Compare a detached copy, allowing only the confirmed switch value
+        // and the unopened video submenu to differ. Never mutate live controls.
+        auto expected = Json::Parse(path.front().Stringify());
+        auto old = children(find_video(expected, id));
+        old[0].SetNamedValue(L"selected", fresh[0].GetNamedValue(L"selected"));
+        old[1].SetNamedValue(L"children", fresh[1].GetNamedValue(L"children"));
+        return expected.Stringify() == display.Stringify();
     }
     void request(unsigned id, bool background = false) {
         if (finished || reveal.closing)
@@ -726,8 +917,8 @@ struct Panel : std::enable_shared_from_this<Panel> {
         // A full reply replaces command IDs. Disable the old choices until
         // their replacements arrive, including while waiting behind a sample.
         // The brightness slider uses stable IDs and must keep tracking input.
-        if (busy && id >= sdr_white && id <= sdr_white + 100) {
-            queued_level = id;
+        if (busy && live_level(id)) {
+            levels[id < video_hdr ? 0u : id >= video_hdr + 112 ? 6u : id >= video_hdr + 105 ? 1u : 1u + (id - video_hdr) / 21u] = id;
             return;
         }
         // A background page would rebuild the open menu away; it follows when the menu closes.
@@ -736,10 +927,14 @@ struct Panel : std::enable_shared_from_this<Panel> {
             return;
         }
         if (!background && !compact && shown && id < sdr_white && (!busy || (id && !queued && !writing))) {
-            scroll.IsEnabled(false);
-            refresh.IsEnabled(false);
-            for (auto const &child : quick.Children())
-                child.as<c::Button>().IsEnabled(false);
+            if (video_card(id))
+                scroll.IsHitTestVisible(false);
+            else {
+                scroll.IsEnabled(false);
+                refresh.IsEnabled(false);
+                for (auto const &child : quick.Children())
+                    child.as<c::Button>().IsEnabled(false);
+            }
         }
         if (busy) {
             if (id >= brightness && id <= brightness + 100)
@@ -771,7 +966,8 @@ struct Panel : std::enable_shared_from_this<Panel> {
         // Reading back the slider may be slow. Only pending changes need to
         // hold the flyout open when the user has already switched windows.
         // An SDR step keeps its number and the page, so clicks made meanwhile are still taken.
-        bool step = id >= sdr_white && id <= sdr_white + 100;
+        bool step = live_level(id);
+        level_in_flight = step;
         writing = id != 0 && id != sample && id != brightness + 101 && !step;
         if (writing || step)
             last_write = GetTickCount64();
@@ -785,13 +981,12 @@ struct Panel : std::enable_shared_from_this<Panel> {
     void received(unsigned id, hstring const &text) {
         if (finished)
             return;
-        busy = writing = false;
+        busy = writing = level_in_flight = false;
         if (reveal.closing) {
             // Complete an already accepted final slider value without
             // rebuilding or reactivating the dismissing window.
-            if (!text.empty() && queued_level) {
-                auto next = *queued_level;
-                queued_level.reset();
+            if (!text.empty() && !levels.empty()) {
+                auto next = pop_level();
                 send_request(next);
             } else if (!text.empty() && queued && (*queued >= sdr_white || id == sample)) {
                 auto next = *queued;
@@ -809,16 +1004,16 @@ struct Panel : std::enable_shared_from_this<Panel> {
             return;
         }
         auto result = Json::Parse(text);
-        if (id >= sdr_white && id <= sdr_white + 100) {
-            // Writing SDR white can move activation away; the user has not left the panel.
-            if (activation_churn() && !belongs(GetForegroundWindow()))
-                SetForegroundWindow(hwnd);
-            auto reply = Json::Parse(text);
+        if (live_level(id)) {
+            // A late driver reply must never reactivate us over another application.
+            if (active && !sliding && !belongs(GetForegroundWindow()))
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            auto const &reply = result;
             if (reply.HasKey(L"error") &&
                 reply.GetNamedValue(L"error").ValueType() == Windows::Data::Json::JsonValueType::String) {
                 // Windows refused the level: show the reason and the level that really applies.
                 holding = false;
-                queued_level.reset();
+                levels.erase(id < video_hdr ? 0u : id >= video_hdr + 112 ? 6u : id >= video_hdr + 105 ? 1u : 1u + (id - video_hdr) / 21u);
                 if (!queued)
                     queued = 0;
             }
@@ -834,12 +1029,15 @@ struct Panel : std::enable_shared_from_this<Panel> {
             // A full reply carries cached readings without loads, memory or watts: keep the
             // live ones on screen instead of blanking them until the next sample.
             // `status` is the tooltip text with temperatures and fan speeds; this window never shows it.
-            auto page_only = Json::Parse(text);
-            for (auto const *volatile_key : {L"telemetry", L"status"})
-                if (page_only.HasKey(volatile_key))
-                    page_only.Remove(volatile_key);
+            Json page_only;
+            for (auto const &field : result) {
+                auto key = field.Key();
+                if (key != L"telemetry" && key != L"status")
+                    page_only.SetNamedValue(key, field.Value());
+            }
             auto signature = page_only.Stringify();
             bool unchanged = id == 0 && quiet && shown && signature == rendered;
+            bool keep_video = id != 0 && keep_video_page(id, result);
             if (live && sample_age(live) < 30000000)
                 result.SetNamedValue(L"telemetry", live.as<Windows::Data::Json::IJsonValue>());
             if (!unchanged)
@@ -862,14 +1060,30 @@ struct Panel : std::enable_shared_from_this<Panel> {
             if (rendered.empty() && !explicit_tab && flag(snapshot, L"restoreState"))
                 restore_state();
             select();
-            if (unchanged) {
+            // The refreshed table may reuse an old number for another action.
+            // Never replay it. Tell the user and retain any host diagnostic.
+            if (id == 0 && !unchanged && queued && *queued != 0 && *queued < sdr_white) {
+                queued.reset();
+                auto warning = local(L"Страница обновилась. Действие не выполнено. Повторите попытку.",
+                                     L"The page changed. Your action was not applied. Try again.",
+                                     L"页面已更新，操作未执行。请重试。");
+                if (notice.empty())
+                    notice = warning;
+                else if (std::wstring_view(notice).find(std::wstring_view(warning)) == std::wstring_view::npos)
+                    notice = warning + L" " + notice;
+                notice_error = true;
+                offsets[key()] = 0;
+            }
+            scroll.IsEnabled(true);
+            scroll.IsHitTestVisible(true);
+            if (unchanged || keep_video) {
+                rendered = signature;
                 readings(snapshot.GetNamedObject(L"telemetry"));
             } else {
                 rendered = signature;
                 navigation();
                 render();
             }
-            scroll.IsEnabled(true);
             refresh.IsEnabled(true);
             if (!shown) {
                 show();
@@ -877,15 +1091,11 @@ struct Panel : std::enable_shared_from_this<Panel> {
                 if (!compact && !queued)
                     queued = sample;
             }
-            // An unchanged page keeps its command numbers, so a click made meanwhile stands.
-            if (queued && *queued < sdr_white && id == 0 && !unchanged)
-                queued.reset(); // The host has issued a new command table.
-            else if (!queued && id != 0 && !compact)
+            if (!queued && id != 0 && !compact)
                 queued = sample; // Readings follow an action at once.
         }
-        if (queued_level) {
-            auto next = *queued_level;
-            queued_level.reset();
+        if (!levels.empty()) {
+            auto next = pop_level();
             request(next);
         } else if (queued) {
             auto next = *queued;
@@ -972,7 +1182,7 @@ struct Panel : std::enable_shared_from_this<Panel> {
         }
         // Occluded XAML surfaces may stop getting frames. Never strand a closing window.
         last_frame = Reveal::Clock::now();
-        SetTimer(hwnd, motion, 80, nullptr);
+        if (!SetTimer(hwnd, motion, 80, nullptr)) fail(HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_MEMORY));
     }
     void stop_motion() {
         KillTimer(hwnd, motion);
@@ -997,13 +1207,13 @@ struct Panel : std::enable_shared_from_this<Panel> {
             // A slow compositor used to expose a black surface after 500 ms.
             // Only a completed commit may reveal pixels. Retire a stuck session
             // so the next tray click can create a fresh window.
-            auto status = first_commit.Status();
-            if (status == Windows::Foundation::AsyncStatus::Started) {
+            auto commit_status = first_commit.Status();
+            if (commit_status == Windows::Foundation::AsyncStatus::Started) {
                 if (Reveal::Clock::now() - reveal.start > std::chrono::seconds(5))
                     fail(HRESULT_FROM_WIN32(ERROR_TIMEOUT));
                 return;
             }
-            if (status != Windows::Foundation::AsyncStatus::Completed) {
+            if (commit_status != Windows::Foundation::AsyncStatus::Completed) {
                 fail(E_FAIL);
                 return;
             }
@@ -1027,7 +1237,7 @@ struct Panel : std::enable_shared_from_this<Panel> {
         KillTimer(hwnd, activation);
         reveal.reverse();
         // Keep the remaining exchange shorter than the host's reopen wait.
-        if ((writing || queued || queued_level) && !SetTimer(hwnd, drain_timeout, 1100, nullptr)) {
+        if ((writing || level_in_flight || queued || !levels.empty()) && !SetTimer(hwnd, drain_timeout, 1100, nullptr)) {
             finish();
             return;
         }
@@ -1038,7 +1248,7 @@ struct Panel : std::enable_shared_from_this<Panel> {
         start_motion();
     }
     void hide_after_motion() {
-        if (!writing && !queued && !queued_level) {
+        if (!writing && !level_in_flight && !queued && levels.empty()) {
             finish();
             return;
         }
@@ -1093,6 +1303,21 @@ struct Panel : std::enable_shared_from_this<Panel> {
                 // dispatcher turn, outside the interrupted XAML call.
                 PostMessageW(hwnd, suspend_message, 0, 0);
                 return TRUE;
+            }
+            if (msg == WM_DPICHANGED || msg == WM_DISPLAYCHANGE) {
+                PostMessageW(hwnd, layout_message, 0, 0);
+            }
+            if (msg == layout_message && !p.finished) {
+                auto &r = p.reveal;
+                int icon[] = {int(r.tray.left), int(r.tray.top), int(r.tray.right), int(r.tray.bottom)};
+                r.prepare(IsRectEmpty(&r.tray) ? nullptr : icon, p.compact);
+                r.previous_opacity = -1;
+                r.last = {};
+                r.shadow.reset();
+                auto bounds = r.full;
+                check_bool(SetWindowPos(hwnd, nullptr, bounds.left, bounds.top, bounds.right - bounds.left,
+                    bounds.bottom - bounds.top, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER));
+                return 0;
             }
             if (msg == suspend_message) {
                 p.finish();

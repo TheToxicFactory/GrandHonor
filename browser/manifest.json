@@ -1,0 +1,51 @@
+{
+    "manifest_version":  3,
+    "name":  "GrandHonor VSR",
+    "version":  "0.12.9",
+    "description":  "Cleans up and smooths browser video with GrandHonor. Settings are in GrandHonor: Display, Video.",
+    "permissions":  [
+                        "storage",
+                        "nativeMessaging",
+                        "alarms"
+                    ],
+    "action":  {
+                   "default_title":  "GrandHonor VSR: settings are in GrandHonor"
+               },
+    "web_accessible_resources":  [
+                                     {
+                                         "resources":  [
+                                                           "overlay.html",
+                                                           "fgcore.js",
+                                                           "rife.js",
+                                                           "models/rife.json",
+                                                           "models/rife.bin"
+                                                       ],
+                                         "matches":  [
+                                                         "\u003call_urls\u003e"
+                                                     ],
+                                         "use_dynamic_url":  true
+                                     }
+                                 ],
+    "content_scripts":  [
+                            {
+                                "matches":  [
+                                                "\u003call_urls\u003e"
+                                            ],
+                                "js":  [
+                                           "presets.js",
+                                           "content.js",
+                                           "framegen.js"
+                                       ],
+                                "css":  [
+                                            "content.css"
+                                        ],
+                                "all_frames":  true,
+                                "run_at":  "document_idle"
+                            }
+                        ],
+    "key":  "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApRwUcl9yoPXwnvGUQkcJ3wsLwCSDNZ8b0Ij61gXdzlWYJqLQqavsa6sTpzQXJ1qwjGwt54NHXGELVcEuuCEp04H/VAeeoqHbFG42TGjUcxIP7nzv3S7isUlV0lPzxiUmSgaM3AZePMUJg9HekCLcnSUloVGhzcgAE+OXVhfCBNfLdKl+iaSD7/nDQG/LUB16JrZsihcN6rQLo3N3iDE4ASOg2kNS/GiSs5zyNvOuA58aY8GndWPCq446RY/WBM5lxg2nRxg43aeG46n0RunIMHY4rp2QtKPLD7A6THyYCNFhjqbM5rWxqZ3OdlNErs8PNE8YmO9KXdTxhCLRKmOBqwIDAQAB",
+    "background":  {
+                       "service_worker":  "background.js"
+                   },
+    "minimum_chrome_version":  "135"
+}

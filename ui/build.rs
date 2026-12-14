@@ -29,11 +29,12 @@ fn main() {
             .include(out)
             .files([
                 "native/window.cpp",
+                "native/photo.cpp",
                 "native/controls.cpp",
                 "native/sensors.cpp",
             ])
             .compile("grandhonor_winui");
-        for lib in ["windowsapp", "onecoreuap", "dwmapi", "comctl32", "shcore"] {
+        for lib in ["windowsapp", "onecoreuap", "dwmapi", "comctl32", "shcore", "d3d11"] {
             println!("cargo:rustc-link-lib={lib}");
         }
     }

@@ -8,8 +8,8 @@
 //! - Camera: Media Foundation's `IMFSensorActivityMonitor` reports which processes stream from a
 //!   camera; a process that starts streaming counts as a new use.
 //!
-//! The registering thread keeps the COM objects alive and then sleeps for the life of the host;
-//! callbacks arrive on Windows' own (MTA) threads.
+//! The registering thread sleeps until an endpoint event. Only incomplete subscriptions
+//! use a timed retry. Callbacks arrive on Windows' own (MTA) threads.
 
 use super::com::ComGuard;
 use std::collections::HashSet;
@@ -18,7 +18,7 @@ use windows::Win32::Media::Audio::{
     AudioSessionDisconnectReason, AudioSessionState, AudioSessionStateActive, AudioSessionStateExpired, DEVICE_STATE_ACTIVE,
     IAudioSessionControl, IAudioSessionEvents, IAudioSessionEvents_Impl, IAudioSessionManager2,
     IAudioSessionNotification, IAudioSessionNotification_Impl, IMMDeviceEnumerator, MMDeviceEnumerator,
-    eCapture,
+    eCapture, IMMNotificationClient, IMMNotificationClient_Impl, EDataFlow, ERole, DEVICE_STATE,
 };
 use windows::Win32::Media::MediaFoundation::{
     IMFSensorActivitiesReport, IMFSensorActivitiesReportCallback, IMFSensorActivitiesReportCallback_Impl,
@@ -52,25 +52,70 @@ fn fire(handler: &Handler, device: Device) {
         .spawn(move || handler(device));
 }
 
+#[implement(IMMNotificationClient)]
+struct Endpoints(std::thread::Thread);
+
+impl IMMNotificationClient_Impl for Endpoints_Impl {
+    fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> windows_core::Result<()> {
+        self.0.unpark(); Ok(())
+    }
+    fn OnDeviceAdded(&self, _: &PCWSTR) -> windows_core::Result<()> { self.0.unpark(); Ok(()) }
+    fn OnDeviceRemoved(&self, _: &PCWSTR) -> windows_core::Result<()> { self.0.unpark(); Ok(()) }
+    fn OnDefaultDeviceChanged(&self, _: EDataFlow, _: ERole, _: &PCWSTR) -> windows_core::Result<()> { Ok(()) }
+    fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &windows::Win32::Foundation::PROPERTYKEY) -> windows_core::Result<()> { Ok(()) }
+}
+
+type Sessions = Arc<Mutex<Vec<(IAudioSessionControl, IAudioSessionEvents)>>>;
+#[derive(Default)]
+struct Microphones {
+    partial: bool,
+    managers: Vec<(IAudioSessionManager2, IAudioSessionNotification)>,
+    sessions: Sessions,
+}
+
+impl Drop for Microphones {
+    fn drop(&mut self) {
+        for (manager, notify) in self.managers.drain(..) {
+            let _ = unsafe { manager.UnregisterSessionNotification(&notify) };
+        }
+        let sessions = std::mem::take(&mut *self.sessions.lock().unwrap_or_else(|e| e.into_inner()));
+        for (session, events) in sessions {
+            let _ = unsafe { session.UnregisterAudioSessionNotification(&events) };
+        }
+    }
+}
+
 fn run(handler: Handler) {
     let _com = ComGuard::mta();
-    // Kept alive for as long as this thread sleeps.
-    let mut keep: Vec<windows_core::IUnknown> = Vec::new();
-    let sessions: Arc<Mutex<Vec<(IAudioSessionControl, IAudioSessionEvents)>>> = Arc::default();
-
-    match watch_microphones(&handler, &sessions) {
-        Ok(objects) => keep.extend(objects),
-        Err(err) => crate::log::error(&format!("Microphone use cannot be watched: {err}")),
-    }
-    match watch_cameras(&handler) {
-        Ok(object) => keep.push(object),
-        Err(err) => crate::log::error(&format!("Camera use cannot be watched: {err}")),
-    }
-    if keep.is_empty() {
-        return;
-    }
+    let client: IMMNotificationClient = Endpoints(std::thread::current()).into();
+    let mut enumerator: Option<IMMDeviceEnumerator> = None;
+    let mut camera = None;
+    let mut _microphones = None;
+    let mut retry = 2;
     loop {
-        std::thread::park();
+        if camera.is_none() { camera = watch_cameras(&handler).ok(); }
+        if enumerator.is_none() {
+            if let Ok(devices) = unsafe { CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER) }
+                && unsafe { devices.RegisterEndpointNotificationCallback(&client) }.is_ok() {
+                enumerator = Some(devices);
+            }
+        }
+        let mut complete = false;
+        if let Some(devices) = &enumerator {
+            if let Ok(new) = watch_microphones(&handler, devices) {
+                complete = !new.partial;
+                _microphones = Some(new);
+            }
+        }
+        if complete && camera.is_some() {
+            retry = 2;
+            std::thread::park();
+        } else {
+            // Keep the last working subscriptions while Windows services restart.
+            std::thread::park_timeout(std::time::Duration::from_secs(retry));
+            retry = (retry * 2).min(300);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
     }
 }
 
@@ -152,36 +197,28 @@ fn follow(session: &IAudioSessionControl, handler: &Handler, sessions: &Mutex<Ve
     }
 }
 
-fn watch_microphones(
-    handler: &Handler,
-    sessions: &Arc<Mutex<Vec<(IAudioSessionControl, IAudioSessionEvents)>>>,
-) -> windows_core::Result<Vec<windows_core::IUnknown>> {
-    let enumerator: IMMDeviceEnumerator =
-        unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)? };
+fn watch_microphones(handler: &Handler, enumerator: &IMMDeviceEnumerator) -> windows_core::Result<Microphones> {
     let devices = unsafe { enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)? };
-    let mut keep = vec![windows_core::Interface::cast(&enumerator)?];
+    let mut keep = Microphones::default();
     for i in 0..unsafe { devices.GetCount()? } {
-        let Ok(device) = (unsafe { devices.Item(i) }) else { continue };
-        let Ok(manager) = (unsafe { device.Activate::<IAudioSessionManager2>(CLSCTX_INPROC_SERVER, None) }) else {
-            continue;
+        let subscribe = || -> windows_core::Result<_> {
+            let device = unsafe { devices.Item(i)? };
+            let manager = unsafe { device.Activate::<IAudioSessionManager2>(CLSCTX_INPROC_SERVER, None)? };
+            let notify: IAudioSessionNotification =
+                NewSessions { handler: handler.clone(), sessions: keep.sessions.clone() }.into();
+            unsafe { manager.RegisterSessionNotification(&notify)? };
+            Ok((manager, notify))
         };
-        let notify: IAudioSessionNotification =
-            NewSessions { handler: handler.clone(), sessions: sessions.clone() }.into();
-        if unsafe { manager.RegisterSessionNotification(&notify) }.is_err() {
-            continue;
-        }
-        // Listing the sessions once is what turns the notifications on; follow the existing ones.
-        if let Ok(list) = unsafe { manager.GetSessionEnumerator() } {
-            for j in 0..unsafe { list.GetCount() }.unwrap_or(0) {
-                if let Ok(session) = unsafe { list.GetSession(j) } {
-                    follow(&session, handler, sessions);
-                }
+        let Ok((manager, notify)) = subscribe() else { keep.partial = true; continue };
+        keep.managers.push((manager.clone(), notify));
+        let Ok(list) = (unsafe { manager.GetSessionEnumerator() }) else { keep.partial = true; continue };
+        let Ok(count) = (unsafe { list.GetCount() }) else { keep.partial = true; continue };
+        for j in 0..count {
+            if let Ok(session) = unsafe { list.GetSession(j) } {
+                follow(&session, handler, &keep.sessions);
             }
         }
-        keep.push(windows_core::Interface::cast(&manager)?);
-        keep.push(windows_core::Interface::cast(&notify)?);
     }
-    crate::log::info(&format!("Watching microphone use on {} device(s)", (keep.len() - 1) / 2));
     Ok(keep)
 }
 
@@ -224,7 +261,11 @@ impl IMFSensorActivitiesReportCallback_Impl for CameraActivity_Impl {
 }
 
 fn watch_cameras(handler: &Handler) -> windows_core::Result<windows_core::IUnknown> {
-    unsafe { MFStartup(MF_VERSION, MFSTARTUP_LITE)? };
+    static READY: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    if READY.get().is_none() {
+        unsafe { MFStartup(MF_VERSION, MFSTARTUP_LITE)? };
+        let _ = READY.set(());
+    }
     let callback: IMFSensorActivitiesReportCallback =
         CameraActivity { handler: handler.clone(), streaming: Mutex::new(HashSet::new()) }.into();
     let monitor = unsafe { MFCreateSensorActivityMonitor(&callback)? };

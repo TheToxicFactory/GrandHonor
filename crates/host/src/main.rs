@@ -214,12 +214,22 @@ fn parse_bool(s: &str) -> Option<bool> {
     }
 }
 
-fn main() -> ExitCode {
-    // The release profile aborts on panic; leave the place and message in GrandHonor.log first.
+fn install_panic_policy() {
     std::panic::set_hook(Box::new(|info| {
+        // A recoverable worker reports failure after unwinding, outside its locks.
+        if drivers::diagnostics::inside_driver_job() {
+            return;
+        }
         let thread = std::thread::current();
         crate::log::error(&format!("panic in thread {}: {info}", thread.name().unwrap_or("unnamed")));
+        // Preserve fail-stop behaviour outside the explicitly guarded operation.
+        #[cfg(all(not(debug_assertions), panic = "unwind"))]
+        std::process::abort();
     }));
+}
+
+fn main() -> ExitCode {
+    install_panic_policy();
     unsafe {
         let _ = SetCurrentProcessExplicitAppUserModelID(&HSTRING::from("GrandHonor.App"));
     }

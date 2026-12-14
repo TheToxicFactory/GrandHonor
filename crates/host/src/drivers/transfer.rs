@@ -19,6 +19,72 @@ use windows_core::{HSTRING, Interface, PCWSTR};
 const PIPE_PREFIX: &str = r"\\.\pipe\GrandHonor.DriverTransfer.";
 const REBOOT_REQUIRED_EXIT_CODE: i32 = 3010;
 
+pub(super) fn dialog_thread(
+    show: impl FnOnce() -> Result<Option<PathBuf>, String> + Send + 'static,
+) -> Result<Option<PathBuf>, String> {
+    bounded_dialog(show, std::time::Duration::from_secs(300))
+}
+
+pub(super) fn dialog_timeout() -> String {
+    t("Время выбора файла истекло. Повторите попытку.", "File selection timed out. Try again.", "文件选择超时。请重试。").to_string()
+}
+
+pub(super) fn bounded_dialog(
+    show: impl FnOnce() -> Result<Option<PathBuf>, String> + Send + 'static,
+    limit: std::time::Duration,
+) -> Result<Option<PathBuf>, String> {
+    use std::sync::{atomic::AtomicBool, mpsc};
+    static ACTIVE: AtomicBool = AtomicBool::new(false);
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) { ACTIVE.store(false, Ordering::Release); }
+    }
+    let failed = || t("Не удалось открыть диалог выбора файла.", "Could not open the file dialog.", "无法打开文件对话框。").to_string();
+    if ACTIVE.swap(true, Ordering::AcqRel) { return Err(failed()); }
+    let guard = Guard;
+    let (tx, rx) = mpsc::sync_channel(1);
+    let thread = std::thread::Builder::new().name("driver-dialog".into()).spawn(move || {
+        let _boundary = super::diagnostics::DriverBoundary::enter();
+        let _guard = guard;
+        let result = show();
+        drop(_guard);
+        let _ = tx.send(result);
+    }).map_err(|_| failed())?;
+    match rx.recv_timeout(limit) {
+        Ok(value) => value,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            dismiss_dialog(&thread);
+            Err(dialog_timeout())
+        },
+        Err(_) => Err(failed()),
+    }
+}
+
+fn dismiss_dialog(thread: &std::thread::JoinHandle<()>) {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WPARAM};
+    use windows::Win32::System::Threading::GetThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumThreadWindows, GetClassNameW, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
+    };
+    unsafe extern "system" fn close(hwnd: HWND, expected: LPARAM) -> windows_core::BOOL {
+        let mut pid = 0;
+        let mut class = [0u16; 32];
+        let tid = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        let len = unsafe { GetClassNameW(hwnd, &mut class) }.max(0) as usize;
+        if pid == std::process::id() && tid == expected.0 as u32
+            && class[..len].iter().copied().eq("#32770".encode_utf16())
+        {
+            let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        }
+        windows_core::BOOL(1)
+    }
+    let id = unsafe { GetThreadId(HANDLE(thread.as_raw_handle())) };
+    if id != 0 && !thread.is_finished() {
+        let _ = unsafe { EnumThreadWindows(id, Some(close), LPARAM(id as isize)) };
+    }
+}
+
 pub fn save_file_dialog(
     title: &str,
     default_file: &str,
@@ -32,7 +98,7 @@ pub fn save_file_dialog(
     let filter_spec = filter_spec.to_string();
     let default_ext = default_ext.to_string();
 
-    std::thread::spawn(move || {
+    dialog_thread(move || {
         let _com = ComGuard::sta();
         let dialog: IFileSaveDialog =
             unsafe { CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER) }
@@ -69,8 +135,6 @@ pub fn save_file_dialog(
             }
         }
     })
-    .join()
-    .map_err(|_| "Dialog thread panicked".to_string())?
 }
 
 pub fn open_file_dialog(
@@ -82,7 +146,7 @@ pub fn open_file_dialog(
     let filter_label = filter_label.to_string();
     let filter_spec = filter_spec.to_string();
 
-    std::thread::spawn(move || {
+    dialog_thread(move || {
         let _com = ComGuard::sta();
         let dialog: IFileOpenDialog =
             unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }
@@ -115,8 +179,6 @@ pub fn open_file_dialog(
             }
         }
     })
-    .join()
-    .map_err(|_| "Dialog thread panicked".to_string())?
 }
 
 pub fn export_cli(archive_path: Option<&str>, result_id: Option<&str>) -> i32 {
@@ -137,13 +199,15 @@ pub fn import_cli(source_path: Option<&str>, result_id: Option<&str>) -> i32 {
 
 pub fn export_drivers(archive_path: &Path) -> DriverTransferResult {
     let staging = make_staging_dir();
+    let mut created = false;
     let res = (|| {
         create_protected_directory(&staging, true)?;
+        created = true;
         let drivers = staging.join("drivers");
         fs::create_dir(&drivers).map_err(|e| e.to_string())?;
         let staging_str = drivers.to_string_lossy().into_owned();
         let (exit_code, output) = run_pnputil(&["/export-driver", "*", &staging_str])?;
-        let packages = count_inf_files(&drivers);
+        let packages = scan_drivers(&drivers, None)?;
         if exit_code != 0 || packages == 0 {
             return Err(format!(
                 "{}{}",
@@ -160,10 +224,7 @@ pub fn export_drivers(archive_path: &Path) -> DriverTransferResult {
         let archive = staging.join("drivers.zip");
         create_zip_from_directory(&drivers, &archive).map_err(|e| e.to_string())?;
         crate::safe_fs::copy_to_user(&archive, &target)?;
-        crate::log::info(&format!(
-            "Exported {packages} driver package(s) to {}",
-            archive_path.to_string_lossy()
-        ));
+        crate::log::info(&format!("Exported {packages} driver package(s)"));
         Ok(DriverTransferResult {
             succeeded: true,
             package_count: packages as i32,
@@ -171,7 +232,7 @@ pub fn export_drivers(archive_path: &Path) -> DriverTransferResult {
             error: None,
         })
     })();
-    let _ = fs::remove_dir_all(&staging);
+    if created { let _ = fs::remove_dir_all(&staging); }
     match res {
         Ok(r) => r,
         Err(err) => fail(err),
@@ -180,6 +241,7 @@ pub fn export_drivers(archive_path: &Path) -> DriverTransferResult {
 
 pub fn import_drivers(source_path: &Path) -> DriverTransferResult {
     let staging = make_staging_dir();
+    let mut created = false;
     let res = (|| {
         let is_inf = source_path.is_file()
             && source_path
@@ -199,13 +261,17 @@ pub fn import_drivers(source_path: &Path) -> DriverTransferResult {
         } else {
             let directory = if source_path.is_file() {
                 create_protected_directory(&staging, true)?;
+                created = true;
                 let mut budget = ArchiveBudget::default();
                 budget
                     .extract(source_path, &staging)
                     .map_err(|e| e.to_string())?;
                 staging.clone()
             } else if source_path.is_dir() {
-                source_path.to_path_buf()
+                create_protected_directory(&staging, true)?;
+                created = true;
+                scan_drivers(source_path, Some(&staging))?;
+                staging.clone()
             } else {
                 return Err(t(
                     "Файл или папка с драйверами не найдены.",
@@ -215,7 +281,7 @@ pub fn import_drivers(source_path: &Path) -> DriverTransferResult {
                 .to_string());
             };
 
-            let count = count_inf_files(&directory);
+            let count = scan_drivers(&directory, None)?;
             if count == 0 {
                 return Err(t(
                     "В выбранном источнике нет файлов драйверов (*.inf).",
@@ -253,10 +319,7 @@ pub fn import_drivers(source_path: &Path) -> DriverTransferResult {
             ));
         }
 
-        crate::log::info(&format!(
-            "Imported {packages} driver package(s) from {}",
-            source_path.to_string_lossy()
-        ));
+        crate::log::info(&format!("Imported {packages} driver package(s)"));
         Ok(DriverTransferResult {
             succeeded: true,
             package_count: packages as i32,
@@ -264,7 +327,7 @@ pub fn import_drivers(source_path: &Path) -> DriverTransferResult {
             error: None,
         })
     })();
-    let _ = fs::remove_dir_all(&staging);
+    if created { let _ = fs::remove_dir_all(&staging); }
     match res {
         Ok(r) => r,
         Err(err) => fail(err),
@@ -274,7 +337,7 @@ pub fn import_drivers(source_path: &Path) -> DriverTransferResult {
 fn run_pnputil(args: &[&str]) -> Result<(i32, String), String> {
     let sys_dir = crate::known_dirs::system32().join("pnputil.exe");
 
-    crate::log::info(&format!("Running pnputil {}", args.join(" ")));
+    crate::log::info("Running pnputil for driver transfer");
     let output = Command::new(&sys_dir)
         .args(args)
         .output()
@@ -343,24 +406,77 @@ fn complete_transfer(result: DriverTransferResult, result_id: Option<&str>) -> i
     code
 }
 
-fn count_inf_files(root: &Path) -> usize {
-    let mut total = 0usize;
-    let Ok(entries) = fs::read_dir(root) else {
-        return 0;
-    };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_dir() {
-            total += count_inf_files(&p);
-        } else if p
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("inf"))
-        {
-            total += 1;
+// Directory imports get the same aggregate budget as archives. pnputil only
+// sees the protected copy, never a second traversal of the caller's directory.
+fn scan_drivers(root: &Path, destination: Option<&Path>) -> Result<usize, String> {
+    use grandhonor_core::archive::{MAX_ARCHIVE_ENTRIES, MAX_EXTRACTED_BYTES};
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::io::Read;
+    let invalid = || t("Недопустимая структура или размер папки драйверов.",
+        "Invalid driver folder structure or size.", "驱动程序文件夹结构或大小无效。").to_owned();
+    let error = |e: std::io::Error| e.to_string();
+    let mut pending = vec![(root.to_owned(), destination.map(Path::to_owned), 0usize)];
+    let mut count = 0;
+    let mut entries = 0;
+    let mut remaining = MAX_EXTRACTED_BYTES;
+    while let Some((dir, target, depth)) = pending.pop() {
+        // Hold every component without delete/write sharing until child files
+        // have been opened. A replacement cannot redirect a checked parent.
+        let mut parents = Vec::new();
+        if target.is_some() {
+            let absolute = std::path::absolute(&dir).map_err(error)?;
+            if absolute.components().any(|c| matches!(c, std::path::Component::ParentDir)) { return Err(invalid()); }
+            for parent in absolute.ancestors().collect::<Vec<_>>().into_iter().rev() {
+                let handle = OpenOptions::new().access_mode(0x80).share_mode(1)
+                    .custom_flags(0x0200_0000 | 0x0020_0000).open(parent).map_err(error)?;
+                if handle.metadata().map_err(error)?.file_attributes() & 0x400 != 0 { return Err(invalid()); }
+                parents.push(handle);
+            }
+        }
+        let metadata = fs::symlink_metadata(&dir).map_err(error)?;
+        if depth > 32 || metadata.file_attributes() & 0x400 != 0 { return Err(invalid()); }
+        for item in fs::read_dir(&dir).map_err(error)? {
+            let item = item.map_err(error)?;
+            entries += 1;
+            let info = item.metadata().map_err(error)?;
+            if entries > MAX_ARCHIVE_ENTRIES || info.file_attributes() & 0x400 != 0 { return Err(invalid()); }
+            let path = item.path();
+            let out = target.as_ref().map(|d| d.join(item.file_name()));
+            if info.is_dir() {
+                if let Some(ref folder) = out { fs::create_dir(folder).map_err(error)?; }
+                pending.push((path, out, depth + 1));
+                continue;
+            }
+            if !info.is_file() || info.len() > remaining { return Err(invalid()); }
+            if path.extension().is_some_and(|s| s.eq_ignore_ascii_case("inf")) { count += 1; }
+            if let Some(dest) = out {
+                let input = OpenOptions::new().read(true).custom_flags(0x0020_0000).open(path).map_err(error)?;
+                if input.metadata().map_err(error)?.file_attributes() & 0x400 != 0 { return Err(invalid()); }
+                let mut output = fs::File::create_new(dest).map_err(error)?;
+                let written = std::io::copy(&mut input.take(info.len() + 1), &mut output).map_err(error)?;
+                if written != info.len() { return Err(invalid()); }
+            }
+            remaining -= info.len();
         }
     }
-    total
+    Ok(count)
+}
+
+#[test]
+fn driver_tree_is_bounded_and_staged() {
+    let root = std::env::temp_dir().join(format!("gh-tree-{}", grandhonor_core::protocol::now_dotnet_ticks()));
+    let source = root.join("in");
+    let target = root.join("out");
+    fs::create_dir_all(&source).unwrap();
+    fs::create_dir(&target).unwrap();
+    fs::write(source.join("test.INF"), b"fixture").unwrap();
+    assert_eq!(scan_drivers(&source, Some(&target)), Ok(1));
+    assert_eq!(fs::read(target.join("test.INF")).unwrap(), b"fixture");
+    let deep = (0..33).fold(source.clone(), |p, _| p.join("x"));
+    fs::create_dir_all(deep).unwrap();
+    assert!(scan_drivers(&source, None).is_err());
+    assert!(scan_drivers(&root.join("missing"), None).is_err());
+    fs::remove_dir_all(root).unwrap();
 }
 
 fn unique_id() -> String {

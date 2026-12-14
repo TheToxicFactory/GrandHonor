@@ -121,11 +121,11 @@ fn store(path: &Path, bytes: &[u8], label: &str) -> std::io::Result<()> {
     fs::rename(&temp.0, path)
 }
 
-fn icon_on(icon: HICON, background: u32) -> Result<Vec<u32>, String> {
+fn icon_on(icon: HICON, background: u32, side: i32) -> Result<Vec<u32>, String> {
     unsafe {
         let format = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: SIDE,
-                biHeight: SIDE, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
+            bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: side,
+                biHeight: side, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
             ..Default::default()
         };
         let dc = CreateCompatibleDC(None);
@@ -136,9 +136,9 @@ fn icon_on(icon: HICON, background: u32) -> Result<Vec<u32>, String> {
         let result = (|| {
             let bitmap = CreateDIBSection(Some(dc), &format, DIB_RGB_COLORS, &mut pixels, None, 0).map_err(|err| err.to_string())?;
             let previous = SelectObject(dc, bitmap.into());
-            let image = std::slice::from_raw_parts_mut(pixels.cast::<u32>(), (SIDE * SIDE) as usize);
+            let image = std::slice::from_raw_parts_mut(pixels.cast::<u32>(), (side * side) as usize);
             image.fill(background);
-            let result = DrawIconEx(dc, 0, 0, icon, SIDE, SIDE, 0, None, DI_NORMAL).map(|()| image.to_vec());
+            let result = DrawIconEx(dc, 0, 0, icon, side, side, 0, None, DI_NORMAL).map(|()| image.to_vec());
             let _ = SelectObject(dc, previous);
             let _ = DeleteObject(bitmap.into());
             result.map_err(|err| err.to_string())
@@ -148,15 +148,16 @@ fn icon_on(icon: HICON, background: u32) -> Result<Vec<u32>, String> {
     }
 }
 
-fn encode_icon(black: &[u32], white: &[u32]) -> Vec<u8> {
-    let color_bytes = (SIDE * SIDE * 4) as u32;
-    let mask_bytes = (SIDE * 4) as usize;
-    let mut ico = vec![0, 0, 1, 0, 1, 0, SIDE as u8, SIDE as u8, 0, 0, 1, 0, 32, 0];
+fn encode_icon(black: &[u32], white: &[u32], side: i32) -> Vec<u8> {
+    let color_bytes = (side * side * 4) as u32;
+    let stride = ((side + 31) / 32 * 4) as usize;
+    let mask_bytes = side as usize * stride;
+    let mut ico = vec![0, 0, 1, 0, 1, 0, side as u8, side as u8, 0, 0, 1, 0, 32, 0];
     ico.extend((40 + color_bytes + mask_bytes as u32).to_le_bytes());
     ico.extend(22u32.to_le_bytes());
     ico.extend(40u32.to_le_bytes());
-    ico.extend(SIDE.to_le_bytes());
-    ico.extend((2 * SIDE).to_le_bytes());
+    ico.extend(side.to_le_bytes());
+    ico.extend((2 * side).to_le_bytes());
     ico.extend([1, 0, 32, 0]);
     ico.extend([0; 24]);
     let mut mask = vec![0; mask_bytes];
@@ -166,7 +167,7 @@ fn encode_icon(black: &[u32], white: &[u32]) -> Vec<u8> {
             + channel(light, 16) - channel(dark, 16)) / 3;
         let alpha = (255 - difference).clamp(0, 255);
         if alpha == 0 {
-            mask[index / 8] |= 0x80 >> (index % 8);
+            mask[index / side as usize * stride + index % side as usize / 8] |= 0x80 >> (index % 8);
             ico.extend([0; 4]);
         } else {
             let luma = (54 * channel(dark, 16) + 183 * channel(dark, 8) + 19 * channel(dark, 0)) / 256;
@@ -182,14 +183,40 @@ fn monochrome_icon(path: &Path) -> Result<Vec<u8>, String> {
     let mut info = SHFILEINFOW::default();
     let result = unsafe {
         SHGetFileInfoW(&HSTRING::from(path.as_os_str()), FILE_FLAGS_AND_ATTRIBUTES(0), Some(&mut info),
-            size_of::<SHFILEINFOW>() as u32, SHGFI_ICON)
+            size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | windows::Win32::UI::Shell::SHGFI_SYSICONINDEX)
     };
     if result == 0 || info.hIcon.is_invalid() {
         return Err(t("Не удалось прочитать значок ярлыка.", "Could not read the shortcut icon.", "无法读取快捷方式图标。").into());
     }
-    let images = icon_on(info.hIcon, 0).and_then(|black| icon_on(info.hIcon, 0x00ffffff).map(|white| encode_icon(&black, &white)));
-    unsafe { let _ = DestroyIcon(info.hIcon); }
-    images
+    use windows::Win32::UI::{Controls::IImageList, Shell::{SHGetImageList, SHIL_SMALL, SHIL_EXTRALARGE, SHIL_JUMBO}};
+    let raster = |icon, side| {
+        let images = icon_on(icon, 0, side).and_then(|black| icon_on(icon, 0x00ffffff, side)
+            .map(|white| encode_icon(&black, &white, side)));
+        unsafe { let _ = DestroyIcon(icon); }
+        images
+    };
+    let mut frames = vec![raster(info.hIcon, SIDE)?];
+    let index = info.iIcon;
+    for (kind, side) in [(SHIL_SMALL, 16), (SHIL_EXTRALARGE, 48), (SHIL_JUMBO, 256)] {
+        if let Ok(list) = unsafe { SHGetImageList::<IImageList>(kind as i32) }
+            && let Ok(icon) = unsafe { list.GetIcon(index, 1) }
+            && let Ok(frame) = raster(icon, side) {
+            frames.push(frame);
+        }
+    }
+    Ok(icon_directory(&frames))
+}
+
+fn icon_directory(frames: &[Vec<u8>]) -> Vec<u8> {
+    let mut ico = vec![0, 0, 1, 0, frames.len() as u8, 0];
+    let mut offset = 6 + 16 * frames.len();
+    for frame in frames {
+        ico.extend_from_slice(&frame[6..18]);
+        ico.extend((offset as u32).to_le_bytes());
+        offset += frame.len() - 22;
+    }
+    for frame in frames { ico.extend_from_slice(&frame[22..]); }
+    ico
 }
 
 fn run_inner() -> Result<(), String> {
@@ -286,7 +313,11 @@ mod tests {
         let mut white = vec![0x00ffffff; black.len()];
         black[0] = 0x00ff0000;
         white[0] = black[0];
-        let rendered = encode_icon(&black, &white);
+        let rendered = encode_icon(&black, &white, SIDE);
+        let multi = icon_directory(&[rendered.clone(), encode_icon(&vec![0; 256], &vec![0; 256], 16)]);
+        assert_eq!(multi[4], 2);
+        assert_eq!(u32::from_le_bytes(multi[18..22].try_into().unwrap()), 38);
+        assert_eq!(u32::from_le_bytes(multi[34..38].try_into().unwrap()) as usize, 38 + rendered.len() - 22);
         let first = &rendered[62..66];
         assert_eq!(first, &[56, 56, 56, 255]);
         assert_eq!(&rendered[66..70], &[0, 0, 0, 0]);

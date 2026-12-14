@@ -57,12 +57,46 @@ use windows::Win32::UI::WindowsAndMessaging::{
     RegisterDeviceNotificationW, RegisterWindowMessageW, SM_CXSMICON, SetTimer,
     TranslateMessage, UnregisterDeviceNotification, WM_APP, WM_CLOSE, WM_DESTROY, WM_DEVICECHANGE,
     WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER,
+    WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER,
     WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
 };
 use windows_core::{HSTRING, PCWSTR};
 
 pub(crate) mod brightness;
+
+/// Start a worker on demand. A full queue is backpressure, not a dead worker.
+/// Retry a disconnected queue once and never cache a failed spawn.
+pub(crate) fn enqueue_worker<T>(
+    slot: &Mutex<Option<std::sync::mpsc::SyncSender<T>>>, item: T,
+    create: impl FnOnce() -> Option<std::sync::mpsc::SyncSender<T>>,
+) -> bool {
+    use std::sync::mpsc::TrySendError;
+    let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+    let item = if let Some(tx) = slot.as_ref() {
+        match tx.try_send(item) {
+            Ok(()) => return true,
+            Err(TrySendError::Full(_)) => return false,
+            Err(TrySendError::Disconnected(item)) => item,
+        }
+    } else { item };
+    *slot = create();
+    slot.as_ref().is_some_and(|tx| tx.try_send(item).is_ok())
+}
+
+#[test]
+fn worker_recovers_without_duplicate_threads() {
+    let slot = Mutex::new(None);
+    assert!(!enqueue_worker(&slot, 1, || None));
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    assert!(enqueue_worker(&slot, 2, || Some(tx)));
+    assert!(!enqueue_worker(&slot, 3, || panic!("full queue")));
+    assert_eq!(rx.recv().unwrap(), 2);
+    drop(rx);
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    assert!(enqueue_worker(&slot, 4, || Some(tx)));
+    assert_eq!(rx.recv().unwrap(), 4);
+}
+
 
 const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
 const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
@@ -379,6 +413,7 @@ fn start_hardware_services(rt: Arc<AppRuntime>) {
     thread::Builder::new()
         .name("hw-startup".into())
         .spawn(move || {
+            crate::settings::apply_browser_vsr_npu_default();
             crate::browser_vsr::refresh_registration();
             if rt.disposed.load(Ordering::Acquire) {
                 return;
@@ -1167,14 +1202,22 @@ unsafe extern "system" fn wnd_proc(
             match event {
                 WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if id == TRAY_ICON_ID => rt.panel.tray_pressed(),
                 WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if id == brightness::ICON_ID => rt.panel.brightness_pressed(),
-                event if is_tray_activation(event, packed_id != 0) => match id {
-                    brightness::ICON_ID => {
-                        if settings::tray_brightness_enabled() { rt.panel.brightness_activated(event == NIN_KEYSELECT); }
+                event if is_tray_activation(event, packed_id != 0) => {
+                    // What the user feels before the panel starts to appear: how long this click
+                    // waited behind the tray thread's other work.
+                    let waited = unsafe { windows::Win32::System::SystemInformation::GetTickCount() }
+                        .saturating_sub(unsafe { windows::Win32::UI::WindowsAndMessaging::GetMessageTime() } as u32);
+                    // Every click is written: a slow opening can then be attributed instead of guessed.
+                    crate::log::info(&format!("Tray click waited {waited} ms before it was handled"));
+                    match id {
+                        brightness::ICON_ID => {
+                            if settings::tray_brightness_enabled() { rt.panel.brightness_activated(event == NIN_KEYSELECT); }
+                        }
+                        TRAY_ICON_ID => rt.panel.tray_activated(event == NIN_KEYSELECT),
+                        id if crate::tray_metrics::Icons::contains(id) => rt.panel.open_tab(Tab::Power),
+                        _ => {}
                     }
-                    TRAY_ICON_ID => rt.panel.tray_activated(event == NIN_KEYSELECT),
-                    id if crate::tray_metrics::Icons::contains(id) => rt.panel.open_tab(Tab::Power),
-                    _ => {}
-                },
+                }
                 WM_CONTEXTMENU | WM_RBUTTONUP if id == TRAY_ICON_ID => {
                     let rt_arc = unsafe {
                         Arc::increment_strong_count(ptr);
@@ -1294,6 +1337,11 @@ unsafe extern "system" fn wnd_proc(
         WM_APP_QUIT => {
             rt.disposed.store(true, Ordering::Release);
             unsafe { PostQuitMessage(0) };
+            LRESULT(0)
+        }
+        WM_TIMECHANGE => {
+            rt.backlight_schedule.clock_changed();
+            if settings::night_mode_enabled() { crate::hw::night_mode::poke(); }
             LRESULT(0)
         }
         WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
@@ -1521,7 +1569,12 @@ fn request_tray_tooltip(rt: &AppRuntime) {
 }
 
 fn update_tray_tooltip(rt: &AppRuntime) {
+    let started = std::time::Instant::now();
     let (text, _) = crate::hw::sensors::build_telemetry(false);
+    let elapsed = started.elapsed();
+    if elapsed > std::time::Duration::from_millis(200) {
+        crate::log::info(&format!("Tray tooltip telemetry took {} ms", elapsed.as_millis()));
+    }
     let mut nid = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: rt.hwnd,
