@@ -45,7 +45,7 @@ fn parse(text: &str) -> Result<Vec<(String, StoredValue)>, String> {
         return Err(grandhonor_core::locale::t("Это не экспорт настроек GrandHonor.", "This file is not a GrandHonor settings export.", "此文件不是 GrandHonor 设置导出。").into());
     }
     let map = root["settings"].as_object().ok_or(grandhonor_core::locale::t("В файле нет настроек.", "The file has no settings.", "文件中没有设置。"))?;
-    let values = map
+    let mut values = map
         .iter()
         .filter(|(name, _)| settings::is_user_setting(name))
         .map(|(name, v)| match v {
@@ -57,6 +57,8 @@ fn parse(text: &str) -> Result<Vec<(String, StoredValue)>, String> {
     if values.is_empty() {
         return Err(grandhonor_core::locale::t("В файле нет настроек.", "The file contains no settings.", "文件中没有设置。").into());
     }
+    // Match the store's BTreeMap order even when serde_json preserves input order.
+    values.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     Ok(values)
 }
 
